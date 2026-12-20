@@ -1,0 +1,5 @@
+# Author: Animesh Kumar Dubey
+region            = "ap-south-1"
+environment       = "dev"
+gpu_node_count    = 0
+high_availability = false

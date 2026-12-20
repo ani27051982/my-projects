@@ -1,0 +1,45 @@
+{{/* Author: Animesh Kumar Dubey */}}
+{{- if .Values.training.enabled }}
+{{- $ctx := dict "root" $ "component" "training" }}
+# Retrains nightly and registers a candidate in MLflow if it passes the off-policy gate.
+# Making it the champion stays a human step: python -m app.registry approve --version N --by <name>
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "corridor.componentName" $ctx }}
+  labels:
+    {{- include "corridor.componentLabels" $ctx | nindent 4 }}
+spec:
+  schedule: {{ .Values.training.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            {{- include "corridor.componentLabels" $ctx | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ include "corridor.serviceAccountName" $ }}
+          securityContext:
+            {{- toYaml $.Values.podSecurityContext | nindent 12 }}
+          containers:
+            - name: train
+              image: {{ include "corridor.image" (dict "root" $ "name" $.Values.images.trainer) | quote }}
+              imagePullPolicy: {{ $.Values.images.pullPolicy }}
+              securityContext:
+                {{- toYaml $.Values.containerSecurityContext | nindent 16 }}
+              args: ["python", "-m", "app.train", "--rows", {{ .Values.training.rows | quote }},
+                     "--out", "/tmp/models", "--mlflow-uri", {{ required "config.mlflow.trackingUri is required" .Values.config.mlflow.trackingUri | quote }}]
+              env:
+                - {name: HOME, value: /tmp}
+              volumeMounts:
+                - {name: tmp, mountPath: /tmp}
+              resources:
+                {{- toYaml .Values.training.resources | nindent 16 }}
+          volumes:
+            - {name: tmp, emptyDir: {}}
+{{- end }}

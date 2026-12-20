@@ -19,11 +19,58 @@ spring:
     default-schema: payouts
     schemas: [payouts]
     create-schemas: true
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:19092}
+    producer:
+      acks: all
+      properties:
+        enable.idempotence: true
+        delivery.timeout.ms: 30000
+    # Managed Kafka needs TLS and often SASL: SASL_SSL with PLAIN for Azure Event Hubs and
+    # Google Managed Kafka, SSL for Amazon MSK. Local Redpanda uses PLAINTEXT.
+    properties:
+      security.protocol: ${KAFKA_SECURITY_PROTOCOL:PLAINTEXT}
+      sasl.mechanism: ${KAFKA_SASL_MECHANISM:PLAIN}
+      sasl.jaas.config: ${KAFKA_SASL_JAAS_CONFIG:}
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${OIDC_ISSUER_URI:http://localhost:8081/realms/corridor}
+          jwk-set-uri: ${OIDC_JWK_SET_URI:${OIDC_ISSUER_URI:http://localhost:8081/realms/corridor}/protocol/openid-connect/certs}
 management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+  tracing:
+    sampling:
+      probability: ${TRACE_SAMPLING:1.0}
+    export:
+      enabled: ${OTEL_ENABLED:false}
+  opentelemetry:
+    resource-attributes:
+      service.name: corridor-payout-api
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/traces
+  otlp:
+    metrics:
+      export:
+        enabled: false
+  logging:
+    export:
+      otlp:
+        enabled: false
 corridor:
   security:
     # A merchant API key for local runs only. Map keys are not resolved from placeholders, so
@@ -33,6 +80,19 @@ corridor:
   policy:
     base-url: ${ROUTE_POLICY_URL:http://localhost:8000}
     timeout: ${ROUTE_POLICY_TIMEOUT:800ms}
+    # Sent as X-Admin-Token on the route policy's admin endpoints. Set it from a secret.
+    admin-token: ${ROUTE_POLICY_ADMIN_TOKEN:}
+  events:
+    enabled: ${CORRIDOR_EVENTS_ENABLED:false}
+  webhooks:
+    # Local default only; a real deployment sets WEBHOOK_SIGNING_SECRET from a secret store.
+    signing-secret: ${WEBHOOK_SIGNING_SECRET:local-webhook-secret}
+    allow-http: ${WEBHOOK_ALLOW_HTTP:false}
+    allowed-hosts: ${WEBHOOK_ALLOWED_HOSTS:}
+    max-attempts: 6
+    initial-backoff: PT5S
+    timeout: PT3S
+    poll-interval: PT2S
   routing:
     max-attempts: 3
   compliance:

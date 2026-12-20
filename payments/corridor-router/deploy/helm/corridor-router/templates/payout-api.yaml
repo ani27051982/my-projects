@@ -1,0 +1,111 @@
+{{/* Author: Animesh Kumar Dubey */}}
+{{- if .Values.payoutApi.enabled }}
+{{- $component := "payout-api" }}
+{{- $ctx := dict "root" $ "component" $component }}
+{{- with .Values.payoutApi }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "corridor.componentName" $ctx }}
+  labels:
+    {{- include "corridor.componentLabels" $ctx | nindent 4 }}
+spec:
+  {{- if not .autoscaling.enabled }}
+  replicas: {{ .replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "corridor.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "corridor.componentLabels" $ctx | nindent 8 }}
+        {{- with $.Values.serviceAccount.labels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "corridor.serviceAccountName" $ }}
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: {{ $component }}
+          image: {{ include "corridor.image" (dict "root" $ "name" $.Values.images.payoutApi) | quote }}
+          imagePullPolicy: {{ $.Values.images.pullPolicy }}
+          securityContext:
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          ports:
+            - {name: http, containerPort: 8080, protocol: TCP}
+          env:
+            - {name: JDBC_DATABASE_URL, value: {{ $.Values.config.database.jdbcUrl | quote }}}
+            - {name: DATABASE_USER, value: {{ $.Values.config.database.user | quote }}}
+            - name: DATABASE_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ include "corridor.secretName" $ }}, key: DATABASE_PASSWORD}}
+            - {name: ROUTE_POLICY_URL, value: {{ include "corridor.url" (dict "root" $ "component" "route-policy" "port" $.Values.routePolicy.service.port) | quote }}}
+            - name: ROUTE_POLICY_ADMIN_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ include "corridor.secretName" $ }}, key: ROUTE_POLICY_ADMIN_TOKEN}}
+            - name: WEBHOOK_SIGNING_SECRET
+              valueFrom: {secretKeyRef: {name: {{ include "corridor.secretName" $ }}, key: WEBHOOK_SIGNING_SECRET}}
+            - name: SPRING_APPLICATION_JSON
+              valueFrom: {secretKeyRef: {name: {{ include "corridor.secretName" $ }}, key: MERCHANT_KEYS_JSON}}
+            - {name: WEBHOOK_ALLOWED_HOSTS, value: {{ $.Values.config.webhooks.allowedHosts | quote }}}
+            - {name: KAFKA_BOOTSTRAP_SERVERS, value: {{ $.Values.config.kafka.bootstrapServers | quote }}}
+            - {name: CORRIDOR_EVENTS_ENABLED, value: {{ $.Values.config.kafka.eventsEnabled | quote }}}
+            - {name: KAFKA_SECURITY_PROTOCOL, value: {{ $.Values.config.kafka.securityProtocol | quote }}}
+            - {name: KAFKA_SASL_MECHANISM, value: {{ $.Values.config.kafka.saslMechanism | quote }}}
+            {{- if $.Values.config.kafka.saslFromSecret }}
+            {{- range $key := list "KAFKA_SASL_USERNAME" "KAFKA_SASL_PASSWORD" "KAFKA_SASL_JAAS_CONFIG" }}
+            - name: {{ $key }}
+              valueFrom: {secretKeyRef: {name: {{ include "corridor.secretName" $ }}, key: {{ $key }}}}
+            {{- end }}
+            {{- end }}
+            - {name: OIDC_ISSUER_URI, value: {{ $.Values.config.oidc.issuerUri | quote }}}
+            - {name: OIDC_JWK_SET_URI, value: {{ include "corridor.jwkSetUri" $ | quote }}}
+            - {name: OTEL_ENABLED, value: {{ $.Values.config.otel.enabled | quote }}}
+            - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ $.Values.config.otel.endpoint | quote }}}
+            - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=75 -Djava.io.tmpdir=/tmp"}
+            {{- with .extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+          startupProbe:
+            httpGet: {path: /actuator/health/liveness, port: http}
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: {path: /actuator/health/liveness, port: http}
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: {path: /actuator/health/readiness, port: http}
+            periodSeconds: 5
+          resources:
+            {{- toYaml .resources | nindent 12 }}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+      {{- with .nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "corridor.componentName" $ctx }}
+  labels:
+    {{- include "corridor.componentLabels" $ctx | nindent 4 }}
+spec:
+  selector:
+    {{- include "corridor.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - {name: http, port: {{ .service.port }}, targetPort: http}
+{{- include "corridor.scaling" (dict "root" $ "component" $component "spec" .) }}
+{{- end }}
+{{- end }}

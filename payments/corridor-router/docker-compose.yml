@@ -1,6 +1,10 @@
 # Author: Animesh Kumar Dubey
-# Local stack: PostgreSQL, the route policy service and the Java payout API.
-# The vLLM server is optional and starts only with: docker compose --profile gpu up
+# Local platform: PostgreSQL, Redis, Kafka (Redpanda), the Feast feature server, the route policy,
+# the outcome worker, the Java payout API, Keycloak and the observability stack.
+# Profiles: "ml" adds MLflow and a training job; "gpu" adds a vLLM server (needs an NVIDIA GPU).
+x-otel: &otel
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+
 services:
   # Author: Animesh Kumar Dubey
   postgres:
@@ -18,19 +22,91 @@ services:
       retries: 10
 
   # Author: Animesh Kumar Dubey
-  route-policy:
-    build: ./services/route-policy
-    environment:
-      ROUTING_KILL_SWITCH: ${ROUTING_KILL_SWITCH:-false}
-      REASON_NORMALISER: ${REASON_NORMALISER:-rules}
-      VLLM_URL: http://vllm:8000
-      VLLM_MODEL: Qwen/Qwen2.5-7B-Instruct-AWQ
-    ports: ["8000:8000"]
+  redis:
+    image: redis:7-alpine
+    ports: ["6380:6379"]
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
-      retries: 20
+      retries: 10
+
+  # Author: Animesh Kumar Dubey
+  kafka:
+    image: redpandadata/redpanda:v24.3.8
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp
+      - "1"
+      - --memory
+      - 1G
+      - --reserve-memory
+      - 0M
+      - --node-id
+      - "0"
+      - --check=false
+      - --kafka-addr
+      - internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr
+      - internal://kafka:9092,external://localhost:19092
+      - --set
+      - redpanda.auto_create_topics_enabled=true
+    ports: ["19092:19092"]
+    healthcheck:
+      # rpk pads its columns, so match any spacing after "Healthy:".
+      test: ["CMD-SHELL", "rpk cluster health | grep -Eq 'Healthy:[[:space:]]+true'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  # Author: Animesh Kumar Dubey
+  feature-server:
+    build:
+      context: ./services/route-policy
+      dockerfile: Dockerfile.features
+    environment:
+      REDIS_CONNECTION_STRING: redis:6379
+    ports: ["6566:6566"]
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  # Author: Animesh Kumar Dubey
+  route-policy:
+    build:
+      context: ./services/route-policy
+      args:
+        WITH_HF: ${WITH_HF:-false}
+    environment:
+      <<: *otel
+      MODEL_BACKEND: onnx
+      ROUTING_KILL_SWITCH: ${ROUTING_KILL_SWITCH:-false}
+      REASON_NORMALISER: ${REASON_NORMALISER:-rules}
+      FEATURE_SERVER_URL: http://feature-server:6566
+      ADMIN_TOKEN: ${ROUTE_POLICY_ADMIN_TOKEN:-local-admin-token}
+      VLLM_URL: http://vllm:8000
+    ports: ["8000:8000"]
+    depends_on:
+      feature-server:
+        condition: service_healthy
+
+  # Author: Animesh Kumar Dubey
+  outcome-worker:
+    build:
+      context: ./services/route-policy
+    command: ["python", "-m", "app.worker"]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      FEATURE_SERVER_URL: http://feature-server:6566
+    healthcheck:
+      disable: true
+    depends_on:
+      kafka:
+        condition: service_healthy
+      feature-server:
+        condition: service_healthy
 
   # Author: Animesh Kumar Dubey
   payout-api:
@@ -40,24 +116,104 @@ services:
       DATABASE_USER: corridor
       DATABASE_PASSWORD: corridor-local-only
       ROUTE_POLICY_URL: http://route-policy:8000
+      ROUTE_POLICY_ADMIN_TOKEN: ${ROUTE_POLICY_ADMIN_TOKEN:-local-admin-token}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      CORRIDOR_EVENTS_ENABLED: "true"
+      OIDC_ISSUER_URI: http://localhost:8081/realms/corridor
+      OIDC_JWK_SET_URI: http://keycloak:8080/realms/corridor/protocol/openid-connect/certs
+      OTEL_ENABLED: "true"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      # Local only: lets webhooks reach a receiver on your machine over plain http.
+      WEBHOOK_ALLOW_HTTP: "true"
+      WEBHOOK_SIGNING_SECRET: ${WEBHOOK_SIGNING_SECRET:-local-webhook-secret}
       # Adds a merchant key from .env; map keys cannot come from a plain environment variable.
       SPRING_APPLICATION_JSON: '{"corridor":{"security":{"api-keys":{"${MERCHANT_API_KEY:-local-demo-key}":"${MERCHANT_ID:-merchant-demo}"}}}}'
+    extra_hosts: ["host.docker.internal:host-gateway"]
     ports: ["8080:8080"]
     depends_on:
       postgres:
         condition: service_healthy
       route-policy:
         condition: service_healthy
+      kafka:
+        condition: service_healthy
     healthcheck:
       # The JRE image has no curl, so bash's /dev/tcp asks the health endpoint directly.
-      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8080 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8080 && printf 'GET /actuator/health/liveness HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
       interval: 10s
       timeout: 5s
       retries: 30
       start_period: 20s
 
   # Author: Animesh Kumar Dubey
-  # Optional: an OpenAI-compatible vLLM server for the reason normaliser. Needs an NVIDIA GPU.
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.1
+    command: ["start-dev", "--http-port=8080", "--hostname=http://localhost:8081", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin-local-only
+    ports: ["8081:8080"]
+    volumes: ["./infra/keycloak/corridor-realm.json:/opt/keycloak/data/import/corridor-realm.json:ro"]
+
+  # Author: Animesh Kumar Dubey
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes: ["./infra/observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro"]
+    ports: ["4318:4318"]
+    depends_on: [jaeger]
+
+  # Author: Animesh Kumar Dubey
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports: ["16686:16686"]
+
+  # Author: Animesh Kumar Dubey
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    volumes: ["./infra/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["9090:9090"]
+
+  # Author: Animesh Kumar Dubey
+  grafana:
+    image: grafana/grafana:13.3.3
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin-local-only
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3002:3000"]
+    depends_on: [prometheus, jaeger]
+
+  # Author: Animesh Kumar Dubey
+  mlflow:
+    profiles: ["ml"]
+    # The training image already has MLflow, so the server and its clients match.
+    build:
+      context: ./services/route-policy
+      dockerfile: Dockerfile.train
+    user: root
+    command: ["mlflow", "server", "--host", "0.0.0.0", "--port", "5000",
+              "--backend-store-uri", "sqlite:////mlflow/mlflow.db", "--artifacts-destination", "/mlflow/artifacts"]
+    environment:
+      MLFLOW_DISABLE_TELEMETRY: "true"
+    ports: ["5000:5000"]
+    volumes: ["mlflow-data:/mlflow"]
+
+  # Author: Animesh Kumar Dubey
+  # Nightly training job, run once here: trains, evaluates and registers a candidate in MLflow.
+  trainer:
+    profiles: ["ml"]
+    build:
+      context: ./services/route-policy
+      dockerfile: Dockerfile.train
+    command: ["python", "-m", "app.train", "--rows", "20000", "--out", "/tmp/models",
+              "--mlflow-uri", "http://mlflow:5000"]
+    depends_on: [mlflow]
+
+  # Author: Animesh Kumar Dubey
   vllm:
     profiles: ["gpu"]
     image: vllm/vllm-openai:v0.8.5
@@ -75,4 +231,5 @@ services:
 
 volumes:
   postgres-data:
+  mlflow-data:
   hf-cache:

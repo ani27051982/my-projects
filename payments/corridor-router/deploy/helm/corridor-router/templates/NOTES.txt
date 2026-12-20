@@ -1,0 +1,10 @@
+Corridor Router {{ .Chart.AppVersion }} is installed as {{ include "corridor.fullname" . }}.
+
+Payout API inside the cluster: {{ include "corridor.url" (dict "root" $ "component" "payout-api" "port" .Values.payoutApi.service.port) }}
+{{- if .Values.ingress.enabled }}
+Public URL: https://{{ .Values.ingress.host }}/api/v1/payouts
+{{- end }}
+
+Check it:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "corridor.componentName" (dict "root" $ "component" "payout-api") }} 8080:{{ .Values.payoutApi.service.port }}
+  curl -s localhost:8080/actuator/health

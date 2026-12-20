@@ -1,0 +1,50 @@
+# Author: Animesh Kumar Dubey
+# Google Kubernetes Engine. Fill the <...> values from `terraform output` in deploy/terraform/gcp.
+images:
+  registry: <region>-docker.pkg.dev/<project>/corridor-router
+  tag: "0.2.0"
+serviceAccount:
+  annotations:
+    iam.gke.io/gcp-service-account: <app_service_account_email>    # Secret Manager read
+config:
+  database:
+    jdbcUrl: jdbc:postgresql://<cloudsql_private_ip>:5432/corridor?sslmode=require
+    user: corridor
+  redis:
+    fromSecret: true            # <memorystore_host>:6378,ssl=true,password=<auth string>
+  kafka:
+    bootstrapServers: <managed_kafka_bootstrap>:9092
+    securityProtocol: SASL_SSL
+    saslMechanism: PLAIN
+    saslFromSecret: true        # service account email and its base64 key, per Google's guide
+  oidc:
+    issuerUri: https://auth.<your-domain>/realms/corridor
+  otel:
+    enabled: true
+    endpoint: http://otel-collector.observability:4318  # exports to Cloud Trace
+  mlflow:
+    trackingUri: http://mlflow.mlops:5000                # artifacts in the GCS bucket from Terraform
+secrets:
+  existingSecret: corridor-router-secrets   # synced from Secret Manager by External Secrets
+payoutApi:
+  autoscaling: {enabled: true, minReplicas: 3, maxReplicas: 12, targetCPUUtilizationPercentage: 70}
+routePolicy:
+  autoscaling: {enabled: true, minReplicas: 3, maxReplicas: 20, targetCPUUtilizationPercentage: 60}
+  modelFromRegistry: {enabled: true, candidate: false}
+training:
+  enabled: true
+vllm:
+  enabled: false                 # turn on with the GPU pool (g2-standard-8, NVIDIA L4)
+  nodeSelector: {cloud.google.com/gke-accelerator: nvidia-l4}
+ingress:
+  enabled: true
+  className: gce
+  host: payouts.<your-domain>
+  annotations:
+    networking.gke.io/managed-certificates: corridor-router-cert
+    kubernetes.io/ingress.global-static-ip-name: corridor-router-ip
+  tls: {enabled: false}          # a Google-managed certificate terminates TLS on the load balancer
+networkPolicy:
+  ingressFrom:
+    - ipBlock: {cidr: 130.211.0.0/22}   # Google load balancer health checks and proxies
+    - ipBlock: {cidr: 35.191.0.0/16}

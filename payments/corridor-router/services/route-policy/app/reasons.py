@@ -1,13 +1,19 @@
 # Author: Animesh Kumar Dubey
 """Turn free-text partner rejections into ISO 20022 status reason codes.
 
-Two normalisers share one interface:
+Three normalisers share one interface:
 
-- RuleNormaliser: keyword rules, always available, used in the CPU profile and
-  as the fallback.
+- RuleNormaliser: keyword rules, always available and the fallback for the others.
+- EmbeddingNormaliser: a small open Hugging Face sentence-embedding model
+  (all-MiniLM-L6-v2 by default) run with transformers on CPU. It compares the
+  message with example messages for each code and turns the similarities into
+  a confidence.
 - VllmNormaliser: asks an LLM served by vLLM through its OpenAI-compatible API,
   with a JSON schema so the answer is always a known code. Any error, unknown
   code or low confidence falls back to the rules.
+
+Every result says whether a person should review it. The Java service puts
+those into a review queue that operators work through.
 
 The returned code is data for dashboards and retries; it never moves money.
 """
@@ -17,11 +23,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Protocol
 
 import httpx
+import numpy as np
 
 # A subset of ISO 20022 ExternalStatusReason1Code values seen on payouts.
 ISO_REASONS: dict[str, str] = {
@@ -65,15 +73,26 @@ class NormalisedReason:
     iso_code: str
     description: str
     confidence: float
-    source: str  # "rules" or "llm"
+    source: str  # "rules", "embedding" or "llm"
     retryable: bool
+    needs_review: bool = False
 
     def as_dict(self) -> dict:
         return dict(self.__dict__)
 
 
+REVIEW_BELOW = 0.5
+
+
 def _result(code: str, confidence: float, source: str) -> NormalisedReason:
-    return NormalisedReason(code, ISO_REASONS[code], confidence, source, code in SOFT_CODES)
+    return NormalisedReason(
+        code,
+        ISO_REASONS[code],
+        round(confidence, 4),
+        source,
+        code in SOFT_CODES,
+        needs_review=confidence < REVIEW_BELOW,
+    )
 
 
 class Normaliser(Protocol):
@@ -155,3 +174,105 @@ class VllmNormaliser:
         if confidence < self.min_confidence:
             return self.fallback.normalise(text)
         return _result(code, confidence, "llm")
+
+
+# Example messages per code: the embedding model compares new messages with these.
+EXAMPLES: dict[str, tuple[str, ...]] = {
+    "AC01": (
+        "Incorrect account number",
+        "The IBAN is invalid, check digits failed",
+        "Beneficiary account does not exist",
+    ),
+    "AC04": ("Account closed", "The beneficiary closed this account"),
+    "AC06": ("Account is blocked", "Beneficiary account frozen by the bank"),
+    "AG01": (
+        "Transaction not permitted on this account type",
+        "Merchant category not allowed for this wallet",
+    ),
+    "AM02": ("Amount exceeds the maximum allowed", "Payment above the instant payment limit"),
+    "AM04": ("Insufficient funds", "Not enough balance in the settlement account"),
+    "BE01": ("Beneficiary name does not match the account holder",),
+    "DUPL": ("Duplicate payment", "This payment was already received"),
+    "FF01": ("Invalid message format", "Schema validation failed for the payment file"),
+    "RR04": ("Rejected for regulatory reasons", "Compliance hold by the receiving bank"),
+    "TM01": (
+        "Timed out waiting for the correspondent",
+        "Scheme unavailable, try again later",
+        "Received after the cut-off time",
+    ),
+    "MS03": ("Rejected, no reason given", "Unknown error"),
+}
+
+Encoder = Callable[[list[str]], np.ndarray]
+
+
+class EmbeddingNormaliser:
+    """Nearest example messages under a sentence-embedding model.
+
+    encoder maps texts to L2-normalised vectors. The best cosine similarity per
+    code becomes a softmax confidence; below review_below the result is flagged
+    for a person to check. Errors fall back to the rules.
+    """
+
+    def __init__(
+        self,
+        encoder: Encoder,
+        temperature: float = 0.05,
+        review_below: float = REVIEW_BELOW,
+        fallback: Normaliser | None = None,
+    ) -> None:
+        self.encoder = encoder
+        self.temperature = temperature
+        self.review_below = review_below
+        self.fallback = fallback or RuleNormaliser()
+        self.codes = list(EXAMPLES)
+        texts = [t for code in self.codes for t in EXAMPLES[code]]
+        self.owner = np.array([i for i, code in enumerate(self.codes) for _ in EXAMPLES[code]])
+        self.examples = self.encoder(texts)
+
+    def normalise(self, text: str) -> NormalisedReason:
+        try:
+            vec = self.encoder([(text or "")[:500]])[0]
+        except Exception:  # noqa: BLE001 - any model failure falls back to rules
+            return self.fallback.normalise(text)
+        sims = self.examples @ vec
+        best = np.full(len(self.codes), -1.0)
+        np.maximum.at(best, self.owner, sims)
+        logits = (best - best.max()) / self.temperature
+        probs = np.exp(logits) / np.exp(logits).sum()
+        i = int(np.argmax(probs))
+        confidence = float(probs[i])
+        code = self.codes[i]
+        return NormalisedReason(
+            code,
+            ISO_REASONS[code],
+            round(confidence, 4),
+            "embedding",
+            code in SOFT_CODES,
+            needs_review=confidence < self.review_below,
+        )
+
+
+def load_hf_encoder(model_name: str) -> Encoder:
+    """Load a Hugging Face sentence-embedding model with transformers, on CPU.
+
+    Mean pooling over tokens and L2 normalisation, as sentence-transformers does.
+    transformers and torch are imported here so the default image needs neither.
+    """
+    import torch
+    from transformers import AutoModel, AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(model_name)
+    model = AutoModel.from_pretrained(model_name)
+    model.eval()
+
+    def encode(texts: list[str]) -> np.ndarray:
+        batch = tokenizer(texts, padding=True, truncation=True, max_length=128, return_tensors="pt")
+        with torch.no_grad():
+            hidden = model(**batch).last_hidden_state
+        mask = batch["attention_mask"].unsqueeze(-1).to(hidden.dtype)
+        pooled = (hidden * mask).sum(1) / mask.sum(1).clamp(min=1e-9)
+        pooled = torch.nn.functional.normalize(pooled, p=2, dim=1)
+        return pooled.cpu().numpy().astype(np.float64)
+
+    return encode

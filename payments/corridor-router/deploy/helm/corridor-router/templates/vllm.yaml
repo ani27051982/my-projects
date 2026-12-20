@@ -1,0 +1,60 @@
+{{/* Author: Animesh Kumar Dubey */}}
+{{- if .Values.vllm.enabled }}
+{{- $ctx := dict "root" $ "component" "vllm" }}
+{{- with .Values.vllm }}
+# Runs on the GPU node pool; the route policy calls it only for reason normalisation.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "corridor.componentName" $ctx }}
+  labels:
+    {{- include "corridor.componentLabels" $ctx | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "corridor.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "corridor.componentLabels" $ctx | nindent 8 }}
+    spec:
+      containers:
+        - name: vllm
+          image: {{ .image | quote }}
+          args: ["--model", {{ .model | quote }}, "--quantization", "awq", "--max-model-len", "4096",
+                 "--enable-prefix-caching"]
+          ports:
+            - {name: http, containerPort: 8000, protocol: TCP}
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+            failureThreshold: 60
+          resources:
+            {{- toYaml .resources | nindent 12 }}
+          volumeMounts:
+            - {name: cache, mountPath: /root/.cache/huggingface}
+      volumes:
+        - {name: cache, emptyDir: {}}
+      {{- with .nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "corridor.componentName" $ctx }}
+  labels:
+    {{- include "corridor.componentLabels" $ctx | nindent 4 }}
+spec:
+  selector:
+    {{- include "corridor.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - {name: http, port: 8000, targetPort: http}
+{{- end }}
+{{- end }}

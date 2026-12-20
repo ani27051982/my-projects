@@ -1,0 +1,52 @@
+# Author: Animesh Kumar Dubey
+# Azure Kubernetes Service. Fill the <...> values from `terraform output` in deploy/terraform/azure.
+images:
+  registry: <acr_login_server>
+  tag: "0.2.0"
+serviceAccount:
+  annotations:
+    azure.workload.identity/client-id: <workload_identity_client_id>   # Key Vault read
+  labels:
+    azure.workload.identity/use: "true"
+config:
+  database:
+    jdbcUrl: jdbc:postgresql://<postgres_fqdn>:5432/corridor?sslmode=require
+    user: corridor
+  redis:
+    fromSecret: true            # <name>.redis.cache.windows.net:6380,ssl=true,password=<key>
+  kafka:
+    bootstrapServers: <eventhubs_namespace>.servicebus.windows.net:9093
+    securityProtocol: SASL_SSL
+    saslMechanism: PLAIN
+    saslFromSecret: true        # username "$ConnectionString", password = Event Hubs connection string
+  oidc:
+    issuerUri: https://auth.<your-domain>/realms/corridor
+  otel:
+    enabled: true
+    endpoint: http://otel-collector.observability:4318  # exports to Azure Monitor / App Insights
+  mlflow:
+    trackingUri: http://mlflow.mlops:5000                # artifacts in the storage account from Terraform
+secrets:
+  existingSecret: corridor-router-secrets   # synced from Key Vault by the CSI driver or External Secrets
+payoutApi:
+  autoscaling: {enabled: true, minReplicas: 3, maxReplicas: 12, targetCPUUtilizationPercentage: 70}
+routePolicy:
+  autoscaling: {enabled: true, minReplicas: 3, maxReplicas: 20, targetCPUUtilizationPercentage: 60}
+  modelFromRegistry: {enabled: true, candidate: false}
+training:
+  enabled: true
+vllm:
+  enabled: false                 # turn on with the GPU pool (Standard_NC4as_T4_v3, NVIDIA T4)
+  nodeSelector: {workload: gpu}
+ingress:
+  enabled: true
+  className: webapprouting.kubernetes.azure.com   # AKS application routing add-on (managed NGINX)
+  host: payouts.<your-domain>
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+  tls: {enabled: true, secretName: corridor-router-tls}
+networkPolicy:
+  ingressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: app-routing-system

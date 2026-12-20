@@ -1,0 +1,12 @@
+# Author: Animesh Kumar Dubey
+# Scrapes the route policy's /metrics and the payout API's /actuator/prometheus.
+global:
+  scrape_interval: 10s
+scrape_configs:
+  - job_name: route-policy
+    static_configs:
+      - targets: ["route-policy:8000"]
+  - job_name: payout-api
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["payout-api:8080"]

@@ -43,7 +43,8 @@ def _one_hot(value: str, vocab: tuple[str, ...]) -> np.ndarray:
 
 CONTEXT_DIM = len(CORRIDORS) + len(PURPOSES) + len(MERCHANT_TIERS) + 4
 ROUTE_DIM = len(RAILS) + len(PARTNERS) + 4
-FEATURE_DIM = CONTEXT_DIM + ROUTE_DIM + 2
+FEATURE_DIM = CONTEXT_DIM + ROUTE_DIM + 3
+DEFAULT_SPREAD_BPS = 40.0
 
 
 def encode_context(ctx: Context) -> np.ndarray:
@@ -75,8 +76,10 @@ def encode_route(route: Route, health: float = 1.0) -> np.ndarray:
     return np.concatenate([_one_hot(route.rail, RAILS), _one_hot(route.partner, PARTNERS), numeric])
 
 
-def encode_pair(ctx: Context, route: Route, health: float = 1.0) -> np.ndarray:
-    """Context and route features plus two interaction terms the simulator rewards."""
+def encode_pair(
+    ctx: Context, route: Route, health: float = 1.0, spread_bps: float = DEFAULT_SPREAD_BPS
+) -> np.ndarray:
+    """Context and route features, two interaction terms and the forecast FX spread."""
     c = encode_context(ctx)
     r = encode_route(route, health)
     log_amount = c[len(CORRIDORS) + len(PURPOSES) + len(MERCHANT_TIERS)]
@@ -85,6 +88,7 @@ def encode_pair(ctx: Context, route: Route, health: float = 1.0) -> np.ndarray:
         [
             log_amount * r[len(RAILS) + len(PARTNERS) + 2],
             weekday * float(route.rail == "LOCAL_RTP"),
+            spread_bps / 100.0,
         ],
         dtype=np.float32,
     )
@@ -92,7 +96,19 @@ def encode_pair(ctx: Context, route: Route, health: float = 1.0) -> np.ndarray:
 
 
 def encode_candidates(
-    ctx: Context, routes: list[Route], health: dict[str, float] | None = None
+    ctx: Context,
+    routes: list[Route],
+    health: dict[str, float] | None = None,
+    spread: dict[str, float] | None = None,
 ) -> np.ndarray:
+    """One row per route. spread maps route_id to the forecast median FX spread."""
     health = health or {}
-    return np.stack([encode_pair(ctx, r, health.get(r.route_id, 1.0)) for r in routes])
+    spread = spread or {}
+    return np.stack(
+        [
+            encode_pair(
+                ctx, r, health.get(r.route_id, 1.0), spread.get(r.route_id, DEFAULT_SPREAD_BPS)
+            )
+            for r in routes
+        ]
+    )

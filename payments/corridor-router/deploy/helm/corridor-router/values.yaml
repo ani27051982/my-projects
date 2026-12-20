@@ -1,0 +1,151 @@
+# Author: Animesh Kumar Dubey
+# Default values. The cloud files (values-aws.yaml, values-azure.yaml, values-gcp.yaml) and
+# deploy/kind/values-kind.yaml override them; managed PostgreSQL, Redis and Kafka come from
+# the Terraform in deploy/terraform/<cloud>.
+nameOverride: ""
+fullnameOverride: ""
+imagePullSecrets: []
+
+images:
+  registry: ""            # for example 123456789012.dkr.ecr.ap-south-1.amazonaws.com
+  tag: "0.2.0"
+  pullPolicy: IfNotPresent
+  payoutApi: corridor-payout-api
+  routePolicy: corridor-route-policy
+  featureServer: corridor-feature-server
+  trainer: corridor-trainer
+
+serviceAccount:
+  create: true
+  name: ""
+  # Cloud workload identity goes here, for example
+  # eks.amazonaws.com/role-arn, azure.workload.identity/client-id or iam.gke.io/gcp-service-account.
+  annotations: {}
+  labels: {}
+
+# Connection details of services outside the chart.
+config:
+  database:
+    jdbcUrl: jdbc:postgresql://postgres:5432/corridor?sslmode=prefer
+    user: corridor
+  redis:
+    connectionString: redis:6379   # Feast format, for example host:6380,ssl=true,password=...
+    fromSecret: false              # read REDIS_CONNECTION_STRING from the secret instead
+  kafka:
+    bootstrapServers: kafka:9092
+    eventsEnabled: true
+    securityProtocol: PLAINTEXT    # SSL for Amazon MSK, SASL_SSL for Event Hubs and Google Managed Kafka
+    saslMechanism: PLAIN
+    # With SASL, the secret holds KAFKA_SASL_USERNAME, KAFKA_SASL_PASSWORD and KAFKA_SASL_JAAS_CONFIG.
+    saslFromSecret: false
+  oidc:
+    issuerUri: https://auth.example.com/realms/corridor
+    jwkSetUri: ""                  # defaults to <issuer>/protocol/openid-connect/certs
+  otel:
+    enabled: false
+    endpoint: http://otel-collector.observability:4318
+  webhooks:
+    allowedHosts: ""               # comma-separated merchant domains; empty allows any https host
+  mlflow:
+    trackingUri: ""                # for example http://mlflow.mlops:5000
+
+# Secret with DATABASE_PASSWORD, ROUTE_POLICY_ADMIN_TOKEN, WEBHOOK_SIGNING_SECRET,
+# optional REDIS_CONNECTION_STRING and KAFKA_SASL_* keys, and MERCHANT_KEYS_JSON ({"corridor":{"security":{"api-keys":{"<key>":"<merchant>"}}}}).
+# In a cloud, sync it from the secret store with the External Secrets Operator or the CSI driver.
+secrets:
+  create: false
+  existingSecret: ""
+  values: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+payoutApi:
+  enabled: true
+  replicaCount: 2
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {memory: 1Gi}
+  autoscaling: {enabled: false, minReplicas: 2, maxReplicas: 10, targetCPUUtilizationPercentage: 70}
+  podDisruptionBudget: {enabled: true, minAvailable: 1}
+  service: {port: 8080}
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
+
+routePolicy:
+  enabled: true
+  replicaCount: 2
+  modelBackend: onnx              # onnx or numpy
+  reasonNormaliser: rules         # rules, hf (needs the -hf image) or vllm
+  rollout: {mode: "off", canaryPercent: 0}
+  # Download the champion (and candidate) model from MLflow at start-up instead of the baked one.
+  modelFromRegistry: {enabled: false, candidate: false}
+  resources:
+    requests: {cpu: 250m, memory: 384Mi}
+    limits: {memory: 1Gi}
+  autoscaling: {enabled: false, minReplicas: 2, maxReplicas: 20, targetCPUUtilizationPercentage: 60}
+  podDisruptionBudget: {enabled: true, minAvailable: 1}
+  service: {port: 8000}
+  extraEnv: []
+  nodeSelector: {}
+  tolerations: []
+
+outcomeWorker:
+  enabled: true
+  replicaCount: 1                 # one consumer group member per topic partition at most
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 512Mi}
+
+featureServer:
+  enabled: true
+  replicaCount: 2
+  resources:
+    requests: {cpu: 100m, memory: 384Mi}
+    limits: {memory: 1Gi}
+  service: {port: 6566}
+
+# Nightly retraining that registers a candidate in MLflow; promotion stays a human step.
+training:
+  enabled: false
+  schedule: "30 21 * * *"         # 03:00 in India
+  rows: 20000
+  resources:
+    requests: {cpu: "2", memory: 4Gi}
+    limits: {memory: 8Gi}
+
+# Optional vLLM server for the reason normaliser on a GPU node pool.
+vllm:
+  enabled: false
+  image: vllm/vllm-openai:v0.8.5
+  model: Qwen/Qwen2.5-7B-Instruct-AWQ
+  resources:
+    limits: {nvidia.com/gpu: 1, memory: 24Gi}
+  nodeSelector: {}
+  tolerations:
+    - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}
+
+ingress:
+  enabled: false
+  className: nginx
+  host: payouts.example.com
+  annotations: {}
+  tls: {enabled: true, secretName: corridor-router-tls}
+
+networkPolicy:
+  enabled: true
+  # Pods allowed to reach the payout API, such as the ingress controller's namespace.
+  ingressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx

@@ -42,6 +42,8 @@ class TrainConfig:
     batch_size: int = 256
     lr: float = 3e-3
     prior_precision: float = 1.0
+    hidden: int = 64
+    embed: int = 32
     seed: int = 7
 
 
@@ -57,7 +59,7 @@ def train_policy(
     """Fit the three heads, then the Bayesian linear posterior over rewards."""
     cfg = config or TrainConfig()
     torch.manual_seed(cfg.seed)
-    net = RouteNet(x.shape[1])
+    net = RouteNet(x.shape[1], cfg.hidden, cfg.embed)
     opt = torch.optim.Adam(net.parameters(), lr=cfg.lr)
     xt = torch.as_tensor(x, dtype=torch.float32)
     st = torch.as_tensor(success, dtype=torch.float32)

@@ -1,6 +1,8 @@
 // Author: Animesh Kumar Dubey
 package com.animesh.payments.payout;
 
+import com.animesh.payments.events.EventPublisher;
+import com.animesh.payments.webhook.WebhookService;
 import com.animesh.payments.compliance.ComplianceService;
 import com.animesh.payments.compliance.ComplianceService.ComplianceResult;
 import com.animesh.payments.orchestration.RouteOrchestrator;
@@ -21,17 +23,22 @@ public class PayoutService {
     private final PayoutRepository payouts;
     private final ComplianceService compliance;
     private final RouteOrchestrator orchestrator;
+    private final WebhookService webhooks;
+    private final EventPublisher events;
     private final Clock clock;
 
     public PayoutService(PayoutRepository payouts, ComplianceService compliance,
-            RouteOrchestrator orchestrator, Clock clock) {
+            RouteOrchestrator orchestrator, WebhookService webhooks, EventPublisher events, Clock clock) {
         this.payouts = payouts;
         this.compliance = compliance;
         this.orchestrator = orchestrator;
+        this.webhooks = webhooks;
+        this.events = events;
         this.clock = clock;
     }
 
     public Created create(String merchantId, String idempotencyKey, NewPayout request) {
+        webhooks.validate(request.callbackUrl());
         String hash = hash(request);
         Optional<Payout> existing = payouts.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey);
         if (existing.isPresent()) {
@@ -40,6 +47,7 @@ public class PayoutService {
         Payout payout = new Payout(merchantId, idempotencyKey, hash, request.amount(),
                 request.sourceCurrency(), request.targetCurrency(), request.purpose(), request.merchantTier(),
                 request.beneficiaryName(), request.beneficiaryAccount(), clock.instant());
+        payout.setCallbackUrl(request.callbackUrl());
         try {
             payout = payouts.saveAndFlush(payout);
         } catch (DataIntegrityViolationException race) {
@@ -51,9 +59,16 @@ public class PayoutService {
                 payout.getBeneficiaryName());
         if (!check.allowed()) {
             payout.finish(PayoutStatus.REJECTED, String.join("; ", check.reasons()), clock.instant());
-            return new Created(payouts.save(payout), false);
+            return new Created(finished(payouts.save(payout)), false);
         }
-        return new Created(orchestrator.execute(payout), false);
+        return new Created(finished(orchestrator.execute(payout)), false);
+    }
+
+    /** A final status goes to the merchant's webhook and to Kafka. */
+    private Payout finished(Payout payout) {
+        webhooks.enqueue(payout);
+        events.payoutFinished(payout);
+        return payout;
     }
 
     public Payout get(String merchantId, UUID id) {
@@ -71,7 +86,7 @@ public class PayoutService {
     static String hash(NewPayout r) {
         String canonical = String.join("|", r.amount().stripTrailingZeros().toPlainString(),
                 r.sourceCurrency(), r.targetCurrency(), String.valueOf(r.purpose()), r.merchantTier(),
-                r.beneficiaryName(), r.beneficiaryAccount());
+                r.beneficiaryName(), r.beneficiaryAccount(), String.valueOf(r.callbackUrl()));
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(digest);
@@ -81,7 +96,7 @@ public class PayoutService {
     }
 
     public record NewPayout(BigDecimal amount, String sourceCurrency, String targetCurrency, String purpose,
-            String merchantTier, String beneficiaryName, String beneficiaryAccount) {
+            String merchantTier, String beneficiaryName, String beneficiaryAccount, String callbackUrl) {
     }
 
     public record Created(Payout payout, boolean replayed) {

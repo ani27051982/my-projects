@@ -1,0 +1,42 @@
+# Author: Animesh Kumar Dubey
+# The chart in a local kind cluster, with images loaded by `kind load docker-image`.
+images:
+  registry: ""
+  tag: ci
+  pullPolicy: Never
+config:
+  database:
+    jdbcUrl: jdbc:postgresql://postgres:5432/corridor
+    user: corridor
+  redis:
+    connectionString: redis:6379
+  kafka:
+    eventsEnabled: false   # no Kafka in the kind test; Docker Compose covers the event path
+  oidc:
+    issuerUri: http://keycloak.invalid/realms/corridor
+secrets:
+  create: true
+  values:
+    DATABASE_PASSWORD: kind-only-password
+    ROUTE_POLICY_ADMIN_TOKEN: kind-admin-token
+    WEBHOOK_SIGNING_SECRET: kind-webhook-secret
+    MERCHANT_KEYS_JSON: '{"corridor":{"security":{"api-keys":{"kind-key":"merchant-kind"}}}}'
+payoutApi:
+  replicaCount: 1
+  resources:
+    requests: {cpu: 100m, memory: 384Mi}
+    limits: {memory: 768Mi}
+routePolicy:
+  replicaCount: 1
+  resources:
+    requests: {cpu: 50m, memory: 256Mi}
+    limits: {memory: 768Mi}
+featureServer:
+  replicaCount: 1
+  resources:
+    requests: {cpu: 50m, memory: 256Mi}
+    limits: {memory: 768Mi}
+networkPolicy:
+  enabled: true
+  ingressFrom:
+    - podSelector: {}   # any pod in the namespace, so the test's port-forward and curl work

@@ -29,7 +29,9 @@ public class ApiKeyFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !request.getRequestURI().startsWith("/api/");
+        String uri = request.getRequestURI();
+        // Operator endpoints use Keycloak tokens instead (see SecurityConfiguration).
+        return !uri.startsWith("/api/") || uri.startsWith("/api/v1/admin/");
     }
 
     @Override

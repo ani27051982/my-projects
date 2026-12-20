@@ -1,0 +1,10 @@
+# Author: Animesh Kumar Dubey
+# Feast feature store for shared route health. The online store is Redis; set
+# REDIS_CONNECTION_STRING, for example redis:6379 or a managed Redis host with ssl=true.
+project: corridor_router
+registry: data/registry.db
+provider: local
+online_store:
+  type: redis
+  connection_string: ${REDIS_CONNECTION_STRING}
+entity_key_serialization_version: 3

@@ -1,37 +1,61 @@
 {
-  "version": "bandit-20261220041600",
+  "version": "bandit-20261220051915",
   "catalog_version": "2026-12-v1",
   "rows": 20000,
-  "train_rows": 16000,
-  "test_rows": 4000,
-  "trained_at": "2026-12-20T04:16:06+00:00",
+  "train_rows": 14000,
+  "calibration_rows": 1999,
+  "test_rows": 4001,
+  "config": {
+    "epochs": 30,
+    "lr": 0.003,
+    "prior_precision": 1.0,
+    "hidden": 64,
+    "embed": 32
+  },
   "train": {
-    "noise_var": 0.08224033074204153,
+    "noise_var": 0.07961228206815457,
     "embedding_dim": 32
   },
-  "final_train_loss": 0.47953,
-  "offline_estimates": {
-    "candidate": {
-      "ips": 0.39279,
-      "snips": 0.38848,
-      "dr": 0.39408,
-      "dr_low": 0.37789,
-      "dr_high": 0.40932
+  "final_train_loss": 0.62004,
+  "calibration": {
+    "raw": {
+      "brier": 0.1219,
+      "ece": 0.0314
     },
-    "static_rule": {
-      "ips": 0.34667,
-      "snips": 0.35619,
-      "dr": 0.35554,
-      "dr_low": 0.3429,
-      "dr_high": 0.3683
+    "calibrated": {
+      "brier": 0.12325,
+      "ece": 0.02454
     }
   },
-  "logging_policy_value": 0.28961,
-  "simulator_truth": {
-    "candidate": 0.38768,
-    "static_rule": 0.35509,
-    "logging_policy": 0.29297,
-    "oracle": 0.40224
+  "offline_estimates": {
+    "candidate": {
+      "ips": 0.38611,
+      "snips": 0.37684,
+      "dr": 0.37706,
+      "dr_low": 0.35863,
+      "dr_high": 0.39527
+    },
+    "static_rule": {
+      "ips": 0.33891,
+      "snips": 0.34478,
+      "dr": 0.34447,
+      "dr_low": 0.33244,
+      "dr_high": 0.35772
+    }
   },
-  "promote": true
+  "logging_policy_value": 0.28282,
+  "simulator_truth": {
+    "candidate": 0.37026,
+    "static_rule": 0.33688,
+    "logging_policy": 0.27869,
+    "oracle": 0.38696
+  },
+  "promote": true,
+  "trained_at": "2026-12-20T05:19:24+00:00",
+  "fx_forecaster": {
+    "version": "fx-20261220051915",
+    "mae_bps": 3.178,
+    "published_table_mae_bps": 6.151,
+    "p90_coverage": 0.9
+  }
 }

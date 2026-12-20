@@ -49,7 +49,7 @@ class UnitTests {
     @Test
     void complianceWorksWithEmptyConfiguration() {
         CorridorProperties empty = new CorridorProperties(new CorridorProperties.Security(null),
-                new CorridorProperties.Policy("http://p", null), new CorridorProperties.Routing(0),
+                new CorridorProperties.Policy("http://p", null, null), new CorridorProperties.Routing(0),
                 new CorridorProperties.Compliance(null, null, null, null), null);
         assertThat(empty.policy().timeout()).isEqualTo(Duration.ofMillis(800));
         assertThat(empty.routing().maxAttempts()).isEqualTo(3);

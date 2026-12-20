@@ -1,0 +1,10 @@
+# Author: Animesh Kumar Dubey
+apiVersion: v2
+name: corridor-router
+description: Learned payout routing - Java payout API, route policy (bandit), outcome worker and Feast feature server
+type: application
+version: 0.2.0
+appVersion: "0.2.0"
+maintainers:
+  - name: Animesh Kumar Dubey
+    url: https://github.com/ani27051982

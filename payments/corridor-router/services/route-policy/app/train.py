@@ -1,18 +1,22 @@
 # Author: Animesh Kumar Dubey
-"""Offline training pipeline: log data, train, evaluate offline, export.
+"""Offline training pipeline: forecast, log, train, calibrate, evaluate, export.
 
 Run from services/route-policy:
 
-    python -m app.train --rows 20000 --out models
+    python -m app.train --rows 20000 --out models [--mlflow-uri sqlite:///mlflow.db]
 
 Steps:
-1. A logging policy (the static cheapest-price rule with 40% random exploration)
-   routes simulated payouts and records the probability of each choice.
-2. The first 80% of the log (by time) trains the PyTorch network and posterior.
-3. The last 20% evaluates the new policy, the static rule and the logging policy
+1. A scikit-learn FX spread forecaster learns from simulated settlement reports.
+2. A logging policy (the static cheapest-price rule with 40% random exploration)
+   routes simulated payouts and records the probability of each choice. Every
+   route's forecast spread is part of its features.
+3. The first 70% of the log (by time) trains the PyTorch network and posterior.
+4. The next 10% fits an isotonic calibration of the success probability.
+5. The last 20% evaluates the new policy, the static rule and the logging policy
    with IPS, SNIPS and doubly robust estimates; the simulator also gives each
    policy's true value, which a real system never has.
-4. The model is exported to models/policy.npz with a JSON report.
+6. The model is written as policy.npz and policy.onnx with fx_forecaster.joblib
+   and report.json, and optionally logged and registered in MLflow.
 """
 
 from __future__ import annotations
@@ -23,50 +27,76 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
+from sklearn.isotonic import IsotonicRegression
 
+from app import fx
 from app.catalog import CATALOG_VERSION
-from app.features import encode_candidates
+from app.features import Context, Route, encode_candidates
 from app.model import TrainConfig, train_policy
+from app.onnx_export import export as export_onnx
 from app.ope import LoggedBatch, evaluate, promote
+from app.policy import NeuralLinearPolicy
 from app.simulator import CorridorSimulator, rules_choice
 
 LOGGING_EPSILON = 0.4
 MAX_ROUTES = 4
+TRAIN_SHARE = 0.7
+CALIBRATION_SHARE = 0.1
 
 
-def log_traffic(rows: int, seed: int) -> dict:
-    """Route simulated payouts with the logging policy and keep everything OPE needs."""
+def spread_history(rows: int, seed: int) -> tuple[list[tuple[Context, Route]], np.ndarray]:
+    """Observed spreads from simulated settlement reports, one per (payout, route)."""
     sim = CorridorSimulator(seed=seed)
-    feats, actions, probs, rewards, success, cost, hours = [], [], [], [], [], [], []
-    contexts, candidate_sets = [], []
-    rng = np.random.default_rng(seed + 1)
+    pairs: list[tuple[Context, Route]] = []
+    spreads: list[float] = []
     for _ in range(rows):
         ctx = sim.sample_context()
-        routes = sim.candidates(ctx)
+        for route in sim.candidates(ctx):
+            pairs.append((ctx, route))
+            spreads.append(sim.sample_spread(ctx, route))
+    return pairs, np.array(spreads)
+
+
+def train_forecaster(rows: int, seed: int, version: str) -> fx.FxSpreadForecaster:
+    pairs, spreads = spread_history(rows, seed)
+    cut = int(len(pairs) * 0.8)
+    x = np.stack([fx.spread_features(c, r) for c, r in pairs[:cut]])
+    model = fx.FxSpreadForecaster.fit(x, spreads[:cut], version=version, seed=seed)
+    model.metrics = fx.evaluate(model, pairs[cut:], spreads[cut:])
+    return model
+
+
+def log_traffic(rows: int, seed: int, forecaster: fx.FxSpreadForecaster) -> dict:
+    """Route simulated payouts with the logging policy and keep everything OPE needs."""
+    sim = CorridorSimulator(seed=seed)
+    rng = np.random.default_rng(seed + 1)
+    contexts = [sim.sample_context() for _ in range(rows)]
+    candidate_sets = [sim.candidates(c) for c in contexts]
+    flat = forecaster.predict_rows(
+        [(c, r) for c, routes in zip(contexts, candidate_sets, strict=True) for r in routes]
+    )
+    feats, actions, probs, outcomes = [], [], [], []
+    pos = 0
+    for ctx, routes in zip(contexts, candidate_sets, strict=True):
         k = len(routes)
+        spread = {r.route_id: f.p50 for r, f in zip(routes, flat[pos : pos + k], strict=True)}
+        pos += k
         p = np.full(k, LOGGING_EPSILON / k)
         p[rules_choice(ctx, routes)] += 1.0 - LOGGING_EPSILON
         a = int(rng.choice(k, p=p))
-        out = sim.outcome(ctx, routes[a])
-        x = encode_candidates(ctx, routes)
-        feats.append(x)
+        outcomes.append(sim.outcome(ctx, routes[a]))
+        feats.append(encode_candidates(ctx, routes, spread=spread))
         actions.append(a)
         probs.append(p)
-        rewards.append(out.reward)
-        success.append(float(out.success))
-        cost.append(out.cost_bps)
-        hours.append(out.hours)
-        contexts.append(ctx)
-        candidate_sets.append(routes)
     return {
         "sim": sim,
         "feats": feats,
         "actions": np.array(actions),
         "probs": probs,
-        "rewards": np.array(rewards),
-        "success": np.array(success),
-        "cost": np.array(cost),
-        "hours": np.array(hours),
+        "rewards": np.array([o.reward for o in outcomes]),
+        "success": np.array([float(o.success) for o in outcomes]),
+        "cost": np.array([o.cost_bps for o in outcomes]),
+        "hours": np.array([o.hours for o in outcomes]),
         "contexts": contexts,
         "candidates": candidate_sets,
     }
@@ -79,14 +109,36 @@ def _pad(rows: list[np.ndarray], width: int = MAX_ROUTES) -> np.ndarray:
     return out
 
 
-def run(rows: int = 20000, out_dir: Path = Path("models"), seed: int = 7, epochs: int = 30) -> dict:
-    log = log_traffic(rows, seed)
-    n_train = int(rows * 0.8)
-    tr = slice(0, n_train)
-    te = slice(n_train, rows)
+def calibration_metrics(p: np.ndarray, y: np.ndarray, bins: int = 10) -> dict[str, float]:
+    """Brier score and expected calibration error of success probabilities."""
+    edges = np.linspace(0.0, 1.0, bins + 1)
+    idx = np.clip(np.digitize(p, edges) - 1, 0, bins - 1)
+    ece = 0.0
+    for b in range(bins):
+        mask = idx == b
+        if mask.any():
+            ece += mask.mean() * abs(p[mask].mean() - y[mask].mean())
+    return {"brier": round(float(np.mean((p - y) ** 2)), 5), "ece": round(float(ece), 5)}
+
+
+def fit_calibration(policy: NeuralLinearPolicy, x: np.ndarray, y: np.ndarray) -> None:
+    """Fit isotonic regression of observed success on predicted success, store it in weights."""
+    iso = IsotonicRegression(y_min=0.001, y_max=0.999, out_of_bounds="clip")
+    iso.fit(policy.raw_success(x), y)
+    policy.weights["cal_x"] = np.asarray(iso.X_thresholds_, dtype=np.float64)
+    policy.weights["cal_y"] = np.asarray(iso.y_thresholds_, dtype=np.float64)
+
+
+def fit_and_evaluate(
+    log: dict, config: TrainConfig, version: str
+) -> tuple[NeuralLinearPolicy, dict]:
+    """Train on the first 70%, calibrate on the next 10%, evaluate on the last 20%."""
+    rows = len(log["actions"])
+    n_train = int(rows * TRAIN_SHARE)
+    n_cal = int(rows * (TRAIN_SHARE + CALIBRATION_SHARE))
+    tr, cal, te = slice(0, n_train), slice(n_train, n_cal), slice(n_cal, rows)
 
     chosen_x = np.stack([f[a] for f, a in zip(log["feats"], log["actions"], strict=True)])
-    version = f"bandit-{datetime.now(UTC):%Y%m%d%H%M%S}"
     policy, train_report, _ = train_policy(
         chosen_x[tr],
         log["success"][tr],
@@ -94,23 +146,21 @@ def run(rows: int = 20000, out_dir: Path = Path("models"), seed: int = 7, epochs
         log["hours"][tr],
         log["rewards"][tr],
         version=version,
-        config=TrainConfig(epochs=epochs, seed=seed),
+        config=config,
     )
+    raw_test = policy.raw_success(chosen_x[te])
+    fit_calibration(policy, chosen_x[cal], log["success"][cal])
+    calibration = {
+        "raw": calibration_metrics(raw_test, log["success"][te]),
+        "calibrated": calibration_metrics(policy.calibrate(raw_test), log["success"][te]),
+    }
 
-    rng = np.random.default_rng(seed + 2)
-    test_feats = log["feats"][te]
-    new_probs, rule_probs, q_hat, true_new, true_rules, true_logging, true_best = (
-        [],
-        [],
-        [],
-        [],
-        [],
-        [],
-        [],
-    )
+    rng = np.random.default_rng(config.seed + 2)
+    new_probs, rule_probs, q_hat = [], [], []
+    true_new, true_rules, true_logging, true_best = [], [], [], []
     sim = log["sim"]
     for x, ctx, routes, lp in zip(
-        test_feats, log["contexts"][te], log["candidates"][te], log["probs"][te], strict=True
+        log["feats"][te], log["contexts"][te], log["candidates"][te], log["probs"][te], strict=True
     ):
         p_new = policy.choice_probabilities(x, rng)
         p_rule = np.zeros(len(routes))
@@ -135,16 +185,19 @@ def run(rows: int = 20000, out_dir: Path = Path("models"), seed: int = 7, epochs
     est_new = evaluate(LoggedBatch(target_probs=_pad(new_probs), **common))
     est_rules = evaluate(LoggedBatch(target_probs=_pad(rule_probs), **common))
     live_value = float(log["rewards"][te].mean())  # on-policy value of the logging policy
-
     report = {
         "version": version,
         "catalog_version": CATALOG_VERSION,
         "rows": rows,
         "train_rows": n_train,
-        "test_rows": rows - n_train,
-        "trained_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "calibration_rows": n_cal - n_train,
+        "test_rows": rows - n_cal,
+        "config": {
+            k: getattr(config, k) for k in ("epochs", "lr", "prior_precision", "hidden", "embed")
+        },
         "train": {k: v for k, v in train_report.items() if k != "train_loss"},
         "final_train_loss": round(train_report["train_loss"][-1], 5),
+        "calibration": calibration,
         "offline_estimates": {"candidate": est_new.as_dict(), "static_rule": est_rules.as_dict()},
         "logging_policy_value": round(live_value, 5),
         "simulator_truth": {
@@ -155,10 +208,35 @@ def run(rows: int = 20000, out_dir: Path = Path("models"), seed: int = 7, epochs
         },
         "promote": promote(est_new, max(live_value, est_rules.dr)),
     }
-    policy.metadata = {"report": report}
+    return policy, report
+
+
+def run(
+    rows: int = 20000,
+    out_dir: Path = Path("models"),
+    seed: int = 7,
+    epochs: int = 30,
+    config: TrainConfig | None = None,
+    mlflow_uri: str | None = None,
+) -> dict:
+    stamp = f"{datetime.now(UTC):%Y%m%d%H%M%S}"
+    forecaster = train_forecaster(rows // 2, seed + 10, version=f"fx-{stamp}")
+    log = log_traffic(rows, seed, forecaster)
+    cfg = config or TrainConfig(epochs=epochs, seed=seed)
+    policy, report = fit_and_evaluate(log, cfg, version=f"bandit-{stamp}")
+    report["trained_at"] = datetime.now(UTC).isoformat(timespec="seconds")
+    report["fx_forecaster"] = {"version": forecaster.version, **forecaster.metrics}
+    policy.metadata = {"report": report, "fx_version": forecaster.version}
+
     out_dir.mkdir(parents=True, exist_ok=True)
     policy.save(out_dir / "policy.npz")
+    export_onnx(policy, out_dir / "policy.onnx")
+    forecaster.save(out_dir / "fx_forecaster.joblib")
     (out_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    if mlflow_uri:
+        from app.registry import log_and_register
+
+        report["mlflow"] = log_and_register(out_dir, report, mlflow_uri)
     return report
 
 
@@ -168,8 +246,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--epochs", type=int, default=30)
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--out", type=Path, default=Path("models"))
+    parser.add_argument("--mlflow-uri", default=None, help="MLflow tracking URI to register in")
     args = parser.parse_args(argv)
-    report = run(args.rows, args.out, args.seed, args.epochs)
+    report = run(args.rows, args.out, args.seed, args.epochs, mlflow_uri=args.mlflow_uri)
     print(json.dumps(report, indent=2))
     return 0 if report["promote"] else 1
 

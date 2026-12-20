@@ -28,10 +28,19 @@ public class AgentAnalysisClient {
     }
 
     public Map<String, Object> analyze(Map<String, ?> request) {
+        return post("/internal/v1/disruptions/analyze", request);
+    }
+
+    /** Indexes one knowledge document; the caller has already fixed the tenant from the signed token. */
+    public Map<String, Object> ingest(Map<String, ?> document) {
+        return post("/internal/v1/knowledge/documents", document);
+    }
+
+    private Map<String, Object> post(String path, Map<String, ?> request) {
         if (serviceToken.isBlank()) throw new AgentUnavailableException();
         try {
             Map<String, Object> result = client.post()
-                    .uri("/internal/v1/disruptions/analyze")
+                    .uri(path)
                     .contentType(MediaType.APPLICATION_JSON)
                     .header("X-Service-Token", serviceToken)
                     .body(request)

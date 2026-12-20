@@ -18,6 +18,10 @@ Analyst -> UI : open console
 UI -> KC : Authorization Code + PKCE
 KC --> UI : access token\n(iss, realm_access.roles, tenant_id)
 Analyst -> UI : Investigate case, enter signal
+opt new case
+  UI -> API : POST /api/v1/cases + Idempotency-Key
+  API -> PG : insert, or return the case the key created (200 replay)
+end
 UI -> API : POST /api/v1/cases/{id}/investigations\nAuthorization: Bearer
 API -> API : verify signature (JWKS) and issuer,\nrequire OPS_ANALYST or INCIDENT_COMMANDER
 API -> PG : load case; 404 unless tenant matches token
@@ -34,7 +38,7 @@ opt reviewer asks for a revision (once)
   G -> LLM : specialist revises its finding
 end
 G -> LLM : synthesizer drafts options
-G -> G : drop citations nobody retrieved
+G -> G : drop citations nobody retrieved;\nsimulator attaches each option's estimated effect
 G -> PG : checkpoint state after each step
 G --> AG : findings, evidence, options, conversation
 AG --> API : 200 DisruptionAnalysis
@@ -47,10 +51,10 @@ else payload rejected
   AG --> API : 400 / 422
   API --> UI : 422 ANALYSIS_REQUEST_REJECTED
 end
-note over Approver, API : The console has no approval screen yet; approvers call the API directly.
-Approver -> KC : sign in as approver
-Approver -> API : POST /api/v1/cases/{id}/approvals
+Approver -> UI : sign in as approver, open Decide
+UI -> API : POST /api/v1/cases/{id}/approvals\ndecision · reason · actionType · estimatedCost
 API -> API : require APPROVER; reject if approver\ncreated the case (maker-checker)
-API -> PG : insert approval_decision (unique per case)
-API --> Approver : 201, or 403 / 409
+API -> API : PolicyEngine: allowed action, cost limit,\nno cost on hold_for_review
+API -> PG : insert approval_decision with policy version\n(unique per case)
+API --> UI : 201, or 403 / 409, or 422 POLICY_CHECK_FAILED
 @enduml

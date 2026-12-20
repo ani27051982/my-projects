@@ -31,7 +31,8 @@ import org.springframework.web.context.WebApplicationContext;
  * Starts the whole application against a real PostgreSQL, so Flyway migrations, JPA mappings,
  * the RestClient wiring, security and CORS are all checked together.
  */
-@SpringBootTest(properties = {"AGENT_SERVICE_TOKEN=", "management.health.redis.enabled=false"})
+@SpringBootTest(properties = {"AGENT_SERVICE_TOKEN=", "management.health.redis.enabled=false",
+        "REDIS_URL=redis://127.0.0.1:1/0", "spring.data.redis.timeout=200ms"})
 class ApplicationIntegrationTest {
     private static final EmbeddedPostgres POSTGRES = start();
 
@@ -79,17 +80,61 @@ class ApplicationIntegrationTest {
         mvc.perform(get("/api/v1/cases/" + caseId).with(user("other", "tenant-other", "OPS_ANALYST")))
                 .andExpect(status().isNotFound());
 
-        String approval = "{\"decision\":\"APPROVED\",\"reason\":\"Policy checked\"}";
+        String approval = "{\"decision\":\"APPROVED\",\"reason\":\"Policy checked\","
+                + "\"actionType\":\"reroute_inventory\",\"estimatedCost\":1200.50}";
+        mvc.perform(post("/api/v1/cases/" + caseId + "/approvals").with(user("checker", "tenant-it", "APPROVER"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(approval.replace("1200.50", "9000")))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.code").value("POLICY_CHECK_FAILED"))
+                .andExpect(jsonPath("$.violations[0]").value("Estimated cost 9000 is above the limit of 5000."));
         mvc.perform(post("/api/v1/cases/" + caseId + "/approvals").with(user("maker", "tenant-it", "APPROVER"))
                         .contentType(MediaType.APPLICATION_JSON).content(approval))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("MAKER_CHECKER_SEPARATION_REQUIRED"));
         mvc.perform(post("/api/v1/cases/" + caseId + "/approvals").with(user("checker", "tenant-it", "APPROVER"))
                         .contentType(MediaType.APPLICATION_JSON).content(approval))
-                .andExpect(status().isCreated()).andExpect(jsonPath("$.decision").value("APPROVED"));
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.decision").value("APPROVED"))
+                .andExpect(jsonPath("$.policyVersion").value("2026-12-20"))
+                .andExpect(jsonPath("$.estimatedCost").value(1200.5));
         mvc.perform(post("/api/v1/cases/" + caseId + "/approvals").with(user("checker2", "tenant-it", "APPROVER"))
                         .contentType(MediaType.APPLICATION_JSON).content(approval))
                 .andExpect(status().isConflict());
+    }
+
+    @Test
+    void idempotencyKeyReturnsTheSameCaseEvenWithoutRedis() throws Exception {
+        String body = "{\"disruptionType\":\"warehouse_backlog\",\"summary\":\"Backlog at DC-2\"}";
+        String first = mvc.perform(post("/api/v1/cases").with(user("maker", "tenant-idem", "OPS_ANALYST"))
+                        .header("Idempotency-Key", "form-key-0001").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String caseId = first.replaceAll(".*\"id\":\"([^\"]+)\".*", "$1");
+        mvc.perform(post("/api/v1/cases").with(user("maker", "tenant-idem", "OPS_ANALYST"))
+                        .header("Idempotency-Key", "form-key-0001").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Idempotent-Replayed", "true"))
+                .andExpect(jsonPath("$.id").value(caseId));
+        mvc.perform(get("/api/v1/cases").with(user("maker", "tenant-idem", "OPS_ANALYST")))
+                .andExpect(jsonPath("$", hasSize(1)));
+        mvc.perform(get("/api/v1/cases/" + caseId + "/events").with(user("maker", "tenant-idem", "APPROVER")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$", hasSize(0)));
+        mvc.perform(post("/api/v1/cases").with(user("maker", "tenant-idem", "OPS_ANALYST"))
+                        .header("Idempotency-Key", "bad key").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void knowledgeUploadNeedsAnEditorRoleAndAWorkingAgentService() throws Exception {
+        String doc = "{\"sourceId\":\"refund-v1\",\"title\":\"Refunds\",\"category\":\"refund_policy\","
+                + "\"text\":\"Refunds within 30 days.\"}";
+        mvc.perform(post("/api/v1/knowledge/documents").with(user("a", "tenant-k", "OPS_ANALYST"))
+                        .contentType(MediaType.APPLICATION_JSON).content(doc))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/knowledge/documents").with(user("e", "tenant-k", "KNOWLEDGE_EDITOR"))
+                        .contentType(MediaType.APPLICATION_JSON).content(doc))
+                .andExpect(status().isServiceUnavailable());
+        mvc.perform(get("/api/v1/knowledge/documents").with(user("a", "tenant-k", "OPS_ANALYST")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$", hasSize(0)));
     }
 
     @Test

@@ -1,0 +1,34 @@
+' Author: Animesh Kumar Dubey
+@startuml lld-event-intake-sequence
+!include style.iuml
+title LLD: Kafka event intake
+
+participant "Producer\n(order, carrier …)" as P
+queue "commerce.operational-events" as T
+participant "EventIntakeListener" as L
+participant "EventIntakeService" as S
+database "PostgreSQL" as PG
+queue "commerce.operational-events.dlt" as DLT
+
+P -> T : JSON event (schemaVersion 1)
+T -> L : record value
+L -> S : parse(json)
+alt bad JSON, wrong schema or fields,\nor outside the 7-day window
+  S --> L : InvalidEventException (not retried)
+  L -> DLT : publish with error headers
+else valid
+  L -> S : process(event)
+  S -> PG : case_event exists for (tenant, eventId)?
+  alt already processed
+    S --> L : skip (logged)
+  else new
+    S -> PG : open case with same correlationKey?
+    opt none
+      S -> PG : insert disruption_case (maker: event-intake)
+    end
+    S -> PG : insert case_event (unique tenant + eventId)
+    note right: A parallel duplicate loses on the unique key;\nits transaction rolls back and it is skipped.
+  end
+end
+note over L, DLT : Any other failure is retried twice, one second apart,\nthen published to the dead-letter topic.
+@enduml

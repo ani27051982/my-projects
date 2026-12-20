@@ -2,7 +2,7 @@
 
 # Low-Level Design
 
-> This document describes the target design. See [Implemented now and planned](../README.md#implemented-now-and-planned) in the README for what the code does today.
+> Everything in this design is built and tested except deployment to a managed cloud (EKS, GKE or AKS). See [What is built](../README.md#what-is-built) in the README.
 
 ## Diagrams
 
@@ -15,6 +15,10 @@ These diagrams describe the code as it is today. Their PlantUML sources sit besi
 ### Sign-in, investigation and approval
 
 ![Sequence from sign-in through an investigation to an approval decision](architecture/lld-investigation-sequence.png)
+
+### Kafka event intake
+
+![Event intake: validation, exactly-once handling per event id, correlation and the dead-letter topic](architecture/lld-event-intake-sequence.png)
 
 ### How the agents talk to each other
 

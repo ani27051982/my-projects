@@ -25,10 +25,21 @@ public class DisruptionCase {
     private String status;
     @Column(nullable = false)
     private Instant createdAt;
+    @Column(length = 100)
+    private String idempotencyKey;
+    @Column(length = 120)
+    private String correlationKey;
 
     protected DisruptionCase() { }
 
     public DisruptionCase(String id, String tenantId, String disruptionType, String summary, String createdBy) {
+        this(id, tenantId, disruptionType, summary, createdBy, null, null);
+    }
+
+    public DisruptionCase(String id, String tenantId, String disruptionType, String summary, String createdBy,
+                          String idempotencyKey, String correlationKey) {
+        this.idempotencyKey = idempotencyKey;
+        this.correlationKey = correlationKey;
         this.id = id;
         this.tenantId = tenantId;
         this.disruptionType = disruptionType;
@@ -45,4 +56,6 @@ public class DisruptionCase {
     public String getCreatedBy() { return createdBy; }
     public String getStatus() { return status; }
     public Instant getCreatedAt() { return createdAt; }
+    public String getIdempotencyKey() { return idempotencyKey; }
+    public String getCorrelationKey() { return correlationKey; }
 }

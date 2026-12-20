@@ -12,7 +12,24 @@ export type AgentMessage = {
   cited_chunk_ids: string[];
 };
 
-type Recommendation = { action_type: string; rationale: string; expected_benefit: string; estimated_cost: string };
+export type Simulation = {
+  action_type: string;
+  orders_at_risk: number;
+  orders_protected: number;
+  expected_delay_hours_before: number;
+  expected_delay_hours_after: number;
+  estimated_cost: number;
+  assumptions: string[];
+  synthetic: boolean;
+};
+
+type Recommendation = {
+  action_type: string;
+  rationale: string;
+  expected_benefit: string;
+  estimated_cost: string;
+  simulation?: Simulation | null;
+};
 
 export type Analysis = {
   status: string;
@@ -30,6 +47,20 @@ type Props = {
 
 const SOURCES = ["order", "inventory", "warehouse", "carrier", "supplier"];
 const label = (name: string) => name.replaceAll("_", " ");
+const number = (value: number) => value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+/** What the what-if simulation expects this option to change. */
+function SimulationSummary({ simulation }: { simulation: Simulation }) {
+  return (
+    <div className="simulation" role="group" aria-label="Simulation">
+      <span>Protects {number(simulation.orders_protected)} of {number(simulation.orders_at_risk)} orders at risk</span>
+      <span>Delay {number(simulation.expected_delay_hours_before)} h → {number(simulation.expected_delay_hours_after)} h</span>
+      <span>Estimated cost {number(simulation.estimated_cost)}</span>
+      {simulation.synthetic && <span className="tag">synthetic data</span>}
+      {simulation.assumptions.length > 0 && <small>Assumes {simulation.assumptions.join("; ")}</small>}
+    </div>
+  );
+}
 
 /** Starts an investigation for one case and shows how the agents talked it through. */
 export function Investigation({ caseId, investigate }: Props) {
@@ -86,7 +117,9 @@ export function Investigation({ caseId, investigate }: Props) {
           <h3>{result.status === "recommendations_ready" ? "Recovery options for human approval" : "Not enough evidence to recommend an action"}</h3>
           <ul className="options">
             {result.recommendations.map((option, index) => (
-              <li key={index}><strong>{label(option.action_type)}</strong> {option.rationale} <small>Needs approval · {option.estimated_cost}</small></li>
+              <li key={index}><strong>{label(option.action_type)}</strong> {option.rationale} <small>Needs approval · {option.estimated_cost}</small>
+                {option.simulation && <SimulationSummary simulation={option.simulation} />}
+              </li>
             ))}
           </ul>
           <p className="eyebrow">AGENT CONVERSATION</p>

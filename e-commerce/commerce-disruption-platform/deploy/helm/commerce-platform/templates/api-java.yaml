@@ -1,0 +1,134 @@
+{{/* Author: Animesh Kumar Dubey */}}
+{{- if .Values.apiJava.enabled }}
+{{- $component := "api-java" }}
+{{- $ctx := dict "root" $ "component" $component }}
+{{- with .Values.apiJava }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "commerce-platform.componentName" $ctx }}
+  labels:
+    {{- include "commerce-platform.componentLabels" $ctx | nindent 4 }}
+spec:
+  replicas: {{ .replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "commerce-platform.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "commerce-platform.componentLabels" $ctx | nindent 8 }}
+      {{- with .podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .podSecurityContext | nindent 8 }}
+      containers:
+        - name: {{ $component }}
+          image: {{ include "commerce-platform.image" (dict "root" $ "image" .image) | quote }}
+          imagePullPolicy: {{ .image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: SERVER_PORT
+              value: "8080"
+            - name: JDBC_DATABASE_URL
+              value: {{ include "commerce-platform.jdbcUrl" $ | quote }}
+            - name: DATABASE_USER
+              value: {{ $.Values.config.database.user | quote }}
+            - name: DATABASE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "commerce-platform.secretName" $ }}
+                  key: DATABASE_PASSWORD
+            - name: OIDC_ISSUER_URI
+              value: {{ $.Values.config.oidc.issuerUri | quote }}
+            - name: OIDC_JWK_SET_URI
+              value: {{ include "commerce-platform.jwkSetUri" $ | quote }}
+            - name: AGENT_SERVICE_URL
+              value: {{ include "commerce-platform.agentServiceUrl" $ | quote }}
+            - name: AGENT_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "commerce-platform.secretName" $ }}
+                  key: SERVICE_TOKEN
+            - name: REDIS_URL
+              value: {{ $.Values.config.redisUrl | quote }}
+            - name: CORS_ALLOWED_ORIGINS
+              value: {{ .corsAllowedOrigins | quote }}
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: {{ $.Values.config.kafkaBootstrapServers | quote }}
+            - name: COMMERCE_EVENTS_ENABLED
+              value: {{ .eventsEnabled | toString | quote }}
+            {{- with $.Values.config.otelExporterOtlpEndpoint }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ . | quote }}
+            - name: OTEL_ENABLED
+              value: "true"
+            {{- end }}
+            {{- with .javaToolOptions }}
+            - name: JAVA_TOOL_OPTIONS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .startupProbe }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          livenessProbe:
+            {{- toYaml .livenessProbe | nindent 12 }}
+          readinessProbe:
+            {{- toYaml .readinessProbe | nindent 12 }}
+          resources:
+            {{- toYaml .resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .securityContext | nindent 12 }}
+          volumeMounts:
+            # Tomcat's work directory and the JVM's perf data live in /tmp.
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+      {{- with .nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "commerce-platform.componentName" $ctx }}
+  labels:
+    {{- include "commerce-platform.componentLabels" $ctx | nindent 4 }}
+spec:
+  type: {{ .service.type }}
+  selector:
+    {{- include "commerce-platform.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .service.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}
+{{- end }}

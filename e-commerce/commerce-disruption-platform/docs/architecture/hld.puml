@@ -3,37 +3,45 @@
 !include style.iuml
 title Commerce Disruption Intelligence & Recovery Platform: high-level design
 
-actor "Operations analyst\nand approver" as user
+actor "Analyst, approver,\nknowledge editor" as user
 rectangle "Keycloak (OIDC)\nPKCE sign-in · realm roles ·\ntenant_id claim" as idp #eee8ff
+rectangle "Order, inventory, warehouse,\ncarrier and supplier systems" as sources #ddfaf6
 
 package "Operations console (React + TypeScript)" #e8efff {
-  rectangle "Case list · investigation panel ·\nagent conversation · options" as ui #e8efff
+  rectangle "Cases · new case · investigation ·\nagent conversation · approval · timeline" as ui #e8efff
+}
+
+package "Kafka (Redpanda locally)" #d8f7fb {
+  rectangle "commerce.operational-events\nversioned JSON" as topic #d8f7fb
+  rectangle "….dlt\ndead-letter topic" as dlt #d8f7fb
 }
 
 package "Commerce case API (Java 21 · Spring Boot 4)" #dce8ff {
-  rectangle "JWT validation · tenant from token ·\nroles · CORS" as sec #dce8ff
-  rectangle "Cases and investigations" as cases #dce8ff
-  rectangle "Maker-checker approvals\none decision per case" as approvals #fff1c9
+  rectangle "JWT · tenant from token ·\nroles · CORS" as sec #dce8ff
+  rectangle "Cases · Idempotency-Key ·\ntimeline · knowledge upload" as cases #dce8ff
+  rectangle "Event intake\nvalidate · dedupe · correlate ·\n2 retries" as intake #dce8ff
+  rectangle "Approvals\nmaker-checker · policy checks" as approvals #fff1c9
 }
 
 package "Agent service (Python 3.12 · FastAPI · LangGraph)" #e8ddff {
-  rectangle "AI supervisor\nplans and coordinates" as sup #e8ddff
-  rectangle "Shared message board\nfindings · questions · answers" as board #f3eeff
-  rectangle "Specialists in parallel\ninventory · fulfillment · customer impact" as spec #eee7ff
-  rectangle "Reviewer\none revision round" as rev #eee7ff
-  rectangle "Synthesizer\noptions need approval" as syn #ffedcc
+  rectangle "AI supervisor · specialists ·\nreviewer on a shared board" as agents #e8ddff
+  rectangle "Synthesizer +\nrecovery simulator" as syn #ffedcc
   rectangle "Read-only tools\nevidence search · risk model" as tools #e2f7f3
 }
 
-database "PostgreSQL\ncases · decisions ·\nworkflow checkpoints" as pg
-database "Qdrant\ntenant-filtered\npolicy evidence" as qdrant
-rectangle "LLM and embedding\nprovider (OpenAI-compatible)" as llm #eaf1f8
+database "PostgreSQL\ncases · events · decisions ·\nknowledge audit · checkpoints" as pg
+database "Redis\nidempotency keys" as redis
+database "Qdrant\ntenant-filtered evidence\n(sample playbooks seeded)" as qdrant
+rectangle "LLM and embedding provider\n(OpenAI-compatible)" as llm #eaf1f8
 
-package "Planned, not built yet" #f2f2f2 {
-  rectangle "Kafka event intake\nand dead-letter topics" as kafka #f2f2f2
-  rectangle "Recovery simulator" as sim #f2f2f2
-  rectangle "Redis idempotency\nand cache" as redis #f2f2f2
-  rectangle "OpenTelemetry ·\nKubernetes and Helm" as ops #f2f2f2
+package "Observability" #eaf1f8 {
+  rectangle "OpenTelemetry collector" as otel #eaf1f8
+  rectangle "Jaeger traces ·\nPrometheus metrics ·\nGrafana dashboard" as obs #eaf1f8
+}
+
+package "Deployment" #eaf1f8 {
+  rectangle "Docker Compose ·\nHelm chart with network policies\n(CI installs it in kind)" as deploy #eaf1f8
+  rectangle "Managed cloud (EKS · GKE · AKS)\nnot built: needs a cloud account" as cloud #f2f2f2
 }
 
 user --> ui
@@ -41,26 +49,26 @@ ui --> idp : sign in (PKCE)
 ui --> sec : bearer token
 sec --> cases
 sec --> approvals
+sources --> topic
+topic --> intake
+intake --> dlt : after retries
+intake --> pg
 cases --> pg
+cases --> redis
 approvals --> pg
-cases --> sup : private call with\nservice token
-sup --> spec : brief / ask
-spec --> board
-board --> sup
-sup --> rev
-rev --> spec : revise once
-rev --> syn
-spec --> tools
+cases --> agents : private call with\nservice token
+agents --> tools
 tools --> qdrant
-spec --> llm
-sup --> llm
-board --> pg : graph state checkpointed
-kafka .[#999999].> cases : planned
-syn .[#999999].> sim : planned
+agents --> syn
+agents --> llm
+agents --> pg : graph state checkpointed
+sec ..> otel : OTLP
+agents ..> otel : OTLP
+otel --> obs
+deploy ..[#999999].> cloud : not built
 
 legend bottom right
-  Solid boxes and arrows: implemented and tested.
-  Grey "Planned" box and dotted arrows: target design only.
-  Redis and Redpanda already run in Docker Compose, but nothing uses them yet.
+  Everything is built and tested except the grey managed-cloud box.
+  Dotted arrows to the collector carry traces and metrics.
 endlegend
 @enduml

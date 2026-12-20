@@ -43,7 +43,7 @@ supervisor plan ──► specialists investigate (parallel) ──► superviso
 2. Briefed specialists run in parallel. Each searches evidence in its own categories for the case's tenant, may run tools once, posts a finding, and may ask other specialists up to two questions.
 3. The supervisor reads the board. It can add follow-up questions or decide to proceed to review. Each unanswered question goes to the agent it names, and the agents that received questions answer in parallel in the next round.
 4. When no question is open, the supervisor proceeds, or a limit is reached, the reviewer runs. Findings it marks `revise` go back to their specialists once, with its feedback.
-5. The synthesizer writes recovery options. Options that cite evidence no agent shared are dropped, and nothing is recommended unless at least one finding is supported by evidence.
+5. The synthesizer writes recovery options. Options that cite evidence no agent shared are dropped, and nothing is recommended unless at least one finding is supported by evidence. The recovery simulator, a plain function with no AI call, attaches each kept option's estimated effect from a synthetic digital twin seeded by the tenant and event.
 
 ## Tools
 

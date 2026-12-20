@@ -1,0 +1,60 @@
+# Author: Animesh Kumar Dubey
+# Values for installing the chart in a throwaway kind cluster in CI.
+# Images are built locally and loaded with `kind load docker-image`; nothing is pulled.
+# All secret values here are fake and for CI only.
+
+secrets:
+  create: true
+  values:
+    DATABASE_PASSWORD: ci-only-not-a-secret   # matches deploy/kind/postgres.yaml
+    SERVICE_TOKEN: ci-only-fake-service-token-0000000000
+    OPENAI_API_KEY: ""                        # CI has no model key
+
+config:
+  database:
+    host: postgres
+    port: 5432
+    name: commerce
+    user: commerce
+  # Not deployed in CI. The API connects lazily, so startup does not need them.
+  redisUrl: redis://redis:6379/0
+  kafkaBootstrapServers: kafka:9092
+  oidc:
+    issuerUri: http://localhost:8081/realms/commerce
+    # The API fetches keys only when a request with a token arrives, so it starts without Keycloak.
+    jwkSetUri: http://keycloak:8080/realms/commerce/protocol/openid-connect/certs
+
+apiJava:
+  image:
+    repository: commerce-api
+    tag: ci
+    pullPolicy: Never
+  eventsEnabled: false
+  corsAllowedOrigins: http://localhost:3000
+  resources:
+    requests:
+      cpu: 100m
+      memory: 384Mi
+    limits:
+      cpu: "1"
+      memory: 768Mi
+
+# The agent service cannot start without a real model key, which CI does not have.
+agentService:
+  enabled: false
+  image:
+    repository: commerce-agent
+    tag: ci
+    pullPolicy: Never
+
+frontend:
+  image:
+    repository: commerce-console
+    tag: ci
+    pullPolicy: Never
+
+networkPolicy:
+  enabled: true
+
+ingress:
+  enabled: false

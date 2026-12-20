@@ -1,0 +1,11 @@
+# Author: Animesh Kumar Dubey
+.DS_Store
+.git/
+.gitignore
+*.swp
+*.bak
+*.tmp
+*.orig
+*~
+.idea/
+.vscode/

@@ -2,13 +2,13 @@
 
 # High-Level Design
 
-> This document describes the target design. See [Implemented now and planned](../README.md#implemented-now-and-planned) in the README for what the code does today.
+> Everything in this design is built and tested except deployment to a managed cloud (EKS, GKE or AKS). See [What is built](../README.md#what-is-built) in the README.
 
 ## Diagram
 
 ![High-level design: what is built today, with planned parts in grey](architecture/hld.png)
 
-The diagram shows what the code does today, and marks the parts of this target design that are not built yet in grey. Its source is [architecture/hld.puml](architecture/hld.puml).
+The diagram shows what the code does today. Only cloud deployment, shown in grey, is not built. Its source is [architecture/hld.puml](architecture/hld.puml).
 
 ## System boundary
 

@@ -12,6 +12,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import com.animesh.commerce.agent.AgentAnalysisClient;
+import com.animesh.commerce.events.CaseEventRepository;
+import com.animesh.commerce.idempotency.IdempotencyStore;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -21,30 +26,86 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 /** Authenticated case endpoints with tenant identity taken only from the validated JWT. */
 @RestController
 @RequestMapping("/api/v1/cases")
 public class CaseController {
+    static final String IDEMPOTENCY_HEADER = "Idempotency-Key";
+    static final String REPLAYED_HEADER = "Idempotent-Replayed";
+    private static final java.util.regex.Pattern KEY_FORMAT = java.util.regex.Pattern.compile("[A-Za-z0-9._:-]{8,100}");
+
     private final DisruptionCaseRepository repository;
     private final AgentAnalysisClient agentClient;
+    private final IdempotencyStore idempotency;
+    private final CaseEventRepository events;
 
-    public CaseController(DisruptionCaseRepository repository, AgentAnalysisClient agentClient) {
+    public CaseController(DisruptionCaseRepository repository, AgentAnalysisClient agentClient,
+                          IdempotencyStore idempotency, CaseEventRepository events) {
         this.repository = repository;
         this.agentClient = agentClient;
+        this.idempotency = idempotency;
+        this.events = events;
     }
 
+    /**
+     * Creates a case. With an Idempotency-Key, a repeated request returns the case it created the first
+     * time (200 with Idempotent-Replayed: true) instead of creating a second one.
+     */
     @PostMapping
-    @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasAnyRole('OPS_ANALYST','INCIDENT_COMMANDER')")
-    public CaseView create(@Valid @RequestBody CreateCase request, @AuthenticationPrincipal Jwt jwt) {
+    public ResponseEntity<CaseView> create(@Valid @RequestBody CreateCase request,
+                                           @RequestHeader(value = IDEMPOTENCY_HEADER, required = false) String key,
+                                           @AuthenticationPrincipal Jwt jwt) {
         String tenant = tenantId(jwt);
-        DisruptionCase saved = repository.save(new DisruptionCase(
-                "case-" + UUID.randomUUID(), tenant, request.disruptionType(), request.summary(), jwt.getSubject()));
-        return CaseView.from(saved);
+        if (key == null) {
+            return created(repository.save(new DisruptionCase(
+                    "case-" + UUID.randomUUID(), tenant, request.disruptionType(), request.summary(), jwt.getSubject())));
+        }
+        if (!KEY_FORMAT.matcher(key).matches()) throw new InvalidIdempotencyKeyException();
+        var earlier = idempotency.find(tenant, key).flatMap(repository::findById)
+                .filter(item -> item.getTenantId().equals(tenant))
+                .or(() -> repository.findByTenantIdAndIdempotencyKey(tenant, key));
+        if (earlier.isPresent()) return replay(earlier.get(), request);
+        DisruptionCase saved;
+        try {
+            saved = repository.saveAndFlush(new DisruptionCase("case-" + UUID.randomUUID(), tenant,
+                    request.disruptionType(), request.summary(), jwt.getSubject(), key, null));
+        } catch (DataIntegrityViolationException race) {
+            // Another request with the same key won the insert; return its case.
+            return replay(repository.findByTenantIdAndIdempotencyKey(tenant, key)
+                    .orElseThrow(() -> race), request);
+        }
+        idempotency.remember(tenant, key, saved.getId());
+        return created(saved);
     }
+
+    private static ResponseEntity<CaseView> created(DisruptionCase item) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(CaseView.from(item));
+    }
+
+    private static ResponseEntity<CaseView> replay(DisruptionCase item, CreateCase request) {
+        if (!item.getDisruptionType().equals(request.disruptionType()) || !item.getSummary().equals(request.summary())) {
+            throw new IdempotencyKeyReusedException();
+        }
+        return ResponseEntity.ok().header(REPLAYED_HEADER, "true").body(CaseView.from(item));
+    }
+
+    @GetMapping("/{caseId}/events")
+    @PreAuthorize("hasAnyRole('OPS_ANALYST','INCIDENT_COMMANDER','APPROVER')")
+    public List<EventView> timeline(@PathVariable String caseId, @AuthenticationPrincipal Jwt jwt) {
+        String tenant = tenantId(jwt);
+        repository.findById(caseId).filter(item -> item.getTenantId().equals(tenant))
+                .orElseThrow(CaseNotFoundException::new);
+        return events.findAllByTenantIdAndCaseIdOrderByOccurredAtAsc(tenant, caseId).stream()
+                .map(item -> new EventView(item.getEventId(), item.getEventType(), item.getSource(), item.getEntityId(),
+                        item.getSummary(), item.getOccurredAt(), item.getReceivedAt()))
+                .toList();
+    }
+
+    public record EventView(String eventId, String eventType, String source, String entityId, String summary,
+                            Instant occurredAt, Instant receivedAt) { }
 
     @GetMapping
     @PreAuthorize("hasAnyRole('OPS_ANALYST','INCIDENT_COMMANDER','APPROVER')")

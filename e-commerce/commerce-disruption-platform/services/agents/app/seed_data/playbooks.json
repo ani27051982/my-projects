@@ -1,0 +1,56 @@
+[
+  {
+    "source_id": "sample-inventory-policy-001",
+    "title": "Sample inventory policy: stock coverage and transfers (synthetic)",
+    "category": "inventory_policy",
+    "text": "Synthetic sample policy for demonstrations only. Each distribution centre keeps at least half a day of its own forecast demand as safety stock. When a centre falls below one day of coverage for a SKU, planners may request a transfer from another centre that holds spare stock above its own safety level. Transfers above 500 units, or between regions, need approval from the regional inventory lead. Never promise stock that is already allocated to open orders."
+  },
+  {
+    "source_id": "sample-supplier-playbook-001",
+    "title": "Sample supplier delay playbook (synthetic)",
+    "category": "supplier_playbook",
+    "text": "Synthetic sample playbook for demonstrations only. When a supplier moves an inbound shipment by more than 24 hours, record the new estimated arrival, recompute days of coverage for every affected SKU and flag SKUs that will stock out before arrival. Ask the supplier for a partial early shipment before considering expedited freight. Expedited freight requires purchasing approval and a written cost estimate."
+  },
+  {
+    "source_id": "sample-substitution-policy-001",
+    "title": "Sample SKU substitution policy (synthetic)",
+    "category": "substitution_policy",
+    "text": "Synthetic sample policy for demonstrations only. A substitute SKU may be offered only when it is listed as an approved equivalent, has equal or better specifications and is sold at the same or a lower price to the customer. The customer must accept the substitute before it ships. Any price difference in the customer's favour is absorbed by the retailer. Substitution is not allowed for items with safety, sizing or regulatory differences."
+  },
+  {
+    "source_id": "sample-fulfillment-playbook-001",
+    "title": "Sample fulfillment playbook: split shipments and rerouting (synthetic)",
+    "category": "fulfillment_playbook",
+    "text": "Synthetic sample playbook for demonstrations only. An order may be split across centres when the delivery promise would otherwise be missed by more than 24 hours. Each extra parcel adds a surcharge and should be weighed against the cost of the delay. Prefer the centre with the shortest transit time that still has spare stock above its safety level. All reroutes and splits remain recommendations until an operations lead approves them."
+  },
+  {
+    "source_id": "sample-carrier-policy-001",
+    "title": "Sample carrier capacity and outage policy (synthetic)",
+    "category": "carrier_policy",
+    "text": "Synthetic sample policy for demonstrations only. Daily carrier capacity is shared between store replenishment, centre-to-centre transfers and customer parcels. During a carrier outage, customer parcels with the earliest promise dates get capacity first. Moving volume to a secondary carrier is allowed within the contracted daily limit; anything above that limit needs transport approval. Record every capacity change with its effective date."
+  },
+  {
+    "source_id": "sample-warehouse-playbook-001",
+    "title": "Sample warehouse backlog playbook (synthetic)",
+    "category": "warehouse_playbook",
+    "text": "Synthetic sample playbook for demonstrations only. When the pick backlog exceeds one shift of capacity, prioritise orders by promise date, then by order age. Overtime shifts need site manager approval. Temporary labour may be requested with 48 hours of notice. Do not release new wave plans for a zone until its backlog is under half a shift, and report the backlog every four hours until it clears."
+  },
+  {
+    "source_id": "sample-customer-care-policy-001",
+    "title": "Sample customer communication policy for delays (synthetic)",
+    "category": "customer_care_policy",
+    "text": "Synthetic sample policy for demonstrations only. Customers whose delivery promise will be missed by more than 24 hours are told proactively, with a new estimated date and the reason in plain language. Messages never blame a named partner. Customers may cancel without a fee while their order is delayed. Care agents may not promise a date that the fulfillment team has not confirmed."
+  },
+  {
+    "source_id": "sample-refund-policy-001",
+    "title": "Sample refund and goodwill policy (synthetic)",
+    "category": "refund_policy",
+    "text": "Synthetic sample policy for demonstrations only. A cancelled delayed order is refunded in full to the original payment method. Goodwill credits for delays are capped at ten percent of the order value and need team lead approval above that cap. Shipping fees are refunded when the delivery promise is missed by more than 48 hours. Refunds are issued by the payments team, never by an automated agent."
+  },
+  {
+    "source_id": "sample-service-playbook-001",
+    "title": "Sample service recovery playbook (synthetic)",
+    "category": "service_playbook",
+    "text": "Synthetic sample playbook for demonstrations only. For a disruption affecting more than 100 orders, open a service incident, assign one owner and publish an internal status update twice a day. Offer affected customers, in order of preference: the original item on a new date, an approved substitute, or cancellation with a full refund. Close the incident only after every affected order is delivered, substituted or refunded."
+  }
+]

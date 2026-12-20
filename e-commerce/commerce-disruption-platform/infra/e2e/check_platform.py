@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 # Author: Animesh Kumar Dubey
-"""End-to-end check of the local sign-in against a running Keycloak and, optionally, the Java API.
+"""End-to-end check of the running platform: Keycloak sign-in, the Java API and Kafka intake.
 
 It signs in the way the console does (Authorization Code flow with PKCE, no password grant),
 checks the access token carries the tenant and realm roles the API needs, and then calls the API
-with real tokens: create and list a case as the analyst, record a decision as the approver,
-and check CORS for the console origin. Standard library only, so it runs anywhere Python 3 does.
+with real tokens: idempotent case creation, tenant listing, role and policy checks on approvals,
+CORS for the console origin and, with --event-summary, a case opened from a Kafka event.
+Standard library only, so it runs anywhere Python 3 does.
 
 Usage:
-  python3 check_sign_in.py --keycloak http://localhost:8081 [--api http://localhost:8080]
+  python3 check_platform.py --keycloak http://localhost:8081 [--api http://localhost:8080]
+                            [--event-summary "text of an event already sent to Kafka"]
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import json
 import re
 import secrets
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -148,6 +151,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--keycloak", required=True)
     parser.add_argument("--api")
+    parser.add_argument("--event-summary")
     args = parser.parse_args()
     issuer = f"{args.keycloak.rstrip('/')}/realms/commerce"
 
@@ -167,19 +171,29 @@ def main() -> None:
     api = args.api.rstrip("/")
     status, _, _ = call("GET", f"{api}/api/v1/cases")
     check(status == 401, "API refuses a request without a token (401)")
-    status, _, created = call("POST", f"{api}/api/v1/cases", analyst,
-                              {"disruptionType": "carrier_outage", "summary": "Hub closed (e2e)"})
+    case_body = {"disruptionType": "carrier_outage", "summary": f"Hub closed (e2e {secrets.token_hex(4)})"}
+    key = {"Idempotency-Key": f"e2e-{secrets.token_hex(8)}"}
+    status, _, created = call("POST", f"{api}/api/v1/cases", analyst, case_body, key)
     check(status == 201 and created.get("status") == "OPEN", "analyst creates a case (201)")
+    status, headers, again = call("POST", f"{api}/api/v1/cases", analyst, case_body, key)
+    replayed = {name.lower(): value for name, value in headers.items()}.get("idempotent-replayed")
+    check(status == 200 and again.get("id") == created["id"] and replayed == "true",
+          "repeating the same Idempotency-Key returns the same case (200, replayed)")
     status, _, cases = call("GET", f"{api}/api/v1/cases", analyst)
     check(status == 200 and any(item["id"] == created["id"] for item in cases),
           "analyst lists the case in the demo-retail tenant")
     status, _, _ = call("POST", f"{api}/api/v1/cases/{created['id']}/approvals", analyst,
                         {"decision": "APPROVED", "reason": "e2e"})
     check(status == 403, "analyst cannot record a decision (403)")
-    status, _, decision = call("POST", f"{api}/api/v1/cases/{created['id']}/approvals", approver,
-                               {"decision": "APPROVED", "reason": "Checked end to end"})
-    check(status == 201 and decision.get("decision") == "APPROVED",
-          "approver records the decision (201)")
+    approval = {"decision": "APPROVED", "reason": "Checked end to end",
+                "actionType": "reroute_inventory", "estimatedCost": 9000}
+    status, _, refused = call("POST", f"{api}/api/v1/cases/{created['id']}/approvals", approver, approval)
+    check(status == 422 and refused.get("code") == "POLICY_CHECK_FAILED",
+          "policy refuses a cost above the demo-retail limit (422)")
+    approval["estimatedCost"] = 1200
+    status, _, decision = call("POST", f"{api}/api/v1/cases/{created['id']}/approvals", approver, approval)
+    check(status == 201 and decision.get("decision") == "APPROVED" and decision.get("policyVersion"),
+          "approver records a decision that passes policy (201)")
     status, headers, _ = call(
         "OPTIONS", f"{api}/api/v1/cases",
         headers={"Origin": CONSOLE_ORIGIN, "Access-Control-Request-Method": "GET",
@@ -188,6 +202,19 @@ def main() -> None:
     allowed = {key.lower(): value for key, value in headers.items()}.get(
         "access-control-allow-origin")
     check(status == 200 and allowed == CONSOLE_ORIGIN, "CORS allows the console origin")
+
+    if args.event_summary:
+        deadline = time.time() + 90
+        matching: list = []
+        while time.time() < deadline and not matching:
+            _, _, cases = call("GET", f"{api}/api/v1/cases", analyst)
+            matching = [item for item in cases if item.get("summary") == args.event_summary]
+            if not matching:
+                time.sleep(2)
+        check(len(matching) == 1, "a Kafka event opened exactly one case in the demo-retail tenant")
+        status, _, timeline = call("GET", f"{api}/api/v1/cases/{matching[0]['id']}/events", approver)
+        check(status == 200 and len(timeline) == 1 and timeline[0].get("source") == "carrier",
+              "the case timeline shows the event")
 
 
 if __name__ == "__main__":

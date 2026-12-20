@@ -43,5 +43,12 @@ class DomainAndErrorTest {
         assertEquals(HttpStatus.UNPROCESSABLE_CONTENT, handler.agentRejected().getStatusCode());
         assertEquals(Boolean.FALSE, handler.agentRejected().getBody().get("retryable"));
         assertEquals(HttpStatus.BAD_REQUEST, handler.invalidRequest().getStatusCode());
+        assertEquals("INVALID_IDEMPOTENCY_KEY", handler.invalidIdempotencyKey().getBody().get("code"));
+        assertEquals(HttpStatus.UNPROCESSABLE_CONTENT, handler.idempotencyKeyReused().getStatusCode());
+        assertEquals("APPROVAL_DETAILS_REQUIRED", handler.approvalDetailsMissing().getBody().get("code"));
+        var policy = handler.policyViolation(
+                new com.animesh.commerce.policy.PolicyViolationException(java.util.List.of("too costly")));
+        assertEquals(HttpStatus.UNPROCESSABLE_CONTENT, policy.getStatusCode());
+        assertEquals(java.util.List.of("too costly"), policy.getBody().get("violations"));
     }
 }

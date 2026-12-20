@@ -93,6 +93,10 @@ services:
       AGENT_SERVICE_TOKEN: ${SERVICE_TOKEN:-replace-with-a-long-random-local-token}
       REDIS_URL: redis://redis:6379/0
       CORS_ALLOWED_ORIGINS: http://localhost:3000
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      COMMERCE_EVENTS_ENABLED: "true"
+      OTEL_ENABLED: "true"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     ports: ["8080:8080"]
     depends_on:
       postgres:
@@ -100,6 +104,8 @@ services:
       agent-service:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      kafka:
         condition: service_healthy
     healthcheck:
       # The JRE image has no curl, so bash's /dev/tcp asks the liveness probe directly
@@ -137,6 +143,39 @@ services:
         condition: service_healthy
       keycloak:
         condition: service_started
+
+  # Author: Animesh Kumar Dubey
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes: ["./infra/observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro"]
+    ports: ["4318:4318"]
+    depends_on: [jaeger]
+
+  # Author: Animesh Kumar Dubey
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports: ["16686:16686"]
+
+  # Author: Animesh Kumar Dubey
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    volumes: ["./infra/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["9090:9090"]
+    depends_on: [otel-collector]
+
+  # Author: Animesh Kumar Dubey
+  grafana:
+    image: grafana/grafana:13.3.3
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin-local-only
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3001:3000"]
+    depends_on: [prometheus, jaeger]
 
 volumes:
   postgres-data:

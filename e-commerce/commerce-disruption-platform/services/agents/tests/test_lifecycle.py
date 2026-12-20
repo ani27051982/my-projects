@@ -212,3 +212,34 @@ def test_request_contract_rejects_null_signal_attributes():
     payload["signals"][0]["attributes"] = None
     with pytest.raises(ValueError):
         DisruptionRequest.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("flag", "tenant", "expected"),
+    [("TRUE", "", ["demo-retail"]), ("true", "tenant-z", ["tenant-z"]), ("no", "x", [])],
+)
+def test_lifespan_seeds_sample_knowledge_only_when_enabled(monkeypatch, flag, tenant, expected):
+    @contextmanager
+    def from_conn_string(url):
+        yield FakeSaver()
+
+    seeded = []
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unit/db")
+    monkeypatch.setenv("SEED_SAMPLE_KNOWLEDGE", flag)
+    monkeypatch.setenv("SEED_TENANT", tenant)
+    monkeypatch.setattr(main.PostgresSaver, "from_conn_string", from_conn_string)
+    monkeypatch.setattr(main, "OpenAIAdapter", lambda: "provider")
+    monkeypatch.setattr(
+        main.KnowledgeRetriever, "from_environment", classmethod(lambda cls, emb: "retriever")
+    )
+    monkeypatch.setattr(main, "create_graph", lambda *args: "graph")
+    monkeypatch.setattr(
+        main,
+        "seed_sample_knowledge",
+        lambda retriever, tenant_id: seeded.append((retriever, tenant_id)) or 9,
+    )
+    with TestClient(main.app):
+        pass
+    assert seeded == [("retriever", tenant_id) for tenant_id in expected]
+    for field in ("graph", "provider", "retriever"):
+        delattr(main.app.state, field)

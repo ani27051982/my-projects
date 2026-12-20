@@ -1,0 +1,232 @@
+# Author: Animesh Kumar Dubey
+# Default values for the commerce-platform chart.
+# This file never holds real secrets. Datastores (Postgres, Redis, Qdrant, Kafka) and the
+# OIDC provider (Keycloak) are external to this chart: point the URLs below at them.
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Pull secrets for private registries, e.g. [{name: regcred}].
+imagePullSecrets: []
+
+# --- Secrets -------------------------------------------------------------------------------
+# Every pod reads its secret values from one Kubernetes Secret with these keys:
+#   DATABASE_PASSWORD  - Postgres password (api-java and agent-service)
+#   SERVICE_TOKEN      - shared token between api-java and agent-service
+#   OPENAI_API_KEY     - model provider key (agent-service only; it cannot start without it)
+secrets:
+  # Name of an existing Secret. When empty, "<release fullname>-secrets" is used.
+  existingSecret: ""
+  # Create the Secret from the values below. For local/kind use only - in real clusters
+  # create the Secret out of band (sealed-secrets, external-secrets, CSI driver, ...).
+  create: false
+  values:
+    DATABASE_PASSWORD: ""
+    SERVICE_TOKEN: ""
+    OPENAI_API_KEY: ""
+
+# --- Shared, non-secret configuration -------------------------------------------------------
+config:
+  database:
+    host: postgres
+    port: 5432
+    name: commerce
+    user: commerce
+  # Overrides the JDBC URL built from config.database (api-java).
+  jdbcUrl: ""
+  redisUrl: redis://redis:6379/0
+  kafkaBootstrapServers: kafka:9092
+  qdrantUrl: http://qdrant:6333
+  oidc:
+    # Must equal the "iss" claim of the tokens browsers obtain.
+    issuerUri: http://localhost:8081/realms/commerce
+    # In-cluster address for the signing keys. Empty means <issuerUri>/protocol/openid-connect/certs.
+    jwkSetUri: ""
+  # OTLP endpoint, e.g. http://otel-collector:4318. Empty leaves tracing export unset.
+  otelExporterOtlpEndpoint: ""
+
+# --- api-java (Spring Boot public API) ------------------------------------------------------
+apiJava:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: commerce-api
+    tag: ""            # defaults to the chart appVersion
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 8080
+  corsAllowedOrigins: http://localhost:3000
+  eventsEnabled: false
+  # Empty means the in-release agent service: http://<fullname>-agent-service:8000
+  agentServiceUrl: ""
+  javaToolOptions: ""
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: ["ALL"]
+  startupProbe:
+    httpGet:
+      path: /actuator/health/liveness
+      port: http
+    periodSeconds: 5
+    failureThreshold: 36
+  livenessProbe:
+    httpGet:
+      path: /actuator/health/liveness
+      port: http
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  readinessProbe:
+    httpGet:
+      path: /actuator/health/readiness
+      port: http
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# --- agent-service (FastAPI, private) -------------------------------------------------------
+agentService:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: commerce-agent
+    tag: ""
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 8000
+  qdrantCollection: commerce_knowledge
+  llmModel: gpt-4o-mini
+  embeddingModel: text-embedding-3-small
+  embeddingDimension: 1536
+  requestTimeoutSeconds: 30
+  maxAgentCalls: 24
+  seedSampleKnowledge: false
+  seedTenant: ""
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 768Mi
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: ["ALL"]
+  livenessProbe:
+    httpGet:
+      path: /health/live
+      port: http
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  readinessProbe:
+    httpGet:
+      path: /health/ready
+      port: http
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# --- frontend (nginx serving the built console) ---------------------------------------------
+# The console's API and OIDC URLs are baked in at image build time (VITE_* build args).
+frontend:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: commerce-console
+    tag: ""
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 80
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 128Mi
+  # The stock nginx image starts as root, binds port 80 and switches its workers to the
+  # "nginx" user, so it cannot run as non-root. All capabilities are dropped except the
+  # few that this needs.
+  podSecurityContext:
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: false
+    capabilities:
+      drop: ["ALL"]
+      add: ["CHOWN", "SETUID", "SETGID", "NET_BIND_SERVICE"]
+  livenessProbe:
+    httpGet:
+      path: /
+      port: http
+    periodSeconds: 15
+    timeoutSeconds: 3
+  readinessProbe:
+    httpGet:
+      path: /
+      port: http
+    periodSeconds: 10
+    timeoutSeconds: 3
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# --- NetworkPolicies --------------------------------------------------------------------------
+# Default-deny ingress for this release's pods; api-java (8080) and frontend (80) are open,
+# agent-service (8000) accepts traffic only from api-java pods. Egress is not restricted.
+networkPolicy:
+  enabled: true
+
+# --- Ingress ----------------------------------------------------------------------------------
+# Routes "/" to the frontend and "/api" to api-java. Actuator endpoints are not routed.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: ""            # empty matches any host
+  tls: []
+  #  - secretName: commerce-tls
+  #    hosts: [commerce.example.com]

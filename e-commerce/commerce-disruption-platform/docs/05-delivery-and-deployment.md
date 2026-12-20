@@ -2,7 +2,7 @@
 
 # Development, Testing, and Deployment Roadmap
 
-> This document describes the target design. See [Implemented now and planned](../README.md#implemented-now-and-planned) in the README for what the code does today.
+> Everything in this design is built and tested except deployment to a managed cloud (EKS, GKE or AKS). See [What is built](../README.md#what-is-built) in the README.
 
 ## Build sequence
 

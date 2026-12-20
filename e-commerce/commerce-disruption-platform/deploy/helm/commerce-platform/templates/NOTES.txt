@@ -1,0 +1,36 @@
+{{/* Author: Animesh Kumar Dubey */}}
+Commerce Disruption Platform {{ .Chart.AppVersion }} is installed as release "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}".
+
+Secrets are read from the Secret "{{ include "commerce-platform.secretName" . }}"
+(keys DATABASE_PASSWORD, SERVICE_TOKEN, OPENAI_API_KEY).
+{{- if not .Values.secrets.create }}
+The chart did not create it: create it before the pods can start, for example
+  kubectl -n {{ .Release.Namespace }} create secret generic {{ include "commerce-platform.secretName" . }} \
+    --from-literal=DATABASE_PASSWORD=... --from-literal=SERVICE_TOKEN=... --from-literal=OPENAI_API_KEY=...
+{{- else }}
+WARNING: secrets.create=true put secret values in the Helm release. Use this only for local clusters.
+{{- end }}
+{{ if .Values.apiJava.enabled }}
+API (api-java):
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "commerce-platform.componentName" (dict "root" . "component" "api-java") }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "commerce-platform.componentName" (dict "root" . "component" "api-java") }} 8080:{{ .Values.apiJava.service.port }}
+  curl http://localhost:8080/actuator/health/readiness
+{{- end }}
+{{- if .Values.frontend.enabled }}
+
+Console (frontend):
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "commerce-platform.componentName" (dict "root" . "component" "frontend") }} 3000:{{ .Values.frontend.service.port }}
+  open http://localhost:3000
+{{- end }}
+{{- if .Values.agentService.enabled }}
+
+Agent service: private, reachable only from api-java{{ if .Values.networkPolicy.enabled }} (enforced by NetworkPolicy where the CNI supports it){{ end }}.
+It needs a real OPENAI_API_KEY in the Secret to start.
+{{- else }}
+
+Agent service: disabled. API calls that need agent analysis will fail.
+{{- end }}
+{{- if .Values.ingress.enabled }}
+
+Ingress: "/" -> frontend, "/api" -> api-java{{ with .Values.ingress.host }} on host {{ . }}{{ end }}.
+{{- end }}

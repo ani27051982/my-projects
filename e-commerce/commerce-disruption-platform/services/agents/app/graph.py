@@ -7,7 +7,8 @@ Flow:
       -> addressed specialists answer (at most ``max_question_rounds`` rounds)
       -> reviewer (AI) checks each finding against its cited evidence
       -> weak findings are revised once
-      -> synthesizer (AI) writes advisory recommendations
+      -> synthesizer (AI) writes advisory recommendations, each with a deterministic
+         what-if simulation (plain code against a synthetic twin, not a model call)
 Every recommendation still requires human approval. Agents only read: their tools search
 tenant-scoped evidence and run the risk model; nothing can change orders, stock or refunds.
 """
@@ -32,6 +33,7 @@ from app.domain import (
 )
 from app.providers import LanguageModel
 from app.risk import RiskFeatures
+from app.simulation import simulate
 
 
 class Retriever(Protocol):
@@ -646,8 +648,14 @@ def _make_synthesizer(services: RuntimeServices):
             RecommendationDraft,
         )
         available = {item.chunk_id for item in evidence}
+        request = DisruptionRequest.model_validate(state["request"])
         validated = [
-            option.model_copy(update={"approval_required": True})
+            option.model_copy(
+                update={
+                    "approval_required": True,
+                    "simulation": simulate(request, option.action_type),
+                }
+            )
             for option in draft.recommendations
             if all(chunk_id in available for chunk_id in option.cited_chunk_ids)
         ]

@@ -1,0 +1,13 @@
+# Author: Animesh Kumar Dubey
+apiVersion: v2
+name: commerce-platform
+description: Commerce Disruption Platform - API (Spring Boot), agent service (FastAPI) and operator console (nginx).
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - commerce
+  - spring-boot
+  - fastapi
+maintainers:
+  - name: Animesh Kumar Dubey

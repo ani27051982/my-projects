@@ -17,6 +17,14 @@ spring:
   data:
     redis:
       url: ${REDIS_URL:redis://localhost:6379/0}
+      timeout: 2s
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:19092}
+    consumer:
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+    admin:
+      fail-fast: false
   security:
     oauth2:
       resourceserver:
@@ -26,7 +34,47 @@ spring:
           # the browser's localhost.
           issuer-uri: ${OIDC_ISSUER_URI:http://localhost:8081/realms/commerce}
           jwk-set-uri: ${OIDC_JWK_SET_URI:${OIDC_ISSUER_URI:http://localhost:8081/realms/commerce}/protocol/openid-connect/certs}
+commerce:
+  events:
+    # Operational event intake from Kafka; off by default so the API also runs without a broker.
+    enabled: ${COMMERCE_EVENTS_ENABLED:false}
+    topic: ${COMMERCE_EVENTS_TOPIC:commerce.operational-events}
+    group-id: commerce-api
+    max-age: P7D
+  idempotency:
+    ttl: PT24H
+  policy:
+    version: "2026-12-20"
+    defaults:
+      allowed-actions: [reroute_inventory, split_shipment, substitute_sku, hold_for_review]
+      max-cost: 5000
+    tenants:
+      demo-retail:
+        allowed-actions: [reroute_inventory, split_shipment, substitute_sku, hold_for_review]
+        max-cost: 2500
 management:
+  tracing:
+    sampling:
+      probability: 1.0
+    export:
+      enabled: ${OTEL_ENABLED:false}
+  opentelemetry:
+    resource-attributes:
+      service.name: commerce-api
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/traces
+  otlp:
+    metrics:
+      export:
+        enabled: ${OTEL_ENABLED:false}
+        url: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/metrics
+        step: 15s
+  logging:
+    export:
+      otlp:
+        enabled: false
   endpoints:
     web:
       exposure:

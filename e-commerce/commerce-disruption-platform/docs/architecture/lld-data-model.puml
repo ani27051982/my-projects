@@ -18,8 +18,26 @@ package "PostgreSQL · owned by the Java API (Flyway)" #dff7ef {
     created_by : varchar(200)
     status : varchar(32)
     created_at : timestamptz
+    idempotency_key : varchar(100)
+    correlation_key : varchar(120)
     --
     index (tenant_id, created_at desc)
+    unique (tenant_id, idempotency_key)
+  }
+  class case_event <<table>> {
+    id : varchar(100) <<PK>>
+    case_id : varchar(80) <<FK>>
+    tenant_id · event_id
+    source · event_type · entity_id
+    summary · occurred_at · received_at
+    --
+    unique (tenant_id, event_id)
+  }
+  class knowledge_document <<table>> {
+    id : varchar(100) <<PK>>
+    tenant_id · source_id · title
+    category · chunk_id
+    uploaded_by · uploaded_at
   }
   class approval_decision <<table>> {
     id : varchar(100) <<PK>>
@@ -30,6 +48,9 @@ package "PostgreSQL · owned by the Java API (Flyway)" #dff7ef {
     decision : APPROVED | REJECTED
     reason : varchar(1000)
     decided_at : timestamptz
+    action_type : varchar(32)
+    estimated_cost : numeric(14,2)
+    policy_version : varchar(40)
     --
     unique (case_id, tenant_id)
     check maker_subject <> checker_subject
@@ -79,12 +100,25 @@ package "Agent service contracts (Pydantic)" #f3eeff {
     estimated_cost · cited_chunk_ids
     approval_required = true
   }
+  class SimulationResult {
+    action_type · orders_at_risk · orders_protected
+    expected_delay_hours_before / after
+    estimated_cost · assumptions · synthetic = true
+  }
   class RetrievedEvidence {
     chunk_id · source_id · title · excerpt · score
   }
 }
 
 disruption_case "1" -- "0..1" approval_decision : case_id
+disruption_case "1" -- "*" case_event : case_id
+RecoveryOption "1" *-- "0..1" SimulationResult
+package "Redis" #e2f7f3 {
+  class "idem:case:{tenant}:{key}" as idemkey <<key, 24 h>> {
+    value : case id
+  }
+}
+idemkey ..> disruption_case
 DisruptionAnalysis "1" *-- "0..3" AgentFinding
 DisruptionAnalysis "1" *-- "*" AgentMessage : conversation
 DisruptionAnalysis "1" *-- "0..5" RecoveryOption

@@ -1,0 +1,83 @@
+{{/* Author: Animesh Kumar Dubey */}}
+{{- if .Values.networkPolicy.enabled }}
+# Deny all ingress to this release's pods unless another policy below allows it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "commerce-platform.fullname" . }}-default-deny-ingress
+  labels:
+    {{- include "commerce-platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "commerce-platform.releaseSelectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+{{- if .Values.apiJava.enabled }}
+{{- $ctx := dict "root" $ "component" "api-java" }}
+---
+# api-java is the public API: port 8080 is open to any source.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "commerce-platform.componentName" $ctx }}
+  labels:
+    {{- include "commerce-platform.componentLabels" $ctx | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "commerce-platform.selectorLabels" $ctx | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8080
+{{- end }}
+{{- if .Values.agentService.enabled }}
+{{- $ctx := dict "root" $ "component" "agent-service" }}
+---
+# agent-service is private: only api-java pods of this release may reach port 8000.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "commerce-platform.componentName" $ctx }}
+  labels:
+    {{- include "commerce-platform.componentLabels" $ctx | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "commerce-platform.selectorLabels" $ctx | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "commerce-platform.selectorLabels" (dict "root" $ "component" "api-java") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 8000
+{{- end }}
+{{- if .Values.frontend.enabled }}
+{{- $ctx := dict "root" $ "component" "frontend" }}
+---
+# The console's static files on port 80 are open to any source.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "commerce-platform.componentName" $ctx }}
+  labels:
+    {{- include "commerce-platform.componentLabels" $ctx | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "commerce-platform.selectorLabels" $ctx | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 80
+{{- end }}
+{{- end }}

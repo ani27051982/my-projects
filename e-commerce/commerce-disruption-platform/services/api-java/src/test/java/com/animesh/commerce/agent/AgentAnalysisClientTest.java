@@ -76,6 +76,14 @@ class AgentAnalysisClientTest {
         assertThrows(AgentUnavailableException.class, () -> client("secret").analyze(Map.of()));
     }
 
+    @Test
+    void ingestsKnowledgeThroughTheSameServiceCredential() {
+        server.expect(requestTo("http://agent.test/internal/v1/knowledge/documents"))
+                .andExpect(header("X-Service-Token", "secret"))
+                .andRespond(withSuccess("{\"status\":\"indexed\",\"chunk_id\":\"c1\"}", MediaType.APPLICATION_JSON));
+        assertEquals("c1", client("secret").ingest(Map.of("tenant_id", "tenant-a")).get("chunk_id"));
+    }
+
     private AgentAnalysisClient client(String token) {
         return new AgentAnalysisClient(builder, "http://agent.test", token);
     }

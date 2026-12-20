@@ -15,11 +15,14 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from langgraph.checkpoint.postgres import PostgresSaver
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.domain import DisruptionAnalysis, DisruptionRequest
+from app import telemetry
+from app.domain import DisruptionAnalysis, DisruptionRequest, SimulationRequest, SimulationResult
 from app.graph import RuntimeServices, WorkflowLimits, analyze_disruption, create_graph
 from app.providers import AIProviderError, OpenAIAdapter
 from app.retrieval import KnowledgeRetriever
 from app.risk import RiskFeatures, RiskScorer
+from app.seed import seed_sample_knowledge
+from app.simulation import simulate
 
 
 @asynccontextmanager
@@ -34,6 +37,10 @@ async def lifespan(application: FastAPI):
         application.state.retriever = KnowledgeRetriever.from_environment(
             application.state.provider
         )
+        if os.getenv("SEED_SAMPLE_KNOWLEDGE", "").strip().lower() == "true":
+            tenant_id = os.getenv("SEED_TENANT", "").strip() or "demo-retail"
+            indexed = seed_sample_knowledge(application.state.retriever, tenant_id)
+            logger.info("Seeded %d sample knowledge documents for tenant %s", indexed, tenant_id)
         services: RuntimeServices = {
             "model": application.state.provider,
             "retriever": application.state.retriever,
@@ -47,6 +54,7 @@ async def lifespan(application: FastAPI):
 app = FastAPI(title="Commerce Disruption Agent Service", version="0.1.0", lifespan=lifespan)
 logger = logging.getLogger("commerce.agents")
 risk_scorer = RiskScorer()
+TELEMETRY_ENABLED = telemetry.configure_telemetry(app)
 
 
 def require_service_token(
@@ -118,7 +126,10 @@ def analyze(
         # Each investigation gets its own checkpoint thread. Reusing one thread per case would
         # replay the earlier run's accumulated findings and evidence into the new result.
         workflow_run_id = f"commerce-{request_fingerprint}-{uuid4().hex[:12]}"
-        return analyze_disruption(request.app.state.graph, body, workflow_run_id)
+        with telemetry.analysis_span(workflow_run_id) as span:
+            result = analyze_disruption(request.app.state.graph, body, workflow_run_id)
+            telemetry.record_analysis(span, result.status, result.model_calls)
+        return result
     except AIProviderError as error:
         raise HTTPException(
             status_code=503,
@@ -145,6 +156,15 @@ def analyze(
                 "retryable": False,
             },
         ) from error
+
+
+@app.post("/internal/v1/simulations", response_model=SimulationResult)
+def run_simulation(
+    body: SimulationRequest,
+    _: Annotated[None, Depends(require_service_token)],
+) -> SimulationResult:
+    """Deterministic what-if against the synthetic twin; it never touches live systems."""
+    return simulate(body, body.action_type)
 
 
 class KnowledgeDocument(BaseModel):

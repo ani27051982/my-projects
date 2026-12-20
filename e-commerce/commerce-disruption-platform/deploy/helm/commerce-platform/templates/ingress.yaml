@@ -1,0 +1,45 @@
+{{/* Author: Animesh Kumar Dubey */}}
+{{- if and .Values.ingress.enabled (or .Values.frontend.enabled .Values.apiJava.enabled) }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "commerce-platform.fullname" . }}
+  labels:
+    {{- include "commerce-platform.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - http:
+        paths:
+          {{- if .Values.apiJava.enabled }}
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "commerce-platform.componentName" (dict "root" $ "component" "api-java") }}
+                port:
+                  name: http
+          {{- end }}
+          {{- if .Values.frontend.enabled }}
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "commerce-platform.componentName" (dict "root" $ "component" "frontend") }}
+                port:
+                  name: http
+          {{- end }}
+      {{- with .Values.ingress.host }}
+      host: {{ . | quote }}
+      {{- end }}
+{{- end }}

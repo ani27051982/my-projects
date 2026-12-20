@@ -160,21 +160,24 @@ jobs:
       - name: Traces and metrics reached Jaeger and Prometheus
         run: |
           for i in $(seq 1 30); do
-            services=$(curl -fs http://localhost:16686/api/services || true)
+            services="$(curl -s http://localhost:16686/api/v3/services || true) $(curl -s http://localhost:16686/api/services || true)"
             series=$(curl -fsG http://localhost:9090/api/v1/query --data-urlencode 'query=count({__name__=~"http_server_request.*_count"})' || true)
             if echo "$services" | grep -q commerce-api && echo "$services" | grep -q commerce-agent-service \
                && echo "$series" | grep -q '"value"'; then
-              echo "Jaeger services: $services"; exit 0
+              echo "Jaeger services: $services"; echo "Prometheus: $series"; exit 0
             fi
             sleep 5
           done
-          echo "Telemetry did not arrive. Jaeger: $services Prometheus: $series" >&2
+          echo "Telemetry did not arrive." >&2
+          curl -s -o /dev/stderr -w '\nv3 status %{http_code}\n' http://localhost:16686/api/v3/services || true
+          curl -s -o /dev/stderr -w '\nv2 status %{http_code}\n' http://localhost:16686/api/services || true
+          echo "Prometheus: $series" >&2
           exit 1
       - name: Show service logs
         if: failure()
         run: |
           docker compose ps -a
-          docker compose logs kafka keycloak api-java agent-service otel-collector
+          docker compose logs kafka keycloak api-java agent-service otel-collector jaeger
       - name: Stop the stack
         if: always()
         run: docker compose down -v

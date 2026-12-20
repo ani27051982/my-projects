@@ -172,7 +172,9 @@ jobs:
           exit 1
       - name: Show service logs
         if: failure()
-        run: docker compose logs keycloak api-java agent-service otel-collector
+        run: |
+          docker compose ps -a
+          docker compose logs kafka keycloak api-java agent-service otel-collector
       - name: Stop the stack
         if: always()
         run: docker compose down -v

@@ -101,7 +101,8 @@ class PlatformUnitTests {
         KafkaTemplate<String, String> kafka = mock(KafkaTemplate.class);
         when(kafka.send(anyString(), anyString(), anyString()))
                 .thenReturn(CompletableFuture.completedFuture(null))
-                .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("broker down")));
+                .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("broker down")))
+                .thenThrow(new IllegalStateException("producer could not be created"));
         EventPublisher publisher = new KafkaEventPublisher(kafka, JsonMapper.builder().build(), CLOCK);
         Payout payout = UnitTests.payout("ACC", "10");
         Attempt attempt = new Attempt(payout.getId(), UUID.randomUUID(), 1, "summit-sepa",
@@ -114,7 +115,9 @@ class PlatformUnitTests {
         verify(kafka).send(eq(EventPublisher.ATTEMPT_TOPIC), eq("summit-sepa"), body.capture());
         assertThat(body.getValue()).contains("\"routeId\":\"summit-sepa\"").contains("\"success\":true")
                 .doesNotContain("Asha");
-        verify(kafka).send(eq(EventPublisher.PAYOUT_TOPIC), eq(payout.getId().toString()), anyString());
+        publisher.payoutFinished(payout); // the third send throws and is only logged
+        verify(kafka, org.mockito.Mockito.times(2)).send(eq(EventPublisher.PAYOUT_TOPIC), eq(payout.getId().toString()),
+                anyString());
         NoopEventPublisher noop = new NoopEventPublisher();
         noop.attemptRecorded(payout, attempt, "p");
         noop.payoutFinished(payout);

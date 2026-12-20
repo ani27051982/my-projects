@@ -1,0 +1,122 @@
+<!-- Author: Animesh Kumar Dubey -->
+
+# Deploying to AWS, Azure or Google Cloud
+
+The same five stages work on every cloud. The cloud guides fill in the exact commands:
+
+- [AWS guide](08-deploy-aws.md)
+- [Azure guide](09-deploy-azure.md)
+- [Google Cloud guide](10-deploy-gcp.md)
+- [Recommended services per cloud](06-cloud-services.md)
+
+Nothing in this repository creates cloud resources on its own. CI only formats and validates the Terraform. You run `terraform apply` yourself, in your own account, when you decide to.
+
+## Before you start
+
+Install these on your machine:
+
+| Tool | Used for |
+|---|---|
+| Terraform 1.6 or later | Creating the cluster and managed services |
+| kubectl and Helm 3 | Installing the chart |
+| Docker | Building and pushing the images |
+| The cloud's CLI: `aws`, `az` or `gcloud` | Signing in and getting cluster credentials |
+
+You also need a domain name you control for the public API, and a Keycloak realm (or another OIDC provider) for operators. The local realm in [infra/keycloak](../infra/keycloak/corridor-realm.json) shows the roles the API expects: `operator` for the admin API.
+
+## Stage 1: create the infrastructure
+
+```bash
+cd payments/corridor-router/deploy/terraform/<aws|azure|gcp>
+cp terraform.tfvars.example terraform.tfvars   # then edit it
+terraform init
+terraform plan -out tfplan                     # read the plan before applying
+terraform apply tfplan
+terraform output
+```
+
+Uncomment the `backend` block in `versions.tf` first if a team will share the state.
+
+## Stage 2: build and push the images
+
+The four images are the same on every cloud; only the registry changes.
+
+```bash
+cd payments/corridor-router/services
+REGISTRY=<registry from terraform output>
+TAG=0.2.0
+docker build -t $REGISTRY/corridor-payout-api:$TAG payout-api-java
+docker build -t $REGISTRY/corridor-route-policy:$TAG route-policy
+docker build -t $REGISTRY/corridor-feature-server:$TAG -f route-policy/Dockerfile.features route-policy
+docker build -t $REGISTRY/corridor-trainer:$TAG -f route-policy/Dockerfile.train route-policy
+for image in corridor-payout-api corridor-route-policy corridor-feature-server corridor-trainer; do
+  docker push $REGISTRY/$image:$TAG
+done
+```
+
+For the Hugging Face reason model, build the route policy with `--build-arg WITH_HF=true` and set `routePolicy.reasonNormaliser: hf`.
+
+## Stage 3: add the cluster add-ons
+
+| Add-on | Why |
+|---|---|
+| An ingress controller | Public HTTPS for `/api` (each cloud guide names the one to use) |
+| External Secrets Operator or the Secrets Store CSI driver | Copies secrets from the cloud's secret store into the `corridor-router-secrets` Secret |
+| An OpenTelemetry Collector | Receives traces on port 4318 and sends them to the cloud's tracing service |
+| The NVIDIA device plugin | Only if you scale the GPU pool up for vLLM |
+| MLflow | Tracking server for the model registry, with the bucket from Terraform for artifacts |
+
+## Stage 4: store the secrets
+
+Create one secret in the cloud's secret store with these keys, and sync it into the `corridor` namespace as a Kubernetes Secret named `corridor-router-secrets`:
+
+| Key | Value |
+|---|---|
+| `DATABASE_PASSWORD` | From Terraform output (or the RDS-managed secret on AWS) |
+| `ROUTE_POLICY_ADMIN_TOKEN` | A long random string, for example `openssl rand -hex 32` |
+| `WEBHOOK_SIGNING_SECRET` | A long random string; merchants verify webhooks with it |
+| `MERCHANT_KEYS_JSON` | `{"corridor":{"security":{"api-keys":{"<api key>":"<merchant id>"}}}}` |
+| `REDIS_CONNECTION_STRING` | Feast format, for example `host:6379,ssl=true,password=<token>` |
+| `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD`, `KAFKA_SASL_JAAS_CONFIG` | Only on Azure and Google Cloud (see their guides) |
+
+## Stage 5: install the chart
+
+```bash
+kubectl create namespace corridor
+helm upgrade --install corridor-router payments/corridor-router/deploy/helm/corridor-router \
+  --namespace corridor \
+  -f payments/corridor-router/deploy/helm/corridor-router/values-<aws|azure|gcp>.yaml \
+  --set images.registry=$REGISTRY --wait
+```
+
+Replace every `<...>` in the values file with the Terraform outputs first, or pass them with `--set`.
+
+## Check it works
+
+```bash
+kubectl -n corridor get pods
+curl -s https://payouts.<your-domain>/api/v1/payouts \
+  -H 'X-Api-Key: <api key>' -H 'Idempotency-Key: first-cloud-payout' -H 'Content-Type: application/json' \
+  -d '{"amount":2500,"sourceCurrency":"INR","targetCurrency":"EUR","purpose":"FAMILY",
+       "beneficiaryName":"Asha Rao","beneficiaryAccount":"DE89370400440532013000"}'
+```
+
+A `201` with `decisions[0].policyVersion` starting with `bandit-` means the payout API, the route policy and the model are all working. The partners are still simulated: connecting real partners needs their contracts, mTLS certificates and message signing keys.
+
+## Model releases in the cloud
+
+1. The training CronJob runs nightly, logs the run in MLflow and registers a new version. A version that passes the off-policy gate gets the alias `candidate`.
+2. To try it on live traffic, set `routePolicy.modelFromRegistry.candidate: true` and the rollout to `shadow`, then `canary` through the operator API (`POST /api/v1/admin/routing/rollout`).
+3. A person approves it: `python -m app.registry approve --version <n> --by <name>` moves the `champion` alias. Restarting the route policy picks it up.
+4. The kill switch (`POST /api/v1/admin/routing/kill-switch?enabled=true`) returns all routing to the cheapest-price rule at once.
+
+## Tearing down
+
+```bash
+helm uninstall corridor-router -n corridor
+cd payments/corridor-router/deploy/terraform/<cloud> && terraform destroy
+```
+
+Production settings (`environment = "prod"`) turn on deletion protection for the databases, so destroy stops there until you turn it off on purpose.
+
+[Back to the project](../README.md)

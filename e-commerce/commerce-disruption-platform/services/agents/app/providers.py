@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from typing import Protocol, TypeVar
 
@@ -48,7 +49,11 @@ class OpenAIAdapter:
                 temperature=0,
                 response_format={"type": "json_object"},
                 messages=[
-                    {"role": "system", "content": system_prompt},
+                    {
+                        "role": "system",
+                        "content": f"{system_prompt}\n\nReturn one JSON object matching this "
+                        f"JSON Schema:\n{json.dumps(response_type.model_json_schema())}",
+                    },
                     {"role": "user", "content": user_prompt},
                 ],
             )

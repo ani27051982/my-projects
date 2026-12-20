@@ -12,7 +12,7 @@ from app.domain import DisruptionAnalysis, DisruptionRequest
 from app.graph import analyze_disruption, create_graph
 from app.retrieval import KnowledgeRetriever
 from tests.test_api import disruption_payload
-from tests.test_graph import FakeModel, FakeRetriever, sample_request
+from tests.test_graph import FakeRetriever, ScriptedModel, sample_request
 
 HEADERS = {"X-Service-Token": "unit-token"}
 
@@ -46,14 +46,22 @@ def test_lifespan_wires_checkpointer_provider_retriever_and_graph(monkeypatch):
     monkeypatch.setattr(
         main.KnowledgeRetriever, "from_environment", classmethod(lambda cls, emb: "retriever")
     )
+    monkeypatch.setenv("MAX_AGENT_CALLS", "12")
     monkeypatch.setattr(
-        main, "create_graph", lambda checkpointer, services: (checkpointer, services)
+        main,
+        "create_graph",
+        lambda checkpointer, services, limits: (checkpointer, services, limits),
     )
     with TestClient(main.app) as client:
         assert client.get("/health/ready").json() == {"status": "ready"}
-        checkpointer, services = main.app.state.graph
+        checkpointer, services, limits = main.app.state.graph
         assert checkpointer is saver
-        assert services == {"model": "provider", "retriever": "retriever"}
+        assert services == {
+            "model": "provider",
+            "retriever": "retriever",
+            "risk_model": main.risk_scorer,
+        }
+        assert limits.max_model_calls == 12
     assert opened == ["postgresql://unit/db"]
     assert saver.setup_called
     for field in ("graph", "provider", "retriever"):
@@ -90,7 +98,7 @@ def test_each_investigation_gets_its_own_workflow_run(monkeypatch):
 
 
 def test_repeat_investigation_does_not_duplicate_findings():
-    graph = create_graph(InMemorySaver(), {"model": FakeModel(), "retriever": FakeRetriever()})
+    graph = create_graph(InMemorySaver(), {"model": ScriptedModel(), "retriever": FakeRetriever()})
     first = analyze_disruption(graph, sample_request(), "run-a")
     second = analyze_disruption(graph, sample_request(), "run-b")
     assert len(first.findings) == len(second.findings) == 3

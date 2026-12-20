@@ -6,7 +6,7 @@ Projects for online retail operations: orders, inventory, fulfillment and custom
 
 | Project | What it does | Stack | Status |
 |---|---|---|---|
-| [Commerce Disruption Intelligence & Recovery Platform](commerce-disruption-platform/README.md) | Detects order and fulfillment disruptions, gathers cited evidence with specialist AI agents, and proposes recovery options that a human must approve | Java 21 · Spring Boot 4 · Python 3.12 · LangGraph · FastAPI · React · PostgreSQL · Qdrant · Keycloak | [![CI](https://github.com/ani27051982/my-projects/actions/workflows/commerce-disruption-platform.yml/badge.svg?branch=main)](https://github.com/ani27051982/my-projects/actions/workflows/commerce-disruption-platform.yml) |
+| [Commerce Disruption Intelligence & Recovery Platform](commerce-disruption-platform/README.md) | Detects order and fulfillment disruptions, gathers cited evidence with AI agents that question each other, and proposes recovery options that a human must approve | Java 21 · Spring Boot 4 · Python 3.12 · LangGraph · FastAPI · React · PostgreSQL · Qdrant · Keycloak | [![CI](https://github.com/ani27051982/my-projects/actions/workflows/commerce-disruption-platform.yml/badge.svg?branch=main)](https://github.com/ani27051982/my-projects/actions/workflows/commerce-disruption-platform.yml) |
 
 [Back to all projects](../README.md)
 

@@ -69,6 +69,25 @@ class RecoveryOption(BaseModel):
     approval_required: Literal[True] = True
 
 
+AgentName = Literal["inventory", "fulfillment", "customer_impact"]
+Participant = Literal[
+    "supervisor", "inventory", "fulfillment", "customer_impact", "reviewer", "system"
+]
+
+
+class AgentMessage(BaseModel):
+    """One entry on the shared board the agents use to talk to each other."""
+
+    id: str = Field(min_length=1, max_length=80)
+    round: int = Field(ge=0, le=20)
+    sender: Participant
+    recipient: str = Field(min_length=1, max_length=40)
+    kind: Literal["plan", "finding", "question", "answer", "tool", "review", "revision", "notice"]
+    content: str = Field(min_length=1, max_length=2_000)
+    in_reply_to: str | None = None
+    cited_chunk_ids: list[str] = Field(default_factory=list, max_length=20)
+
+
 class DisruptionAnalysis(BaseModel):
     """Public result returned to the Java case API."""
 
@@ -79,4 +98,6 @@ class DisruptionAnalysis(BaseModel):
     findings: list[AgentFinding]
     evidence: list[RetrievedEvidence]
     recommendations: list[RecoveryOption]
+    conversation: list[AgentMessage] = Field(default_factory=list)
+    model_calls: int = Field(default=0, ge=0)
     approval_required: Literal[True] = True

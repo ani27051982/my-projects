@@ -8,7 +8,7 @@
 [![Frontend coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ani27051982/my-projects/badges/commerce-disruption-platform-frontend.json)](https://github.com/ani27051982/my-projects/actions/workflows/commerce-disruption-platform.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../../LICENSE)
 
-An e-commerce operations platform that detects order and fulfillment disruptions, predicts customer and inventory impact, gathers policy-grounded evidence, and presents recovery options for human approval. Its multi-level agent workflow investigates and recommends; it does not independently change orders, inventory, refunds, or shipments.
+An e-commerce operations platform that detects order and fulfillment disruptions, predicts customer and inventory impact, gathers policy-grounded evidence, and presents recovery options for human approval. Its AI agents investigate together: a supervisor briefs specialists, the specialists question and answer each other on a shared board, a reviewer challenges weak findings, and a synthesizer proposes recovery options. The agents only read and recommend; they never change orders, inventory, refunds, or shipments.
 
 ## Code by language
 
@@ -24,11 +24,26 @@ An e-commerce operations platform that detects order and fulfillment disruptions
 - [HLD](docs/03-hld.md)
 - [LLD](docs/04-lld.md)
 - [Development, testing, and deployment](docs/05-delivery-and-deployment.md)
+- [Agent collaboration](docs/06-agent-collaboration.md)
 - [HLD architecture diagram (PNG)](docs/architecture/hld.png)
 
 ## Technology stack
 
 Java 21 and Spring Boot 4.2 for authenticated commerce APIs, tenant enforcement, cases, and maker-checker approval decisions. Python 3.12, scikit-learn, FastAPI, and LangGraph handle risk scoring, retrieval-augmented evidence, and the agent workflow. React and TypeScript provide the operations console. PostgreSQL stores cases, decisions, and durable workflow checkpoints; Qdrant stores tenant-filtered vector evidence; Keycloak issues OIDC tokens. Docker Compose runs the whole platform locally.
+
+## How the agents work together
+
+The [agent workflow](services/agents/app/graph.py) is one LangGraph graph with a shared message board that every agent reads and writes:
+
+1. **Supervisor (AI):** reads the case and decides which specialists to brief.
+2. **Specialists (AI, in parallel):** inventory, fulfillment and customer impact each search their own tenant-scoped evidence, post a cited finding, and may ask another specialist a question by name.
+3. **Discussion:** the supervisor reads the board, adds its own follow-up questions if needed, and sends each open question to the agent it names. That agent answers with its evidence, and may ask something back.
+4. **Reviewer (AI):** checks every finding against its cited evidence and can send a weak one back for one revision.
+5. **Synthesizer (AI):** writes up to five recovery options from the whole conversation. Each one needs human approval.
+
+Specialists can call two read-only tools: a further evidence search and the risk scoring model. Hard limits make every run end: at most 2 rounds of questions, 1 revision round, and a cap on AI calls (`MAX_AGENT_CALLS`, 24 by default). Questions to unknown agents are refused, and any finding, answer or option that cites evidence nobody retrieved is dropped. The API returns the whole conversation, and the console shows it beside the case.
+
+See [Agent collaboration](docs/06-agent-collaboration.md) for the message format, routing rules and limits.
 
 ## Implemented now and planned
 
@@ -37,8 +52,8 @@ The [design documents](docs/) describe the full target platform. This is what th
 | Area | Implemented now | Planned |
 |---|---|---|
 | Java API | Case create, list and get; investigation hand-off to the agent service; maker-checker approval with one decision per case; tenant taken only from the signed token; role checks; CORS for the console | Event intake, idempotency keys, deterministic policy checks before approval |
-| Agent service | LangGraph supervisor, three specialist agents (inventory, fulfillment, customer impact) run in parallel, cited findings, synthesis with citation checks; risk scoring model; Qdrant ingestion and tenant-filtered retrieval | Simulation service for recovery options |
-| Console | OIDC sign-in with PKCE and the tenant's case list | Investigation view, evidence and approval screens |
+| Agent service | Agents that talk to each other: AI supervisor, three specialists (inventory, fulfillment, customer impact), reviewer and synthesizer on a shared message board, with read-only tools and hard limits; risk scoring model; Qdrant ingestion and tenant-filtered retrieval | Simulation service for recovery options |
+| Console | OIDC sign-in with PKCE, the tenant's case list, and an investigation panel that shows the agents' conversation and the options awaiting approval | Case creation and approval screens |
 | Infrastructure | Docker Compose with PostgreSQL, Qdrant, Keycloak and all three services | Kafka consumers and dead-letter topics, Redis idempotency and caching, OpenTelemetry, Kubernetes and Helm |
 
 Redis and Redpanda (Kafka-compatible) are already in Docker Compose so the planned features have somewhere to run, but no service uses them yet.

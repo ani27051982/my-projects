@@ -16,7 +16,7 @@ from langgraph.checkpoint.postgres import PostgresSaver
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain import DisruptionAnalysis, DisruptionRequest
-from app.graph import RuntimeServices, analyze_disruption, create_graph
+from app.graph import RuntimeServices, WorkflowLimits, analyze_disruption, create_graph
 from app.providers import AIProviderError, OpenAIAdapter
 from app.retrieval import KnowledgeRetriever
 from app.risk import RiskFeatures, RiskScorer
@@ -37,8 +37,10 @@ async def lifespan(application: FastAPI):
         services: RuntimeServices = {
             "model": application.state.provider,
             "retriever": application.state.retriever,
+            "risk_model": risk_scorer,
         }
-        application.state.graph = create_graph(checkpointer, services)
+        limits = WorkflowLimits(max_model_calls=int(os.getenv("MAX_AGENT_CALLS", "24")))
+        application.state.graph = create_graph(checkpointer, services, limits)
         yield
 
 

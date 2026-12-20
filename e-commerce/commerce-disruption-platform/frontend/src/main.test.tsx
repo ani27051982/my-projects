@@ -82,6 +82,33 @@ describe("operations console", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("opens an investigation for a case and posts it with the bearer token", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => [sampleCase] })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ status: "insufficient_evidence", risk_band: "unknown", model_calls: 5, findings: [], recommendations: [], conversation: [] }),
+      })
+      .mockResolvedValueOnce({ ok: false, status: 403 });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: "Investigate" }));
+    await userEvent.type(screen.getByLabelText("Affected SKUs"), "SKU-1");
+    await userEvent.type(screen.getByLabelText("Region"), "west");
+    await userEvent.type(screen.getByLabelText("What was observed"), "Hub closed");
+    await userEvent.click(screen.getByRole("button", { name: "Run investigation" }));
+    expect(await screen.findByText("Not enough evidence to recommend an action")).toBeInTheDocument();
+    const [url, options] = fetchMock.mock.calls[1];
+    expect(url).toMatch(/\/api\/v1\/cases\/case-1\/investigations$/);
+    expect(options.method).toBe("POST");
+    expect(options.headers.Authorization).toBe("Bearer token-1");
+    await userEvent.click(screen.getByRole("button", { name: "Run investigation" }));
+    expect(await screen.findByText("Investigation service returned 403")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByLabelText("Investigation")).not.toBeInTheDocument();
+  });
+
   it("reports an unreachable identity provider", async () => {
     auth.init.mockRejectedValue(new Error("offline"));
     render(<App />);

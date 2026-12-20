@@ -1,0 +1,55 @@
+' Author: Animesh Kumar Dubey
+@startuml lld-components
+!include style.iuml
+title LLD: components and their dependencies
+
+package "frontend/src" #e8efff {
+  rectangle "App.tsx\nkeycloak-js sign-in · case list" as app #e8efff
+  rectangle "Investigation.tsx\nsignal form · options ·\nagent conversation" as inv #e8efff
+}
+
+package "services/api-java (com.animesh.commerce)" #dce8ff {
+  rectangle "security.SecurityConfiguration\nJWT resource server · realm_access roles →\nROLE_* · CORS for the console origin" as secconf #dce8ff
+  rectangle "casework.CaseController\nPOST/GET /api/v1/cases ·\nPOST /{id}/investigations" as casectl #dce8ff
+  rectangle "casework.ApprovalController\nPOST /{id}/approvals" as apprctl #fff1c9
+  rectangle "casework.ApiExceptionHandler\nstable error codes" as errors #dce8ff
+  rectangle "agent.AgentAnalysisClient\nRestClient · X-Service-Token" as client #dce8ff
+  rectangle "DisruptionCaseRepository\nApprovalDecisionRepository\n(Spring Data JPA)" as repos #dce8ff
+  rectangle "Flyway migrations\nV1 cases · V2 decisions" as flyway #dce8ff
+}
+
+package "services/agents/app" #e8ddff {
+  rectangle "main.py (FastAPI)\nservice-token check · /analyze ·\n/risk/score · /knowledge/documents ·\nhealth" as main #e8ddff
+  rectangle "graph.py (LangGraph)\nsupervisor · specialist · reviewer ·\nsynthesize · WorkflowLimits" as graph #e8ddff
+  rectangle "domain.py\nDisruptionRequest · AgentMessage ·\nAgentFinding · DisruptionAnalysis" as domain #f3eeff
+  rectangle "retrieval.py\nKnowledgeRetriever (Qdrant)" as retr #e2f7f3
+  rectangle "providers.py\nOpenAIAdapter: JSON-schema output ·\nembeddings" as prov #e2f7f3
+  rectangle "risk.py\nscikit-learn RiskScorer" as risk #e2f7f3
+}
+
+rectangle "Keycloak\nrealm commerce" as kc #eee8ff
+database "PostgreSQL" as pg
+database "Qdrant" as qd
+rectangle "OpenAI-compatible API" as llm #eaf1f8
+
+app --> kc : PKCE sign-in
+app --> casectl : fetch with bearer
+inv --> casectl : investigate
+secconf ..> kc : JWKS keys
+casectl --> repos
+apprctl --> repos
+repos --> pg
+flyway --> pg
+casectl --> client
+client --> main : POST /internal/v1/disruptions/analyze
+main --> graph
+graph --> domain
+graph --> retr
+graph --> prov
+graph --> risk : risk_score tool
+main --> risk
+retr --> qd
+retr --> prov : embed
+prov --> llm
+graph --> pg : PostgresSaver checkpoints
+@enduml

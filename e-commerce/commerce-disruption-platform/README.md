@@ -10,6 +10,8 @@
 
 An e-commerce operations platform that detects order and fulfillment disruptions, predicts customer and inventory impact, gathers policy-grounded evidence, and presents recovery options for human approval. Its AI agents investigate together: a supervisor briefs specialists, the specialists question and answer each other on a shared board, a reviewer challenges weak findings, and a synthesizer proposes recovery options. The agents only read and recommend; they never change orders, inventory, refunds, or shipments.
 
+![High-level design](docs/architecture/hld.png)
+
 ## Code by language
 
 - **Java business API:** [source and tests](services/api-java/src), [Maven build](services/api-java/pom.xml), [container](services/api-java/Dockerfile)
@@ -25,7 +27,7 @@ An e-commerce operations platform that detects order and fulfillment disruptions
 - [LLD](docs/04-lld.md)
 - [Development, testing, and deployment](docs/05-delivery-and-deployment.md)
 - [Agent collaboration](docs/06-agent-collaboration.md)
-- [HLD architecture diagram (PNG)](docs/architecture/hld.png)
+- Diagrams: [HLD](docs/architecture/hld.png), [components](docs/architecture/lld-components.png), [sign-in, investigation and approval sequence](docs/architecture/lld-investigation-sequence.png), [agent conversation](docs/architecture/lld-agent-conversation.png), [data model](docs/architecture/lld-data-model.png)
 
 ## Technology stack
 
@@ -70,6 +72,10 @@ Copy `.env.example` to `.env`; set a long random `SERVICE_TOKEN` and your model 
 
 The local realm puts every user in one demo tenant (`demo-retail`) through a `tenant_id` token claim, and adds the realm roles the API checks. Sign in as `analyst` to create and investigate cases, and as `approver` to record a decision; both use the local password in [the realm file](infra/keycloak/commerce-realm.json).
 
+Keycloak is reached at `http://localhost:8081` from the browser. Its sign-in cookies are marked Secure, and browsers accept those over plain HTTP only from `localhost`. The Java API checks that tokens were issued by that address, but fetches Keycloak's signing keys over the Compose network.
+
+To check the sign-in end to end against the running stack, run `python3 infra/e2e/check_sign_in.py --keycloak http://localhost:8081 --api http://localhost:8080`. It signs in as both demo users the way the console does, checks the token claims, and calls the API with the real tokens. CI runs the same check against Docker Compose on every change.
+
 ```bash
 docker compose up --build
 ```
@@ -111,6 +117,7 @@ The [commerce-disruption-platform workflow](../../.github/workflows/commerce-dis
 - **Python:** pytest-cov over `app/`.
 - **Java:** JaCoCo over the whole API. Only `CommerceApiApplication`, which just starts Spring Boot, is left out. An application test starts the full Spring context against an embedded PostgreSQL, so migrations, JPA mappings, security and CORS are checked together.
 - **Frontend:** Vitest with V8 coverage. Only `main.tsx`, which just mounts the app, is left out.
+- **Sign-in end to end:** CI starts PostgreSQL, Keycloak and the Java API with Docker Compose, signs in as the demo analyst and approver with the console's PKCE flow, and runs a case and an approval through the API with those tokens.
 
 After each passing run on `main`, CI writes the measured figures to the repository's `badges` branch, and the coverage badges above read them from there. No figure is typed into this README.
 

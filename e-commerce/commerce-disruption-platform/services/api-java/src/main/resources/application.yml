@@ -21,7 +21,11 @@ spring:
     oauth2:
       resourceserver:
         jwt:
-          issuer-uri: ${OIDC_ISSUER_URI:http://keycloak.localtest.me:8081/realms/commerce}
+          # The token's "iss" must equal the issuer browsers see. Keys can come from an internal
+          # address (such as the Compose service name), because a container cannot reach
+          # the browser's localhost.
+          issuer-uri: ${OIDC_ISSUER_URI:http://localhost:8081/realms/commerce}
+          jwk-set-uri: ${OIDC_JWK_SET_URI:${OIDC_ISSUER_URI:http://localhost:8081/realms/commerce}/protocol/openid-connect/certs}
 management:
   endpoints:
     web:

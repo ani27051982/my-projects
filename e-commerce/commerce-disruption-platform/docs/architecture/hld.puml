@@ -1,0 +1,66 @@
+' Author: Animesh Kumar Dubey
+@startuml hld
+!include style.iuml
+title Commerce Disruption Intelligence & Recovery Platform: high-level design
+
+actor "Operations analyst\nand approver" as user
+rectangle "Keycloak (OIDC)\nPKCE sign-in · realm roles ·\ntenant_id claim" as idp #eee8ff
+
+package "Operations console (React + TypeScript)" #e8efff {
+  rectangle "Case list · investigation panel ·\nagent conversation · options" as ui #e8efff
+}
+
+package "Commerce case API (Java 21 · Spring Boot 4)" #dce8ff {
+  rectangle "JWT validation · tenant from token ·\nroles · CORS" as sec #dce8ff
+  rectangle "Cases and investigations" as cases #dce8ff
+  rectangle "Maker-checker approvals\none decision per case" as approvals #fff1c9
+}
+
+package "Agent service (Python 3.12 · FastAPI · LangGraph)" #e8ddff {
+  rectangle "AI supervisor\nplans and coordinates" as sup #e8ddff
+  rectangle "Shared message board\nfindings · questions · answers" as board #f3eeff
+  rectangle "Specialists in parallel\ninventory · fulfillment · customer impact" as spec #eee7ff
+  rectangle "Reviewer\none revision round" as rev #eee7ff
+  rectangle "Synthesizer\noptions need approval" as syn #ffedcc
+  rectangle "Read-only tools\nevidence search · risk model" as tools #e2f7f3
+}
+
+database "PostgreSQL\ncases · decisions ·\nworkflow checkpoints" as pg
+database "Qdrant\ntenant-filtered\npolicy evidence" as qdrant
+rectangle "LLM and embedding\nprovider (OpenAI-compatible)" as llm #eaf1f8
+
+package "Planned, not built yet" #f2f2f2 {
+  rectangle "Kafka event intake\nand dead-letter topics" as kafka #f2f2f2
+  rectangle "Recovery simulator" as sim #f2f2f2
+  rectangle "Redis idempotency\nand cache" as redis #f2f2f2
+  rectangle "OpenTelemetry ·\nKubernetes and Helm" as ops #f2f2f2
+}
+
+user --> ui
+ui --> idp : sign in (PKCE)
+ui --> sec : bearer token
+sec --> cases
+sec --> approvals
+cases --> pg
+approvals --> pg
+cases --> sup : private call with\nservice token
+sup --> spec : brief / ask
+spec --> board
+board --> sup
+sup --> rev
+rev --> spec : revise once
+rev --> syn
+spec --> tools
+tools --> qdrant
+spec --> llm
+sup --> llm
+board --> pg : graph state checkpointed
+kafka .[#999999].> cases : planned
+syn .[#999999].> sim : planned
+
+legend bottom right
+  Solid boxes and arrows: implemented and tested.
+  Grey "Planned" box and dotted arrows: target design only.
+  Redis and Redpanda already run in Docker Compose, but nothing uses them yet.
+endlegend
+@enduml

@@ -4,6 +4,28 @@
 
 > This document describes the target design. See [Implemented now and planned](../README.md#implemented-now-and-planned) in the README for what the code does today.
 
+## Diagrams
+
+These diagrams describe the code as it is today. Their PlantUML sources sit beside the images in [architecture/](architecture/), and [render.sh](architecture/render.sh) redraws them.
+
+### Components
+
+![Components of the console, Java API and agent service, and what each depends on](architecture/lld-components.png)
+
+### Sign-in, investigation and approval
+
+![Sequence from sign-in through an investigation to an approval decision](architecture/lld-investigation-sequence.png)
+
+### How the agents talk to each other
+
+![Rounds of the agent conversation, with the review, the single revision and the limits](architecture/lld-agent-conversation.png)
+
+See [Agent collaboration](06-agent-collaboration.md) for the message format and rules.
+
+### Data model
+
+![PostgreSQL tables, Qdrant points and the agent service contracts](architecture/lld-data-model.png)
+
 ## Service responsibilities
 
 ### Java commerce API

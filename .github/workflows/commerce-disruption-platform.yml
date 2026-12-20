@@ -122,6 +122,36 @@ jobs:
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
+  sign-in-e2e:
+    name: Keycloak sign-in end to end
+    runs-on: ubuntu-latest
+    needs: [java]
+    defaults:
+      run:
+        working-directory: e-commerce/commerce-disruption-platform
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start PostgreSQL, Redis and Keycloak
+        run: |
+          cp .env.example .env
+          docker compose up -d --wait postgres redis keycloak
+          for i in $(seq 1 60); do
+            curl -fs http://localhost:8081/realms/commerce/.well-known/openid-configuration >/dev/null && exit 0
+            sleep 3
+          done
+          echo "Keycloak did not import the commerce realm in time" >&2
+          exit 1
+      - name: Build and start the Java API
+        run: docker compose up -d --build --no-deps --wait --wait-timeout 300 api-java
+      - name: Sign in as analyst and approver, then call the API with the tokens
+        run: python3 infra/e2e/check_sign_in.py --keycloak http://localhost:8081 --api http://localhost:8080
+      - name: Show service logs
+        if: failure()
+        run: docker compose logs keycloak api-java
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v
+
   containers:
     name: Container image builds
     runs-on: ubuntu-latest

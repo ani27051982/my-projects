@@ -4,6 +4,12 @@
 
 > This document describes the target design. See [Implemented now and planned](../README.md#implemented-now-and-planned) in the README for what the code does today.
 
+## Diagram
+
+![High-level design: what is built today, with planned parts in grey](architecture/hld.png)
+
+The diagram shows what the code does today, and marks the parts of this target design that are not built yet in grey. Its source is [architecture/hld.puml](architecture/hld.puml).
+
 ## System boundary
 
 The platform is a decision-support layer over synthetic or explicitly authorized commerce event feeds. External commerce systems remain sources of truth. Initial adapters are read-only; the action adapter targets a sandbox simulator only.

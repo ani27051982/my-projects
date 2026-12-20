@@ -87,13 +87,13 @@ services:
       JDBC_DATABASE_URL: jdbc:postgresql://postgres:5432/commerce
       DATABASE_USER: commerce
       DATABASE_PASSWORD: commerce-local-only
-      OIDC_ISSUER_URI: http://keycloak.localtest.me:8081/realms/commerce
+      OIDC_ISSUER_URI: http://localhost:8081/realms/commerce
+      OIDC_JWK_SET_URI: http://keycloak:8080/realms/commerce/protocol/openid-connect/certs
       AGENT_SERVICE_URL: http://agent-service:8000
       AGENT_SERVICE_TOKEN: ${SERVICE_TOKEN:-replace-with-a-long-random-local-token}
       REDIS_URL: redis://redis:6379/0
       CORS_ALLOWED_ORIGINS: http://localhost:3000
     ports: ["8080:8080"]
-    extra_hosts: ["keycloak.localtest.me:host-gateway"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -113,7 +113,9 @@ services:
   # Author: Animesh Kumar Dubey
   keycloak:
     image: quay.io/keycloak/keycloak:26.1
-    command: ["start-dev", "--http-port=8080", "--hostname=http://keycloak.localtest.me:8081", "--import-realm"]
+    # Browsers reach Keycloak on localhost: Keycloak's sign-in cookies are marked Secure, and
+    # browsers only accept Secure cookies over plain HTTP from localhost.
+    command: ["start-dev", "--http-port=8080", "--hostname=http://localhost:8081", "--import-realm"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin-local-only
@@ -126,7 +128,7 @@ services:
       context: ./frontend
       args:
         VITE_API_URL: http://localhost:8080
-        VITE_OIDC_URL: http://keycloak.localtest.me:8081
+        VITE_OIDC_URL: http://localhost:8081
         VITE_OIDC_REALM: commerce
         VITE_OIDC_CLIENT_ID: commerce-console
     ports: ["3000:80"]

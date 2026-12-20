@@ -1,0 +1,95 @@
+' Author: Animesh Kumar Dubey
+@startuml lld-data-model
+!include style.iuml
+hide circle
+skinparam class {
+  BackgroundColor #ffffff
+  BorderColor #5b6b82
+  HeaderBackgroundColor #dce8ff
+}
+title LLD: data model
+
+package "PostgreSQL · owned by the Java API (Flyway)" #dff7ef {
+  class disruption_case <<table>> {
+    id : varchar(80) <<PK>>
+    tenant_id : varchar(100)
+    disruption_type : varchar(80)
+    summary : varchar(4000)
+    created_by : varchar(200)
+    status : varchar(32)
+    created_at : timestamptz
+    --
+    index (tenant_id, created_at desc)
+  }
+  class approval_decision <<table>> {
+    id : varchar(100) <<PK>>
+    case_id : varchar(80) <<FK>>
+    tenant_id : varchar(100)
+    maker_subject : varchar(200)
+    checker_subject : varchar(200)
+    decision : APPROVED | REJECTED
+    reason : varchar(1000)
+    decided_at : timestamptz
+    --
+    unique (case_id, tenant_id)
+    check maker_subject <> checker_subject
+  }
+}
+
+package "PostgreSQL · owned by LangGraph" #dff7ef {
+  class "checkpoints and writes" as cp <<tables>> {
+    thread_id = commerce-<hash>-<run>
+    graph state per step
+  }
+}
+
+package "Qdrant" #e2f7f3 {
+  class "commerce_knowledge point" as point <<collection>> {
+    id : first 32 hex of chunk_id
+    vector : float[EMBEDDING_DIMENSION]
+    tenant_id <<keyword index>>
+    source_id · chunk_id · title
+    category · text
+  }
+}
+
+package "Agent service contracts (Pydantic)" #f3eeff {
+  class DisruptionRequest {
+    tenant_id · event_id · disruption_type
+    summary · affected_skus[1..100] · region
+    signals[1..200] : OperationalSignal
+  }
+  class DisruptionAnalysis {
+    event_id · workflow_run_id
+    status · risk_band · model_calls
+    approval_required = true
+  }
+  class AgentFinding {
+    agent · status · summary · confidence
+    reason_codes · cited_chunk_ids · warnings
+  }
+  class AgentMessage {
+    id · round · sender · recipient
+    kind : plan | finding | question | answer |
+    tool | review | revision | notice
+    content · in_reply_to · cited_chunk_ids
+  }
+  class RecoveryOption {
+    action_type · rationale · expected_benefit
+    estimated_cost · cited_chunk_ids
+    approval_required = true
+  }
+  class RetrievedEvidence {
+    chunk_id · source_id · title · excerpt · score
+  }
+}
+
+disruption_case "1" -- "0..1" approval_decision : case_id
+DisruptionAnalysis "1" *-- "0..3" AgentFinding
+DisruptionAnalysis "1" *-- "*" AgentMessage : conversation
+DisruptionAnalysis "1" *-- "0..5" RecoveryOption
+DisruptionAnalysis "1" *-- "*" RetrievedEvidence
+RetrievedEvidence ..> point : read from
+disruption_case ..> DisruptionRequest : Java builds the request\n(tenant from the case)
+DisruptionAnalysis ..> cp : run state saved
+@enduml

@@ -1,0 +1,56 @@
+' Author: Animesh Kumar Dubey
+@startuml lld-investigation-sequence
+!include style.iuml
+title LLD: sign-in, investigation and approval
+
+actor Analyst
+participant "Console\n(React)" as UI
+participant "Keycloak" as KC
+participant "Java API" as API
+database "PostgreSQL" as PG
+participant "Agent service\n(FastAPI)" as AG
+participant "LangGraph run" as G
+database "Qdrant" as QD
+participant "LLM provider" as LLM
+actor Approver
+
+Analyst -> UI : open console
+UI -> KC : Authorization Code + PKCE
+KC --> UI : access token\n(iss, realm_access.roles, tenant_id)
+Analyst -> UI : Investigate case, enter signal
+UI -> API : POST /api/v1/cases/{id}/investigations\nAuthorization: Bearer
+API -> API : verify signature (JWKS) and issuer,\nrequire OPS_ANALYST or INCIDENT_COMMANDER
+API -> PG : load case; 404 unless tenant matches token
+API -> AG : POST /internal/v1/disruptions/analyze\nX-Service-Token, tenant from trusted case
+AG -> AG : constant-time token check,\nvalidate DisruptionRequest
+AG -> G : invoke(thread_id = fresh run id)
+loop until no open questions or a limit is reached
+  G -> LLM : supervisor plans or coordinates
+  G -> QD : tenant-filtered evidence search (per specialist)
+  G -> LLM : specialists in parallel post findings,\nquestions and answers
+end
+G -> LLM : reviewer checks findings
+opt reviewer asks for a revision (once)
+  G -> LLM : specialist revises its finding
+end
+G -> LLM : synthesizer drafts options
+G -> G : drop citations nobody retrieved
+G -> PG : checkpoint state after each step
+G --> AG : findings, evidence, options, conversation
+AG --> API : 200 DisruptionAnalysis
+API --> UI : analysis (all options need approval)
+UI --> Analyst : options and agent conversation
+alt agent service down or wrong token
+  AG --> API : 5xx / 401
+  API --> UI : 503 ANALYSIS_SERVICE_UNAVAILABLE (retryable)
+else payload rejected
+  AG --> API : 400 / 422
+  API --> UI : 422 ANALYSIS_REQUEST_REJECTED
+end
+note over Approver, API : The console has no approval screen yet; approvers call the API directly.
+Approver -> KC : sign in as approver
+Approver -> API : POST /api/v1/cases/{id}/approvals
+API -> API : require APPROVER; reject if approver\ncreated the case (maker-checker)
+API -> PG : insert approval_decision (unique per case)
+API --> Approver : 201, or 403 / 409
+@enduml

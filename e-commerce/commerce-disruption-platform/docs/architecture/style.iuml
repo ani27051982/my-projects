@@ -1,0 +1,26 @@
+' Author: Animesh Kumar Dubey
+' Shared look for every diagram in this folder.
+!pragma layout smetana
+skinparam backgroundColor #f7f9fc
+skinparam defaultFontName Arial
+skinparam defaultFontSize 12
+skinparam shadowing false
+skinparam roundCorner 12
+skinparam ArrowColor #53657d
+skinparam ArrowFontColor #34445d
+skinparam ArrowFontSize 10
+skinparam TitleFontSize 18
+skinparam TitleFontColor #14213d
+skinparam rectangle {
+  BorderColor #5b6b82
+  FontColor #14213d
+}
+skinparam database {
+  BorderColor #0f9f83
+  BackgroundColor #dff7ef
+}
+skinparam legend {
+  BackgroundColor #ffffff
+  BorderColor #9aa9bd
+  FontSize 11
+}

@@ -64,19 +64,44 @@ class NeuralLinearPolicy:
     min_success: float = 0.2
     explore_margin: float = 0.15
 
+    backend: object | None = None  # an app.onnx_runtime.OnnxNetwork, or None for NumPy
+
     # ---------------------------------------------------------------- network
-    def embed(self, x: np.ndarray) -> np.ndarray:
+    def forward(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Embedding and the three raw head outputs, in NumPy or ONNX Runtime."""
+        if self.backend is not None:
+            return self.backend.run(x)
         w = self.weights
         h = np.maximum(x @ w["w1"].T + w["b1"], 0.0)
-        return np.maximum(h @ w["w2"].T + w["b2"], 0.0)
+        z = np.maximum(h @ w["w2"].T + w["b2"], 0.0)
+        return (
+            z,
+            (z @ w["ws"].T + w["bs"]).ravel(),
+            (z @ w["wc"].T + w["bc"]).ravel(),
+            (z @ w["wh"].T + w["bh"]).ravel(),
+        )
+
+    def embed(self, x: np.ndarray) -> np.ndarray:
+        return self.forward(x)[0]
+
+    def raw_success(self, x: np.ndarray) -> np.ndarray:
+        """Success probability straight from the network, before calibration."""
+        return 1.0 / (1.0 + np.exp(-self.forward(x)[1]))
+
+    def calibrate(self, p: np.ndarray) -> np.ndarray:
+        """Isotonic calibration fitted by scikit-learn at training time, if present."""
+        if "cal_x" not in self.weights:
+            return p
+        return np.interp(p, self.weights["cal_x"], self.weights["cal_y"])
 
     def predict(self, x: np.ndarray) -> Predictions:
-        w = self.weights
-        z = self.embed(x)
-        logit = (z @ w["ws"].T + w["bs"]).ravel()
-        cost = (z @ w["wc"].T + w["bc"]).ravel() * 100.0
-        hours = np.logaddexp(0.0, (z @ w["wh"].T + w["bh"]).ravel()) * MAX_HOURS
-        return Predictions(1.0 / (1.0 + np.exp(-logit)), np.maximum(cost, 0.0), hours)
+        _, logit, cost, hours = self.forward(x)
+        p_success = self.calibrate(1.0 / (1.0 + np.exp(-logit)))
+        return Predictions(
+            p_success,
+            np.maximum(cost * 100.0, 0.0),
+            np.logaddexp(0.0, hours) * MAX_HOURS,
+        )
 
     # ------------------------------------------------------------ exploration
     def choice_probabilities(self, x: np.ndarray, rng: np.random.Generator) -> np.ndarray:

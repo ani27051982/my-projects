@@ -1,0 +1,6 @@
+# Author: Animesh Kumar Dubey
+project_id        = "my-gcp-project"
+region            = "asia-south1"
+environment       = "dev"
+gpu_node_count    = 0
+high_availability = false

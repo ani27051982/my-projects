@@ -1,5 +1,6 @@
 # Author: Animesh Kumar Dubey
 -r requirements-train.txt
+-r requirements-hf.txt
 pytest>=8.3,<9
 pytest-cov>=6,<8
 ruff>=0.8,<1

@@ -19,7 +19,7 @@ public record CorridorProperties(Security security, Policy policy, Routing routi
         }
     }
 
-    public record Policy(String baseUrl, Duration timeout) {
+    public record Policy(String baseUrl, Duration timeout, String adminToken) {
         public Policy {
             timeout = timeout == null ? Duration.ofMillis(800) : timeout;
         }

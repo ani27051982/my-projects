@@ -59,6 +59,24 @@ class Outcome:
     reward: float
 
 
+def fx_spread_bps(ctx: Context, route: Route) -> float:
+    """Mean FX spread for a payout on a route. The price list never shows this.
+
+    Spreads widen at night, before European markets open for EUR and GBP, on
+    weekends for the thinner AED and SGD markets, and narrow for large amounts.
+    """
+    spread = SPREAD_BPS.get(route.route_id, 40.0)
+    if ctx.hour < 6 or ctx.hour >= 22:
+        spread += 10.0
+    if ctx.corridor in ("INR-EUR", "INR-GBP") and 6 <= ctx.hour < 9:
+        spread += 12.0
+    if ctx.corridor in ("INR-AED", "INR-SGD") and not ctx.weekday:
+        spread += 8.0 if route.rail == "SWIFT_GPI" else 14.0
+    if ctx.amount > 20_000:
+        spread -= 6.0
+    return spread
+
+
 def quoted_cost_bps(ctx: Context, route: Route) -> float:
     """What the price list says before the FX spread: what a static rule can see."""
     return route.fee_bps + route.fixed_fee / max(ctx.amount, 1.0) * 1e4
@@ -117,8 +135,11 @@ class CorridorSimulator:
         )
 
     def _mean_cost(self, ctx: Context, route: Route) -> float:
-        night = ctx.hour < 6 or ctx.hour >= 22
-        return quoted_cost_bps(ctx, route) + SPREAD_BPS[route.route_id] + (10.0 if night else 0.0)
+        return quoted_cost_bps(ctx, route) + fx_spread_bps(ctx, route)
+
+    def sample_spread(self, ctx: Context, route: Route) -> float:
+        """One observed FX spread, as a partner's settlement report would show it."""
+        return max(fx_spread_bps(ctx, route) + float(self.rng.normal(0, 4)), 0.0)
 
     def _mean_hours(self, ctx: Context, route: Route) -> float:
         slow_weekend = route.rail == "SWIFT_GPI" and not ctx.weekday
@@ -130,6 +151,8 @@ class CorridorSimulator:
         if not success:
             reason = FAILURE_REASONS[route.route_id][int(rng.integers(2))]
             return Outcome(False, 0.0, 0.0, reason, reward(0, 0, 0))
-        cost = self._mean_cost(ctx, route) + float(rng.normal(0, 3))
+        cost = (
+            quoted_cost_bps(ctx, route) + self.sample_spread(ctx, route) + float(rng.normal(0, 2))
+        )
         hours = self._mean_hours(ctx, route) * float(np.exp(rng.normal(0, 0.3)))
         return Outcome(True, cost, hours, None, reward(1, cost, hours))

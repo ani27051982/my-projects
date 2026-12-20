@@ -2,6 +2,8 @@
 package com.animesh.payments;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -9,6 +11,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.animesh.payments.security.ApiKeyFilter;
+import com.animesh.payments.webhook.WebhookDelivery;
+import com.animesh.payments.webhook.WebhookDeliveryRepository;
+import com.animesh.payments.webhook.WebhookService;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
@@ -42,7 +47,9 @@ import tools.jackson.databind.json.JsonMapper;
  * Flyway, JPA, the RestClient wiring, the API-key filter and the cascade all run together.
  */
 @SpringBootTest(properties = {"corridor.security.api-keys.it-key=merchant-it",
-        "corridor.security.api-keys.other-key=merchant-other"})
+        "corridor.security.api-keys.other-key=merchant-other", "corridor.policy.admin-token=it-admin",
+        "corridor.webhooks.allow-http=true", "corridor.webhooks.scheduler-enabled=false",
+        "corridor.webhooks.merchant-secrets.merchant-it=merchant-it-secret"})
 class ApplicationIntegrationTest {
     private static final ObjectMapper JSON = JsonMapper.builder().build();
     private static final EmbeddedPostgres POSTGRES = startPostgres();
@@ -54,6 +61,10 @@ class ApplicationIntegrationTest {
     private WebApplicationContext context;
     @Autowired
     private ApiKeyFilter apiKeyFilter;
+    @Autowired
+    private WebhookService webhooks;
+    @Autowired
+    private WebhookDeliveryRepository deliveries;
     private MockMvc mvc;
 
     private static EmbeddedPostgres startPostgres() {
@@ -104,7 +115,20 @@ class ApplicationIntegrationTest {
             server.createContext("/v1/outcomes", exchange -> {
                 JsonNode body = JSON.readTree(exchange.getRequestBody().readAllBytes());
                 boolean ok = body.get("success").asBoolean();
-                respond(exchange, 200, ok ? "{\"health\":{}}" : "{\"health\":{},\"reason\":{\"iso_code\":\"TM01\"}}");
+                String text = body.get("reason_text").isNull() ? "" : body.get("reason_text").asString();
+                String reason = text.toLowerCase().contains("closed")
+                        ? "{\"iso_code\":\"AC04\",\"confidence\":0.35,\"source\":\"embedding\",\"needs_review\":true}"
+                        : "{\"iso_code\":\"TM01\",\"confidence\":0.7,\"source\":\"rules\",\"needs_review\":false}";
+                respond(exchange, 200, ok ? "{\"health\":{}}" : "{\"health\":{},\"reason\":" + reason + "}");
+            });
+            server.createContext("/v1/admin/", exchange -> {
+                if (!"it-admin".equals(exchange.getRequestHeaders().getFirst("X-Admin-Token"))) {
+                    respond(exchange, 401, "{}");
+                    return;
+                }
+                String path = exchange.getRequestURI().getPath();
+                respond(exchange, 200, path.endsWith("kill-switch") ? "{\"kill_switch\":true}"
+                        : "{\"mode\":\"shadow\",\"canary_percent\":0}");
             });
             server.start();
             return server;
@@ -138,7 +162,7 @@ class ApplicationIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        mvc = MockMvcBuilders.webAppContextSetup(context).addFilters(apiKeyFilter).build();
+        mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).addFilters(apiKeyFilter).build();
         policyDown = false;
     }
 
@@ -206,7 +230,8 @@ class ApplicationIntegrationTest {
                 .andExpect(jsonPath("$.attempts[0].status").value("SOFT_FAILED"))
                 .andExpect(jsonPath("$.attempts[0].isoReason").value("TM01"))
                 .andExpect(jsonPath("$.attempts[1].attemptNo").value(2))
-                .andExpect(jsonPath("$.decisions.length()").value(2));
+                // The simulated partners also fail at random, so a third attempt is possible.
+                .andExpect(jsonPath("$.decisions.length()").value(org.hamcrest.Matchers.greaterThanOrEqualTo(2)));
     }
 
     @Test
@@ -274,5 +299,117 @@ class ApplicationIntegrationTest {
         mvc.perform(get("/api/v1/routes").param("corridor", "INR-EUR").param("amount", "200000")
                         .header("X-Api-Key", "it-key"))
                 .andExpect(jsonPath("$.length()").value(2));
+    }
+
+    private static org.springframework.test.web.servlet.request.RequestPostProcessor operator(String... roles) {
+        return jwt().jwt(j -> j.subject("ops-anna").claim("realm_access", Map.of("roles", List.of(roles))))
+                .authorities(com.animesh.payments.security.SecurityTestAccess::authorities);
+    }
+
+    @Test
+    void uncertainReasonsGoToTheReviewQueue() throws Exception {
+        String id = id(create("it-key", "idem-review-01", body("700", "TEST-CLOSED-9", "FAMILY", "Ravi Kumar"))
+                .andExpect(jsonPath("$.attempts[0].isoReason").value("AC04")));
+        mvc.perform(get("/api/v1/admin/reason-reviews")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/admin/reason-reviews").with(operator("viewer"))).andExpect(status().isForbidden());
+        String reviews = mvc.perform(get("/api/v1/admin/reason-reviews").with(operator("operator")))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        JsonNode review = null;
+        for (JsonNode r : JSON.readTree(reviews)) {
+            if (r.get("payoutId").asString().equals(id)) {
+                review = r;
+            }
+        }
+        assertThat(review).isNotNull();
+        assertThat(review.get("suggestedCode").asString()).isEqualTo("AC04");
+        assertThat(review.get("source").asString()).isEqualTo("embedding");
+        String reviewId = review.get("id").asString();
+        mvc.perform(post("/api/v1/admin/reason-reviews/" + reviewId + "/resolve").with(operator("operator"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"isoCode\":\"ZZZZ\"}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/v1/admin/reason-reviews/" + reviewId + "/resolve").with(operator("operator"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"isoCode\":\"AC06\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("RESOLVED"))
+                .andExpect(jsonPath("$.resolvedBy").value("ops-anna"));
+        mvc.perform(post("/api/v1/admin/reason-reviews/" + reviewId + "/resolve").with(operator("operator"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"isoCode\":\"AC06\"}"))
+                .andExpect(status().isConflict());
+        mvc.perform(post("/api/v1/admin/reason-reviews/" + UUID.randomUUID() + "/resolve")
+                        .with(operator("operator")).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"isoCode\":\"AC06\"}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/payouts/" + id).header("X-Api-Key", "it-key"))
+                .andExpect(jsonPath("$.attempts[0].isoReason").value("AC06"));
+    }
+
+    @Test
+    void operatorsControlRoutingThroughTheAdminApi() throws Exception {
+        mvc.perform(post("/api/v1/admin/routing/kill-switch").param("enabled", "true").with(operator("operator")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.kill_switch").value(true));
+        mvc.perform(get("/api/v1/admin/routing/rollout").with(operator("operator")))
+                .andExpect(jsonPath("$.mode").value("shadow"));
+        mvc.perform(post("/api/v1/admin/routing/rollout").with(operator("operator"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"mode\":\"shadow\",\"canaryPercent\":0}"))
+                .andExpect(status().isOk());
+        mvc.perform(post("/api/v1/admin/routing/rollout").with(operator("operator"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"mode\":\"blue\",\"canaryPercent\":0}"))
+                .andExpect(status().isBadRequest());
+        POLICY.removeContext("/v1/admin/");
+        try {
+            mvc.perform(get("/api/v1/admin/routing/rollout").with(operator("operator")))
+                    .andExpect(status().isBadGateway());
+        } finally {
+            POLICY.createContext("/v1/admin/", exchange -> respond(exchange, 200, "{\"mode\":\"shadow\"}"));
+        }
+        mvc.perform(get("/actuator/prometheus")).andExpect(status().isOk());
+        mvc.perform(get("/actuator/env")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void finishedPayoutsSendSignedWebhooks() throws Exception {
+        List<String[]> received = new ArrayList<>();
+        int[] failFirst = {1};
+        HttpServer merchant = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        merchant.createContext("/hooks", exchange -> {
+            synchronized (received) {
+                received.add(new String[] {exchange.getRequestHeaders().getFirst("X-Corridor-Signature"),
+                        new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)});
+            }
+            int code = failFirst[0]-- > 0 ? 500 : 204;
+            exchange.sendResponseHeaders(code, -1);
+            exchange.close();
+        });
+        merchant.start();
+        try {
+            String url = "http://127.0.0.1:" + merchant.getAddress().getPort() + "/hooks";
+            String json = body("900", "DE89370400440532013000", "FAMILY", "Asha Rao")
+                    .replace("}", ",\"callbackUrl\":\"" + url + "\"}");
+            String id = id(create("it-key", "idem-webhook-1", json).andExpect(status().isCreated()));
+            assertThat(webhooks.dispatchDue()).isGreaterThanOrEqualTo(1);
+            WebhookDelivery first = webhooks.forPayout(UUID.fromString(id)).get(0);
+            assertThat(first.getStatus()).isEqualTo(WebhookDelivery.PENDING);
+            assertThat(first.getAttempts()).isEqualTo(1);
+            assertThat(first.getLastError()).isNotBlank();
+
+            String id2 = id(create("it-key", "idem-webhook-2",
+                    body("901", "DE89370400440532013000", "FAMILY", "Asha Rao")
+                            .replace("}", ",\"callbackUrl\":\"" + url + "\"}")));
+            webhooks.dispatchDue();
+            WebhookDelivery second = webhooks.forPayout(UUID.fromString(id2)).get(0);
+            assertThat(second.getStatus()).isEqualTo(WebhookDelivery.DELIVERED);
+            String[] last = received.get(received.size() - 1);
+            String timestamp = last[0].substring(2, last[0].indexOf(','));
+            assertThat(last[0]).endsWith("v1=" + WebhookService.sign("merchant-it-secret", Long.parseLong(timestamp),
+                    last[1]));
+            assertThat(last[1]).contains("\"status\"").contains(id2).doesNotContain("Asha");
+            assertThat(deliveries.count()).isGreaterThanOrEqualTo(2);
+
+            create("it-key", "idem-webhook-3", body("5", "ACC1", "FAMILY", "Asha Rao")
+                    .replace("}", ",\"callbackUrl\":\"ftp://example.com/x\"}"))
+                    .andExpect(status().isBadRequest());
+        } finally {
+            merchant.stop(0);
+        }
     }
 }

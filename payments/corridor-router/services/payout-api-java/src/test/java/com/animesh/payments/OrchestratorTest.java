@@ -43,6 +43,10 @@ class OrchestratorTest {
     private final PayoutRepository payouts = mock(PayoutRepository.class);
     private final RouteDecisionRepository decisions = mock(RouteDecisionRepository.class);
     private final AttemptRepository attempts = mock(AttemptRepository.class);
+    private final com.animesh.payments.review.ReasonReviewService reviews =
+            mock(com.animesh.payments.review.ReasonReviewService.class);
+    private final com.animesh.payments.events.EventPublisher events =
+            mock(com.animesh.payments.events.EventPublisher.class);
     // Saturday 2026-12-19, 20:00 in India.
     private final Clock clock = Clock.fixed(Instant.parse("2026-12-19T14:30:00Z"), ZoneOffset.UTC);
     private RouteOrchestrator orchestrator;
@@ -50,7 +54,9 @@ class OrchestratorTest {
     @BeforeEach
     void setUp() {
         orchestrator = new RouteOrchestrator(routes, selector, policy, partners, new Pacs008Mapper(), payouts,
-                decisions, attempts, JsonMapper.builder().build(), clock, TestFixtures.properties());
+                decisions, attempts, reviews, events, JsonMapper.builder().build(), clock,
+                TestFixtures.properties());
+        when(attempts.save(any())).thenAnswer(i -> i.getArgument(0));
         when(payouts.save(any())).thenAnswer(i -> i.getArgument(0));
         when(decisions.save(any())).thenAnswer(i -> i.getArgument(0));
         when(routes.allowedRoutes(anyString(), any())).thenReturn(List.of(
@@ -58,7 +64,7 @@ class OrchestratorTest {
                         new BigDecimal("1000000"), true),
                 new RouteEntity("b", "pb", "SEPA_INST", "INR-EUR", BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE,
                         new BigDecimal("1000000"), true)));
-        when(policy.reportOutcome(anyString(), anyBoolean(), anyLong(), any())).thenReturn("TM01");
+        when(policy.reportOutcome(anyString(), anyBoolean(), anyLong(), any())).thenReturn(new PolicyClient.Reason("TM01", 0.9, "rules", false));
     }
 
     private static RouteSelection pick(String route) {

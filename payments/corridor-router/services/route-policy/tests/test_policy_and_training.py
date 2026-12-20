@@ -13,7 +13,11 @@ from app.policy import NeuralLinearPolicy
 
 def test_training_report_and_export(trained):
     policy, report, out = trained
-    assert report["rows"] == 1500 and report["train_rows"] == 1200
+    assert (
+        report["rows"] == 1500
+        and report["train_rows"] == 1050
+        and report["calibration_rows"] == 150
+    )
     assert set(report["offline_estimates"]) == {"candidate", "static_rule"}
     est = report["offline_estimates"]["candidate"]
     assert est["dr_low"] <= est["dr"] <= est["dr_high"]

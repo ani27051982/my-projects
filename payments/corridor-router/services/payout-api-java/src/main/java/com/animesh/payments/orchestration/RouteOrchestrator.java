@@ -2,6 +2,8 @@
 package com.animesh.payments.orchestration;
 
 import com.animesh.payments.config.CorridorProperties;
+import com.animesh.payments.events.EventPublisher;
+import com.animesh.payments.review.ReasonReviewService;
 import com.animesh.payments.partner.Pacs008Mapper;
 import com.animesh.payments.partner.Pacs008Message;
 import com.animesh.payments.partner.PartnerAdapter;
@@ -15,6 +17,7 @@ import com.animesh.payments.payout.RouteDecision;
 import com.animesh.payments.payout.RouteDecisionRepository;
 import com.animesh.payments.routing.PolicyClient;
 import com.animesh.payments.routing.PolicyClient.Context;
+import com.animesh.payments.routing.PolicyClient.Reason;
 import com.animesh.payments.routing.PolicyClient.RouteRequest;
 import com.animesh.payments.routing.RouteCandidate;
 import com.animesh.payments.routing.RouteEntity;
@@ -54,13 +57,15 @@ public class RouteOrchestrator {
     private final RouteDecisionRepository decisions;
     private final AttemptRepository attempts;
     private final ObjectMapper json;
+    private final ReasonReviewService reviews;
+    private final EventPublisher events;
     private final Clock clock;
     private final int maxAttempts;
 
     public RouteOrchestrator(RouteRepository routes, RouteSelector selector, PolicyClient policy,
             PartnerAdapter partners, Pacs008Mapper mapper, PayoutRepository payouts,
-            RouteDecisionRepository decisions, AttemptRepository attempts, ObjectMapper json, Clock clock,
-            CorridorProperties properties) {
+            RouteDecisionRepository decisions, AttemptRepository attempts, ReasonReviewService reviews,
+            EventPublisher events, ObjectMapper json, Clock clock, CorridorProperties properties) {
         this.routes = routes;
         this.selector = selector;
         this.policy = policy;
@@ -69,6 +74,8 @@ public class RouteOrchestrator {
         this.payouts = payouts;
         this.decisions = decisions;
         this.attempts = attempts;
+        this.reviews = reviews;
+        this.events = events;
         this.json = json;
         this.clock = clock;
         this.maxAttempts = properties.routing().maxAttempts();
@@ -101,10 +108,13 @@ public class RouteOrchestrator {
             Pacs008Message message = mapper.map(payout, attemptNo, payout.getMerchantId(), now);
             PartnerResult result = partners.send(route.getPartner(), message);
             boolean settled = result.status() == PartnerResult.Status.SETTLED;
-            String isoReason = policy.reportOutcome(route.getRouteId(), settled, result.latencyMs(),
+            Reason reason = policy.reportOutcome(route.getRouteId(), settled, result.latencyMs(),
                     result.reasonText());
-            attempts.save(new Attempt(payout.getId(), decision.getId(), attemptNo, route.getRouteId(),
-                    result, isoReason, settled ? fee(route, payout.getAmount()) : BigDecimal.ZERO, now));
+            Attempt attempt = attempts.save(new Attempt(payout.getId(), decision.getId(), attemptNo,
+                    route.getRouteId(), result, reason == null ? null : reason.isoCode(),
+                    settled ? fee(route, payout.getAmount()) : BigDecimal.ZERO, now));
+            reviews.openIfNeeded(attempt, reason);
+            events.attemptRecorded(payout, attempt, route.getPartner());
             switch (result.status()) {
                 case SETTLED:
                     return finish(payout, PayoutStatus.COMPLETED, null);

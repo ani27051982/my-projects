@@ -60,6 +60,19 @@ public class Attempt {
         this.createdAt = now;
     }
 
+    public UUID getId() {
+        return id;
+    }
+
+    public UUID getPayoutId() {
+        return payoutId;
+    }
+
+    /** An operator's reviewed code replaces the model's suggestion. */
+    public void resolveReason(String isoCode) {
+        this.isoReason = isoCode;
+    }
+
     public int getAttemptNo() {
         return attemptNo;
     }

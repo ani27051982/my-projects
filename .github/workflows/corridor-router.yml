@@ -206,7 +206,7 @@ jobs:
         if: failure()
         run: |
           docker compose ps -a
-          docker compose logs feature-server route-policy outcome-worker payout-api kafka
+          docker compose logs feature-server route-policy outcome-worker payout-api otel-collector jaeger
       - name: Stop the stack
         if: always()
         run: docker compose down -v

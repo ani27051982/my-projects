@@ -57,10 +57,9 @@ spec:
             - {name: KAFKA_SECURITY_PROTOCOL, value: {{ $.Values.config.kafka.securityProtocol | quote }}}
             - {name: KAFKA_SASL_MECHANISM, value: {{ $.Values.config.kafka.saslMechanism | quote }}}
             {{- if $.Values.config.kafka.saslFromSecret }}
-            {{- range $key := list "KAFKA_SASL_USERNAME" "KAFKA_SASL_PASSWORD" "KAFKA_SASL_JAAS_CONFIG" }}
-            - name: {{ $key }}
-              valueFrom: {secretKeyRef: {name: {{ include "corridor.secretName" $ }}, key: {{ $key }}}}
-            {{- end }}
+            - {name: SPRING_KAFKA_PROPERTIES_SASL_MECHANISM, value: {{ $.Values.config.kafka.saslMechanism | quote }}}
+            - name: SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG
+              valueFrom: {secretKeyRef: {name: {{ include "corridor.secretName" $ }}, key: KAFKA_SASL_JAAS_CONFIG}}
             {{- end }}
             - {name: OIDC_ISSUER_URI, value: {{ $.Values.config.oidc.issuerUri | quote }}}
             - {name: OIDC_JWK_SET_URI, value: {{ include "corridor.jwkSetUri" $ | quote }}}

@@ -8,10 +8,14 @@
 
 | Service | Language | Responsibility |
 |---|---|---|
-| payout-api | Java | Merchant API, API-key check, idempotency, compliance, orchestration, partner adapter, persistence |
-| route-policy | Python | Route choice with propensities, partner health, reason normalisation, kill switch |
-| postgres | | Payouts, route decisions, attempts and the route catalogue |
-| vllm (optional) | | LLM for reason normalisation, started with the `gpu` profile |
+| payout-api | Java | Merchant API, API keys, idempotency, compliance, orchestration, partner adapter, webhooks, review queue, operator API (Keycloak), Kafka events |
+| route-policy | Python | Route choice with propensities on ONNX Runtime, FX forecasts, rollout, reason normalisation, kill switch |
+| outcome-worker | Python | Consumes attempt outcomes from Kafka and pushes route health to Feast |
+| feature-server | Python | Feast online features (route health) backed by Redis |
+| trainer and mlflow (`ml` profile) | Python | Training, tuning and the model registry |
+| postgres, redis, kafka, keycloak | | Payout data, the online store, events and operator identities |
+| otel-collector, jaeger, prometheus, grafana | | Traces, metrics and dashboards |
+| vllm (`gpu` profile) | | LLM for reason normalisation |
 
 ## Split of responsibilities
 
@@ -24,10 +28,19 @@ Java owns money movement: it decides which routes are allowed, persists every de
 - **Kill switch on:** the policy service routes by the rule until it is turned off.
 - **Partner soft failure:** the orchestrator asks for a new route, excluding the routes already tried.
 - **Route marked down by the health monitor:** the policy excludes it while another route is available.
-- **vLLM error or low confidence:** the rules normaliser answers.
+- **vLLM or Hugging Face model error:** the rules normaliser answers; a low-confidence answer goes to the review queue.
+- **Feature server down:** each route policy replica uses its own health monitor.
+- **Kafka down:** the payout result is already in PostgreSQL; the event is logged as unsent.
+- **Merchant webhook down:** the delivery is retried with exponential backoff up to six times, then marked failed.
+
+## Deployment
+
+![Cloud deployment](architecture/cloud-deployment.png)
+
+The same Helm chart runs on EKS, AKS and GKE, with managed PostgreSQL, Redis and Kafka from the Terraform. See the [deployment guide](07-deploy-to-the-cloud.md) and the [services table](06-cloud-services.md).
 
 ## Target design
 
-The [target architecture](architecture/target-hld.png) adds an FX cost forecaster, Kafka events, online features, Ray training, an MLflow registry with shadow and canary rollout, and a deployment split across CPU and GPU pools ([deployment](architecture/target-deployment.png)).
+The [original target architecture](architecture/target-hld.png) is now mostly built. What remains is listed in the README under "Implemented now and still planned".
 
 [Back to the project](../README.md)

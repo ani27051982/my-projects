@@ -25,13 +25,14 @@ spring:
       acks: all
       properties:
         enable.idempotence: true
+        request.timeout.ms: 15000
         delivery.timeout.ms: 30000
-    # Managed Kafka needs TLS and often SASL: SASL_SSL with PLAIN for Azure Event Hubs and
-    # Google Managed Kafka, SSL for Amazon MSK. Local Redpanda uses PLAINTEXT.
+        max.block.ms: 5000
+    # Managed Kafka needs TLS and often SASL: SSL for Amazon MSK, SASL_SSL for Azure Event Hubs and
+    # Google Managed Kafka. SASL settings come as SPRING_KAFKA_PROPERTIES_SASL_MECHANISM and
+    # SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG environment variables (see the Helm chart).
     properties:
       security.protocol: ${KAFKA_SECURITY_PROTOCOL:PLAINTEXT}
-      sasl.mechanism: ${KAFKA_SASL_MECHANISM:PLAIN}
-      sasl.jaas.config: ${KAFKA_SASL_JAAS_CONFIG:}
   security:
     oauth2:
       resourceserver:

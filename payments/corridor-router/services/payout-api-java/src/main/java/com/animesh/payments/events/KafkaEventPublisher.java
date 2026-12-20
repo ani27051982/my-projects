@@ -16,7 +16,7 @@ import tools.jackson.databind.ObjectMapper;
 /**
  * Sends events to Kafka, keyed by route for attempts and by payout for status changes, so each
  * key keeps its order. Sends are asynchronous; a failed send is logged and the payout result,
- * already stored in PostgreSQL, is unaffected.
+ * already stored in PostgreSQL, is unaffected, even when the producer cannot be created.
  */
 @Component
 @ConditionalOnProperty(name = "corridor.events.enabled", havingValue = "true")
@@ -43,10 +43,15 @@ public class KafkaEventPublisher implements EventPublisher {
     }
 
     private void send(String topic, String key, Object event) {
-        kafka.send(topic, key, json.writeValueAsString(event)).whenComplete((result, error) -> {
-            if (error != null) {
-                LOG.warn("Could not publish to {}: {}", topic, error.getMessage());
-            }
-        });
+        try {
+            kafka.send(topic, key, json.writeValueAsString(event)).whenComplete((result, error) -> {
+                if (error != null) {
+                    LOG.warn("Could not publish to {}: {}", topic, error.getMessage());
+                }
+            });
+        } catch (RuntimeException error) {
+            // A broken producer must never fail a payout whose result is already stored.
+            LOG.warn("Could not publish to {}: {}", topic, error.getMessage());
+        }
     }
 }

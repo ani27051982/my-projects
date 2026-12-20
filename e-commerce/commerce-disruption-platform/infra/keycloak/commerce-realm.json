@@ -1,0 +1,114 @@
+{
+  "realm": "commerce",
+  "enabled": true,
+  "displayName": "Commerce Sentinel Local Development",
+  "displayNameHtml": "Commerce Sentinel <small>by Animesh Kumar Dubey</small>",
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "roles": {
+    "realm": [
+      {
+        "name": "OPS_ANALYST",
+        "description": "Create and investigate disruption cases"
+      },
+      {
+        "name": "INCIDENT_COMMANDER",
+        "description": "Coordinate disruption investigation"
+      },
+      {
+        "name": "APPROVER",
+        "description": "Record maker-checker approval decisions"
+      }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "commerce-console",
+      "name": "Commerce Operations Console",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": [
+        "http://localhost:3000/*"
+      ],
+      "webOrigins": [
+        "http://localhost:3000"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "protocolMappers": [
+        {
+          "name": "tenant",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "tenant_id",
+            "claim.value": "demo-retail",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "realm roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "realm_access.roles",
+            "multivalued": "true",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "analyst",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "analyst@example.invalid",
+      "firstName": "Local",
+      "lastName": "Analyst",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "local-demo-only",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "OPS_ANALYST"
+      ]
+    },
+    {
+      "username": "approver",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "approver@example.invalid",
+      "firstName": "Local",
+      "lastName": "Approver",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "local-demo-only",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "APPROVER"
+      ]
+    }
+  ]
+}

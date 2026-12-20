@@ -1,0 +1,20 @@
+# Author: Animesh Kumar Dubey
+.env
+.tools/
+.venv/
+.idea/
+.vscode/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+qdrant_storage/
+*.py[cod]
+node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
+services/api-java/target/
+frontend/coverage/
+.coverage-badges/
+coverage.xml

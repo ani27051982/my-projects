@@ -1,0 +1,142 @@
+# Author: Animesh Kumar Dubey
+services:
+  # Author: Animesh Kumar Dubey
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: commerce
+      POSTGRES_USER: commerce
+      POSTGRES_PASSWORD: commerce-local-only
+    ports: ["5433:5432"]
+    volumes: ["postgres-data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U commerce -d commerce"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Author: Animesh Kumar Dubey
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports: ["6379:6379"]
+    volumes: ["redis-data:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Author: Animesh Kumar Dubey
+  kafka:
+    image: redpandadata/redpanda:v24.3.8
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp
+      - "1"
+      - --memory
+      - 1G
+      - --reserve-memory
+      - 0M
+      - --node-id
+      - "0"
+      - --check=false
+      - --kafka-addr
+      - internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr
+      - internal://kafka:9092,external://localhost:19092
+    ports: ["19092:19092", "9644:9644"]
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy: true'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  # Author: Animesh Kumar Dubey
+  qdrant:
+    image: qdrant/qdrant:v1.20.4
+    ports: ["6333:6333", "6334:6334"]
+    volumes: ["qdrant-data:/qdrant/storage"]
+
+  # Author: Animesh Kumar Dubey
+  agent-service:
+    build: ./services/agents
+    env_file: .env
+    ports: ["8001:8000"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/live')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # Author: Animesh Kumar Dubey
+  api-java:
+    build: ./services/api-java
+    environment:
+      JDBC_DATABASE_URL: jdbc:postgresql://postgres:5432/commerce
+      DATABASE_USER: commerce
+      DATABASE_PASSWORD: commerce-local-only
+      OIDC_ISSUER_URI: http://keycloak.localtest.me:8081/realms/commerce
+      AGENT_SERVICE_URL: http://agent-service:8000
+      AGENT_SERVICE_TOKEN: ${SERVICE_TOKEN:-replace-with-a-long-random-local-token}
+      REDIS_URL: redis://redis:6379/0
+      CORS_ALLOWED_ORIGINS: http://localhost:3000
+    ports: ["8080:8080"]
+    extra_hosts: ["keycloak.localtest.me:host-gateway"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      agent-service:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      # The JRE image has no curl, so bash's /dev/tcp asks the liveness probe directly
+      # (bash, not sh: Ubuntu's sh has no /dev/tcp).
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8080 && printf 'GET /actuator/health/liveness HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  # Author: Animesh Kumar Dubey
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.1
+    command: ["start-dev", "--http-port=8080", "--hostname=http://keycloak.localtest.me:8081", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin-local-only
+    ports: ["8081:8080"]
+    volumes: ["./infra/keycloak/commerce-realm.json:/opt/keycloak/data/import/commerce-realm.json:ro"]
+
+  # Author: Animesh Kumar Dubey
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: http://localhost:8080
+        VITE_OIDC_URL: http://keycloak.localtest.me:8081
+        VITE_OIDC_REALM: commerce
+        VITE_OIDC_CLIENT_ID: commerce-console
+    ports: ["3000:80"]
+    depends_on:
+      api-java:
+        condition: service_healthy
+      keycloak:
+        condition: service_started
+
+volumes:
+  postgres-data:
+  qdrant-data:
+  redis-data:

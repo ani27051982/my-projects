@@ -1,0 +1,122 @@
+{{/* Author: Animesh Kumar Dubey */}}
+{{- if .Values.vllm.enabled }}
+{{- $component := "vllm" }}
+{{- $ctx := dict "root" $ "component" $component }}
+{{- with .Values.vllm }}
+# vLLM serves an open model through an OpenAI-compatible API on a GPU node. Private: only the
+# agent service may reach it (NetworkPolicy).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "commerce-platform.componentName" $ctx }}
+  labels:
+    {{- include "commerce-platform.componentLabels" $ctx | nindent 4 }}
+spec:
+  replicas: 1
+  # One GPU per pod: replace the pod instead of surging a second one onto a GPU that is in use.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "commerce-platform.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "commerce-platform.componentLabels" $ctx | nindent 8 }}
+      {{- with .podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: {{ $component }}
+          image: {{ printf "%s:%s" .image.repository (.image.tag | toString) | quote }}
+          imagePullPolicy: {{ .image.pullPolicy }}
+          args:
+            - --model={{ .model }}
+            - --served-model-name={{ default .model .servedModelName }}
+            - --host=0.0.0.0
+            - --port=8000
+            - --max-model-len={{ .maxModelLen }}
+            - --gpu-memory-utilization={{ .gpuMemoryUtilization }}
+            {{- range .extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+          env:
+            - name: HF_HOME
+              value: /models
+            {{- with .hfTokenSecretKey }}
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "commerce-platform.secretName" $ }}
+                  key: {{ . }}
+            {{- end }}
+          startupProbe:
+            {{- toYaml .startupProbe | nindent 12 }}
+          readinessProbe:
+            {{- toYaml .readinessProbe | nindent 12 }}
+          livenessProbe:
+            {{- toYaml .livenessProbe | nindent 12 }}
+          resources:
+            {{- toYaml .resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: model-cache
+              mountPath: /models
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: model-cache
+          emptyDir:
+            sizeLimit: {{ .cacheSizeLimit }}
+        # PyTorch uses shared memory between worker processes.
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ .shmSizeLimit }}
+      {{- with .nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "commerce-platform.componentName" $ctx }}
+  labels:
+    {{- include "commerce-platform.componentLabels" $ctx | nindent 4 }}
+spec:
+  type: {{ .service.type }}
+  selector:
+    {{- include "commerce-platform.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .service.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}
+{{- end }}

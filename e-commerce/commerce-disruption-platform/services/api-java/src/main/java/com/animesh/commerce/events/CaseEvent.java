@@ -21,6 +21,12 @@ public class CaseEvent {
     @Column(nullable = false, length = 4000) private String summary;
     @Column(nullable = false) private Instant occurredAt;
     @Column(nullable = false) private Instant receivedAt;
+    private String triageUrgency;
+    private String triageCategory;
+    private Boolean triageCategoryMatches;
+    private Double anomalyScore;
+    private Boolean anomalous;
+    private String assessedBy;
 
     protected CaseEvent() { }
 
@@ -38,6 +44,17 @@ public class CaseEvent {
         this.receivedAt = Instant.now();
     }
 
+    /** Records the advisory ML assessment; a null assessment leaves the event unassessed. */
+    public void applyAssessment(EventAssessment assessment) {
+        if (assessment == null) return;
+        this.triageUrgency = assessment.urgency();
+        this.triageCategory = assessment.category();
+        this.triageCategoryMatches = assessment.categoryMatchesDeclared();
+        this.anomalyScore = assessment.anomalyScore();
+        this.anomalous = assessment.anomalous();
+        this.assessedBy = assessment.assessedBy();
+    }
+
     public String getId() { return id; }
     public String getCaseId() { return caseId; }
     public String getTenantId() { return tenantId; }
@@ -48,4 +65,10 @@ public class CaseEvent {
     public String getSummary() { return summary; }
     public Instant getOccurredAt() { return occurredAt; }
     public Instant getReceivedAt() { return receivedAt; }
+    public String getTriageUrgency() { return triageUrgency; }
+    public String getTriageCategory() { return triageCategory; }
+    public Boolean getTriageCategoryMatches() { return triageCategoryMatches; }
+    public Double getAnomalyScore() { return anomalyScore; }
+    public Boolean getAnomalous() { return anomalous; }
+    public String getAssessedBy() { return assessedBy; }
 }

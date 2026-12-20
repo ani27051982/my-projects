@@ -1,0 +1,14 @@
+# Author: Animesh Kumar Dubey
+# Optional open-model and MLOps stack, on top of requirements.txt. Not needed for the default
+# image, the unit tests or `python -m app.evaluation --model reference`.
+#
+# Install CPU-only torch wheels from the PyTorch index (CI does the same):
+#   pip install -r requirements.txt -r requirements-ml.txt \
+#       --extra-index-url https://download.pytorch.org/whl/cpu
+# Used for: EMBEDDING_PROVIDER=huggingface (sentence-transformers), TRIAGE_PROVIDER=huggingface
+# (transformers zero-shot), RISK_MODEL_URI and app.training (mlflow), the SHAP cross-check (shap).
+torch>=2.6,<3
+transformers>=4.48,<6
+sentence-transformers>=3.4,<7
+shap>=0.46,<1
+mlflow>=3.1,<4

@@ -76,3 +76,97 @@ app.kubernetes.io/component: {{ .component }}
 {{- define "commerce-platform.agentServiceUrl" -}}
 {{- default (printf "http://%s:%v" (include "commerce-platform.componentName" (dict "root" . "component" "agent-service")) .Values.agentService.service.port) .Values.apiJava.agentServiceUrl }}
 {{- end }}
+
+{{/*
+Service account of a component. Call with (dict "root" $ "component" "api-java" "sa" .serviceAccount).
+Empty when the component neither creates one nor names one (the namespace default is used).
+*/}}
+{{- define "commerce-platform.serviceAccountName" -}}
+{{- $sa := .sa | default dict }}
+{{- if $sa.create }}
+{{- default (include "commerce-platform.componentName" (dict "root" .root "component" .component)) $sa.name }}
+{{- else }}
+{{- $sa.name | default "" }}
+{{- end }}
+{{- end }}
+
+{{/* In-release vLLM endpoint (OpenAI-compatible, so it ends in /v1). */}}
+{{- define "commerce-platform.vllmBaseUrl" -}}
+{{- printf "http://%s:%v/v1" (include "commerce-platform.componentName" (dict "root" . "component" "vllm")) .Values.vllm.service.port }}
+{{- end }}
+
+{{/* In-release MLflow tracking server. */}}
+{{- define "commerce-platform.mlflowTrackingUri" -}}
+{{- printf "http://%s:%v" (include "commerce-platform.componentName" (dict "root" . "component" "mlflow")) .Values.mlflow.service.port }}
+{{- end }}
+
+{{/*
+REDIS_URL env entry: from the Secret when config.redisUrlSecretKey is set (URLs that carry a
+password, e.g. Azure Managed Redis), otherwise the plain config.redisUrl value.
+*/}}
+{{- define "commerce-platform.redisUrlEnv" -}}
+- name: REDIS_URL
+{{- if .Values.config.redisUrlSecretKey }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "commerce-platform.secretName" . }}
+      key: {{ .Values.config.redisUrlSecretKey }}
+{{- else }}
+  value: {{ .Values.config.redisUrl | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
+Optional AI/ML settings of the agent service. Each variable is set only when its value (or the
+in-release vLLM / MLflow it defaults to) is configured, so the service's own defaults apply
+otherwise.
+*/}}
+{{- define "commerce-platform.agentAiEnv" -}}
+{{- $ai := .Values.agentService.ai | default dict }}
+{{- with $ai.llmProvider }}
+- name: LLM_PROVIDER
+  value: {{ . | quote }}
+{{- end }}
+{{- $vllmBaseUrl := $ai.vllmBaseUrl }}
+{{- if and (not $vllmBaseUrl) (eq ($ai.llmProvider | default "") "vllm") .Values.vllm.enabled }}
+{{- $vllmBaseUrl = include "commerce-platform.vllmBaseUrl" . }}
+{{- end }}
+{{- with $vllmBaseUrl }}
+- name: VLLM_BASE_URL
+  value: {{ . | quote }}
+{{- end }}
+{{- with $ai.embeddingProvider }}
+- name: EMBEDDING_PROVIDER
+  value: {{ . | quote }}
+{{- end }}
+{{- with $ai.embeddingDevice }}
+- name: EMBEDDING_DEVICE
+  value: {{ . | quote }}
+{{- end }}
+{{- with $ai.triageProvider }}
+- name: TRIAGE_PROVIDER
+  value: {{ . | quote }}
+{{- end }}
+{{- with $ai.triageModel }}
+- name: TRIAGE_MODEL
+  value: {{ . | quote }}
+{{- end }}
+{{- $mlflowUri := $ai.mlflowTrackingUri }}
+{{- if and (not $mlflowUri) .Values.mlflow.enabled }}
+{{- $mlflowUri = include "commerce-platform.mlflowTrackingUri" . }}
+{{- end }}
+{{- with $mlflowUri }}
+- name: MLFLOW_TRACKING_URI
+  value: {{ . | quote }}
+- name: MLFLOW_DISABLE_TELEMETRY
+  value: "true"
+{{- end }}
+{{- with $ai.riskModelUri }}
+- name: RISK_MODEL_URI
+  value: {{ . | quote }}
+{{- end }}
+{{- if (.Values.agentService.modelCache).enabled }}
+- name: HF_HOME
+  value: {{ .Values.agentService.modelCache.mountPath | quote }}
+{{- end }}
+{{- end }}

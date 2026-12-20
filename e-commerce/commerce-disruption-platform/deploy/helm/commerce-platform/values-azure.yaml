@@ -1,0 +1,192 @@
+# Author: Animesh Kumar Dubey
+# Values for Azure Kubernetes Service, provisioned by deploy/terraform/azure. Use together with
+# the chart defaults:  helm upgrade --install commerce-platform deploy/helm/commerce-platform \
+#                        -n commerce -f deploy/helm/commerce-platform/values-azure.yaml
+# Replace every <placeholder> with the matching `terraform output` (see docs/07-cloud-deployment.md).
+# Nothing here is a secret: secrets come from Azure Key Vault through External Secrets.
+#
+# Cluster prerequisites: Application Gateway for Containers (ALB controller), External Secrets
+# Operator, cert-manager, and the NVIDIA device plugin when the GPU pool is on.
+
+# Workload identity: each service account carries the client id of its managed identity
+# (terraform output workload_identity_client_ids) and each pod the label
+# azure.workload.identity/use=true.
+
+secrets:
+  existingSecret: commerce-secrets
+
+externalSecrets:
+  enabled: true
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: azure-key-vault
+  clusterSecretStore:
+    create: true
+    name: azure-key-vault
+    provider:
+      azurekv:
+        authType: WorkloadIdentity
+        vaultUrl: <key_vault_uri>                        # terraform output key_vault_uri
+        # The External Secrets controller's service account, annotated with the
+        # external-secrets client id when the operator is installed.
+        serviceAccountRef:
+          name: external-secrets
+          namespace: external-secrets
+  data:
+    - secretKey: DATABASE_PASSWORD
+      remoteKey: database-password
+    - secretKey: SERVICE_TOKEN
+      remoteKey: service-token
+    - secretKey: OPENAI_API_KEY
+      remoteKey: openai-api-key
+    # Azure Managed Redis URL with its access key, and the Event Hubs Kafka credentials.
+    - secretKey: REDIS_URL
+      remoteKey: redis-url
+    - secretKey: KAFKA_SASL_JAAS_CONFIG
+      remoteKey: kafka-sasl-jaas-config
+
+config:
+  database:
+    host: <db_endpoint>                                  # terraform output db_endpoint
+    port: 5432
+    name: commerce
+    user: commerce
+  # REDIS_URL comes from the Secret (rediss://:<key>@<host>:10000).
+  redisUrlSecretKey: REDIS_URL
+  kafkaBootstrapServers: <kafka_bootstrap_servers>       # <namespace>.servicebus.windows.net:9093
+  # Official Qdrant Helm chart in namespace "qdrant", or a Qdrant Cloud URL.
+  qdrantUrl: http://qdrant.qdrant.svc.cluster.local:6333
+  oidc:
+    issuerUri: https://sso.example.com/realms/commerce
+    jwkSetUri: http://keycloak-service.keycloak.svc.cluster.local:8080/realms/commerce/protocol/openid-connect/certs
+  # OpenTelemetry Collector that forwards to Application Insights and Azure Monitor managed Prometheus.
+  otelExporterOtlpEndpoint: http://otel-collector.observability.svc.cluster.local:4318
+
+apiJava:
+  replicaCount: 2
+  image:
+    repository: <registry_url>/commerce/api-java         # terraform output registry_url
+    tag: "0.1.0"
+  corsAllowedOrigins: https://commerce.example.com
+  # Event Hubs speaks Kafka with SASL PLAIN, which the stock Kafka client supports.
+  eventsEnabled: true
+  serviceAccount:
+    create: true
+    name: commerce-api
+    annotations:
+      azure.workload.identity/client-id: <api-java client id>
+  podLabels:
+    azure.workload.identity/use: "true"
+  extraEnv:
+    - name: SPRING_KAFKA_SECURITY_PROTOCOL
+      value: SASL_SSL
+    - name: SPRING_KAFKA_PROPERTIES_SASL_MECHANISM
+      value: PLAIN
+    - name: SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG
+      valueFrom:
+        secretKeyRef:
+          name: commerce-secrets
+          key: KAFKA_SASL_JAAS_CONFIG
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 5
+  pdb:
+    enabled: true
+
+agentService:
+  image:
+    repository: <registry_url>/commerce/agent-service    # built with --build-arg INSTALL_ML=true
+    tag: "0.1.0"
+  serviceAccount:
+    create: true
+    name: commerce-agent
+    annotations:
+      azure.workload.identity/client-id: <agent-service client id>
+  podLabels:
+    azure.workload.identity/use: "true"
+  seedSampleKnowledge: true
+  seedTenant: demo-retail
+  # Managed LLM by default. Self-hosted option: ai.llmProvider=vllm, llmModel matching
+  # vllm.servedModelName, vllm.enabled=true and enable_gpu_pool=true in Terraform.
+  llmModel: gpt-4o-mini
+  embeddingModel: sentence-transformers/all-MiniLM-L6-v2
+  embeddingDimension: 384
+  ai:
+    llmProvider: openai
+    embeddingProvider: huggingface
+    triageProvider: huggingface
+    riskModelUri: models:/commerce-risk-model/1
+  modelCache:
+    enabled: true
+  resources:
+    requests:
+      cpu: 500m
+      memory: 2Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+  autoscaling:
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 3
+
+frontend:
+  replicaCount: 2
+  image:
+    # Built with VITE_API_URL=https://commerce.example.com and VITE_OIDC_URL=https://sso.example.com
+    repository: <registry_url>/commerce/frontend
+    tag: "0.1.0"
+  pdb:
+    enabled: true
+
+# Off by default: needs enable_gpu_pool=true. Standard_NC4as_T4_v3 has one T4 (16 GB, no bf16),
+# so it serves the 4-bit AWQ build of the model under the usual name.
+vllm:
+  enabled: false
+  model: Qwen/Qwen2.5-7B-Instruct-AWQ
+  servedModelName: Qwen/Qwen2.5-7B-Instruct
+  maxModelLen: 8192
+  extraArgs:
+    - --dtype=half
+    - --quantization=awq
+  resources:
+    requests:
+      cpu: "2"
+      memory: 16Gi
+      nvidia.com/gpu: 1
+    limits:
+      memory: 24Gi
+      nvidia.com/gpu: 1
+
+mlflow:
+  enabled: true
+  image:
+    repository: <registry_url>/commerce/mlflow           # built from deploy/mlflow/Dockerfile
+    tag: "3.18.0"
+  # terraform output mlflow_artifact_uri; MLflow signs in to Blob Storage with its workload identity.
+  artifactsDestination: wasbs://mlflow@<mlflow_storage_account>.blob.core.windows.net/artifacts
+  serviceAccount:
+    create: true
+    name: commerce-mlflow
+    annotations:
+      azure.workload.identity/client-id: <mlflow client id>
+  podLabels:
+    azure.workload.identity/use: "true"
+
+# Application Gateway for Containers through the Ingress API. The ALB controller provisions the
+# gateway from the ApplicationLoadBalancer resource "commerce-alb" in namespace "alb-infra"
+# (see the guide). cert-manager issues the TLS certificate into commerce-tls.
+ingress:
+  enabled: true
+  className: azure-alb-external
+  host: commerce.example.com
+  annotations:
+    alb.networking.azure.io/alb-name: commerce-alb
+    alb.networking.azure.io/alb-namespace: alb-infra
+    cert-manager.io/cluster-issuer: letsencrypt
+  tls:
+    - secretName: commerce-tls
+      hosts:
+        - commerce.example.com

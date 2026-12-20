@@ -1,0 +1,169 @@
+# Author: Animesh Kumar Dubey
+# Values for Google Kubernetes Engine (Standard), provisioned by deploy/terraform/gcp. Use together
+# with the chart defaults:  helm upgrade --install commerce-platform deploy/helm/commerce-platform \
+#                             -n commerce -f deploy/helm/commerce-platform/values-gcp.yaml
+# Replace every <placeholder> with the matching `terraform output` (see docs/07-cloud-deployment.md).
+# Nothing here is a secret: secrets come from Secret Manager through External Secrets.
+#
+# Cluster prerequisites: External Secrets Operator. GKE already provides the Ingress controller,
+# metrics-server and, on GPU nodes, the NVIDIA driver and device plugin.
+
+# Workload Identity: each Kubernetes service account impersonates a Google service account
+# (terraform output workload_service_accounts) through the iam.gke.io/gcp-service-account annotation.
+
+secrets:
+  existingSecret: commerce-secrets
+
+externalSecrets:
+  enabled: true
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: gcp-secret-manager
+  clusterSecretStore:
+    create: true
+    name: gcp-secret-manager
+    # No auth block: the External Secrets controller uses its own Workload Identity.
+    provider:
+      gcpsm:
+        projectID: <project_id>                          # terraform output project_id
+  # remoteKey = terraform output secret_names (prefix <project_name>-<environment>-).
+  data:
+    - secretKey: DATABASE_PASSWORD
+      remoteKey: commerce-dev-database-password
+    - secretKey: SERVICE_TOKEN
+      remoteKey: commerce-dev-service-token
+    - secretKey: OPENAI_API_KEY
+      remoteKey: commerce-dev-openai-api-key
+
+config:
+  database:
+    host: <db_endpoint>                                  # terraform output db_endpoint (private IP)
+    port: 5432
+    name: commerce
+    user: commerce
+  # Memorystore for Valkey, cluster mode disabled, reachable inside the VPC only.
+  redisUrl: redis://<redis_endpoint>/0                   # terraform output redis_endpoint
+  kafkaBootstrapServers: <kafka_bootstrap_servers>       # terraform output kafka_bootstrap_servers
+  # Official Qdrant Helm chart in namespace "qdrant", or a Qdrant Cloud URL.
+  qdrantUrl: http://qdrant.qdrant.svc.cluster.local:6333
+  oidc:
+    issuerUri: https://sso.example.com/realms/commerce
+    jwkSetUri: http://keycloak-service.keycloak.svc.cluster.local:8080/realms/commerce/protocol/openid-connect/certs
+  # OpenTelemetry Collector that forwards to Cloud Trace and Managed Service for Prometheus.
+  otelExporterOtlpEndpoint: http://otel-collector.observability.svc.cluster.local:4318
+
+apiJava:
+  replicaCount: 2
+  image:
+    repository: <registry_url>/api-java                  # terraform output registry_url
+    tag: "0.1.0"
+  corsAllowedOrigins: https://commerce.example.com
+  # The API image carries Google's Kafka login handler, so event intake works with the settings below.
+  eventsEnabled: true
+  serviceAccount:
+    create: true
+    name: commerce-api
+    annotations:
+      iam.gke.io/gcp-service-account: <api-java service account email>
+      # Managed Kafka with Workload Identity needs the principal reported as an email.
+      iam.gke.io/return-principal-id-as-email: "true"
+  # Managed Kafka with OAUTHBEARER through Workload Identity, using the
+  # com.google.cloud.hosted.kafka:managed-kafka-auth-login-handler library in the API image.
+  extraEnv:
+    - name: SPRING_KAFKA_SECURITY_PROTOCOL
+      value: SASL_SSL
+    - name: SPRING_KAFKA_PROPERTIES_SASL_MECHANISM
+      value: OAUTHBEARER
+    - name: SPRING_KAFKA_PROPERTIES_SASL_LOGIN_CALLBACK_HANDLER_CLASS
+      value: com.google.cloud.hosted.kafka.auth.GcpLoginCallbackHandler
+    - name: SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG
+      value: org.apache.kafka.common.security.oauthbearer.OAuthBearerLoginModule required;
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 5
+  pdb:
+    enabled: true
+
+agentService:
+  image:
+    repository: <registry_url>/agent-service             # built with --build-arg INSTALL_ML=true
+    tag: "0.1.0"
+  serviceAccount:
+    create: true
+    name: commerce-agent
+    annotations:
+      iam.gke.io/gcp-service-account: <agent-service service account email>
+  seedSampleKnowledge: true
+  seedTenant: demo-retail
+  # Managed LLM by default. Self-hosted option: ai.llmProvider=vllm,
+  # llmModel=Qwen/Qwen2.5-7B-Instruct, vllm.enabled=true and enable_gpu_pool=true in Terraform.
+  llmModel: gpt-4o-mini
+  embeddingModel: sentence-transformers/all-MiniLM-L6-v2
+  embeddingDimension: 384
+  ai:
+    llmProvider: openai
+    embeddingProvider: huggingface
+    triageProvider: huggingface
+    riskModelUri: models:/commerce-risk-model/1
+  modelCache:
+    enabled: true
+  resources:
+    requests:
+      cpu: 500m
+      memory: 2Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+  autoscaling:
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 3
+
+frontend:
+  replicaCount: 2
+  image:
+    # Built with VITE_API_URL=https://commerce.example.com and VITE_OIDC_URL=https://sso.example.com
+    repository: <registry_url>/frontend
+    tag: "0.1.0"
+  pdb:
+    enabled: true
+
+# Off by default: needs enable_gpu_pool=true (g2-standard-8, one NVIDIA L4).
+vllm:
+  enabled: false
+  model: Qwen/Qwen2.5-7B-Instruct
+  maxModelLen: 8192
+  # GKE labels GPU nodes itself; select them by accelerator type.
+  nodeSelector:
+    cloud.google.com/gke-accelerator: nvidia-l4
+
+mlflow:
+  enabled: true
+  image:
+    repository: <registry_url>/mlflow                    # built from deploy/mlflow/Dockerfile
+    tag: "3.18.0"
+  artifactsDestination: gs://<mlflow_bucket>/artifacts   # terraform output mlflow_bucket
+  serviceAccount:
+    create: true
+    name: commerce-mlflow
+    annotations:
+      iam.gke.io/gcp-service-account: <mlflow service account email>
+
+# GKE Ingress (external Application Load Balancer) on the reserved static IP, with a
+# Google-managed certificate and an HTTP-to-HTTPS redirect. The load balancer health-checks
+# each backend at its readiness probe path.
+ingress:
+  enabled: true
+  # GKE selects its Ingress controller through the kubernetes.io/ingress.class annotation.
+  className: ""
+  host: commerce.example.com
+  annotations:
+    kubernetes.io/ingress.class: gce
+    kubernetes.io/ingress.global-static-ip-name: <ingress_static_ip_name>
+  gke:
+    managedCertificate:
+      enabled: true
+    httpsRedirect:
+      enabled: true

@@ -94,6 +94,50 @@ bash deploy/kind/ci-install.sh
 kind delete cluster
 ```
 
+## Cloud deployment (`terraform/` and `values-<cloud>.yaml`)
+
+Nothing here has been applied to a cloud account. CI only checks formatting and validity
+(`terraform fmt -check`, `terraform init -backend=false`, `terraform validate`, `helm template` +
+kubeconform) without credentials. The step-by-step guide for each cloud is
+[docs/07-cloud-deployment.md](../docs/07-cloud-deployment.md).
+
+| Path | What it is |
+|---|---|
+| `terraform/aws/` | VPC, EKS (system node group + optional GPU group), EKS Pod Identity roles, RDS for PostgreSQL, ElastiCache Serverless for Valkey, MSK Serverless (IAM auth), Secrets Manager, ECR, S3 for MLflow |
+| `terraform/azure/` | VNet + NAT, AKS (Cilium, workload identity, optional GPU pool), managed identities + federated credentials, PostgreSQL flexible server, Azure Managed Redis, Event Hubs (Kafka endpoint + both topics), Key Vault, ACR, Blob container for MLflow |
+| `terraform/gcp/` | VPC + Cloud NAT, GKE Standard (Dataplane V2, Workload Identity, optional L4 pool), Cloud SQL for PostgreSQL, Memorystore for Valkey, Managed Service for Apache Kafka + both topics, Secret Manager, Artifact Registry, GCS for MLflow |
+| `helm/commerce-platform/values-aws.yaml` | ALB Ingress (AWS Load Balancer Controller), Pod Identity service accounts, External Secrets from Secrets Manager, MSK IAM settings |
+| `helm/commerce-platform/values-azure.yaml` | Application Gateway for Containers Ingress + cert-manager, workload identity annotations/labels, External Secrets from Key Vault, Event Hubs SASL settings |
+| `helm/commerce-platform/values-gcp.yaml` | GKE Ingress on a static IP with a Google-managed certificate, Workload Identity annotations, External Secrets from Secret Manager, Managed Kafka OAUTHBEARER settings |
+| `mlflow/Dockerfile` | MLflow server image with the PostgreSQL driver and the S3 / Azure Blob / GCS SDKs |
+
+Each Terraform root has `versions.tf` (pinned major versions: AWS provider 6.x, AzureRM 5.x,
+Google 8.x), `variables.tf` with defaults for a small development environment,
+`terraform.tfvars.example`, `outputs.tf` (cluster name, kubeconfig command, registry, endpoints,
+secret names, bucket) and a commented-out remote-state block in `backend.tf`. Generated
+passwords go straight into the cloud secret store; the OpenAI key slot is filled by you later.
+
+### Optional chart features (all off by default)
+
+The defaults and `kind/values-kind.yaml` render exactly as before. The cloud values files turn
+these on:
+
+| Values | Renders |
+|---|---|
+| `externalSecrets.enabled` (+ `clusterSecretStore.create`) | `ExternalSecret` (and a `ClusterSecretStore`) that fills the Secret from a cloud secret store; needs External Secrets Operator |
+| `<component>.serviceAccount.create`, `.annotations`, `.podLabels` | Service accounts for workload identity (`apiJava`, `agentService`, `mlflow`) |
+| `config.redisUrlSecretKey` | `REDIS_URL` from the Secret instead of `config.redisUrl` |
+| `agentService.ai.*`, `agentService.modelCache` | `LLM_PROVIDER`, `VLLM_BASE_URL`, `EMBEDDING_PROVIDER`, `EMBEDDING_DEVICE`, `TRIAGE_PROVIDER`, `TRIAGE_MODEL`, `MLFLOW_TRACKING_URI`, `RISK_MODEL_URI`, and a writable `HF_HOME` |
+| `vllm.enabled` | vLLM (`vllm/vllm-openai:v0.35.0`) Deployment + Service on a GPU node (`nvidia.com/gpu` limit, toleration, node selector), private to the agent service |
+| `mlflow.enabled` | MLflow tracking server + registry (PostgreSQL backend, proxied object-storage artifacts), private to the agent service |
+| `<component>.autoscaling.enabled`, `<component>.pdb.enabled` | HorizontalPodAutoscaler and PodDisruptionBudget for `apiJava`, `agentService`, `frontend` |
+| `<component>.service.annotations` | Service annotations, e.g. ALB health-check paths |
+| `ingress.gke.managedCertificate`, `ingress.gke.httpsRedirect` | GKE `ManagedCertificate` and `FrontendConfig`, wired into the Ingress annotations |
+
+`ExternalSecret`, `ClusterSecretStore`, `ManagedCertificate` and `FrontendConfig` are custom
+resources, so offline kubeconform needs `-ignore-missing-schemas` for them (or a CRD schema
+catalog such as datreeio/CRDs-catalog via `-schema-location`).
+
 ## Security notes
 
 - Secrets come only from a Kubernetes Secret. `secrets.create=true` stores values in the Helm
@@ -109,9 +153,9 @@ kind delete cluster
 - The agent service holds the model key and calls the model provider; keep it private (no Service
   type LoadBalancer, no Ingress route).
 
-## The agent service needs a real model key
+## The agent service needs a model
 
-`agent-service` refuses to start without `OPENAI_API_KEY`, and also needs Postgres and Qdrant. With
+With the default OpenAI providers, `agent-service` refuses to start without `OPENAI_API_KEY`. With `llmProvider: vllm` and `embeddingProvider: huggingface` it needs no OpenAI key; see the [cloud deployment guide](../docs/07-cloud-deployment.md). It also needs Postgres and Qdrant. With
 `agentService.enabled=true` and `secrets.create=true`, the chart refuses to render unless
 `secrets.values.OPENAI_API_KEY` is set. Without the agent service, `api-java` starts and serves
 health checks, but endpoints that ask for agent analysis fail.

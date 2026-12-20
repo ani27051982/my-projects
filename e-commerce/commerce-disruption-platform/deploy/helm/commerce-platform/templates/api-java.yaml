@@ -10,7 +10,9 @@ metadata:
   labels:
     {{- include "commerce-platform.componentLabels" $ctx | nindent 4 }}
 spec:
+  {{- if not (.autoscaling).enabled }}
   replicas: {{ .replicaCount }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "commerce-platform.selectorLabels" $ctx | nindent 6 }}
@@ -18,12 +20,18 @@ spec:
     metadata:
       labels:
         {{- include "commerce-platform.componentLabels" $ctx | nindent 8 }}
+        {{- with .podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- with .podAnnotations }}
       annotations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
       automountServiceAccountToken: false
+      {{- with include "commerce-platform.serviceAccountName" (dict "root" $ "component" $component "sa" .serviceAccount) }}
+      serviceAccountName: {{ . }}
+      {{- end }}
       {{- with $.Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -61,8 +69,7 @@ spec:
                 secretKeyRef:
                   name: {{ include "commerce-platform.secretName" $ }}
                   key: SERVICE_TOKEN
-            - name: REDIS_URL
-              value: {{ $.Values.config.redisUrl | quote }}
+            {{- include "commerce-platform.redisUrlEnv" $ | nindent 12 }}
             - name: CORS_ALLOWED_ORIGINS
               value: {{ .corsAllowedOrigins | quote }}
             - name: KAFKA_BOOTSTRAP_SERVERS
@@ -121,6 +128,10 @@ metadata:
   name: {{ include "commerce-platform.componentName" $ctx }}
   labels:
     {{- include "commerce-platform.componentLabels" $ctx | nindent 4 }}
+  {{- with (.service).annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   type: {{ .service.type }}
   selector:

@@ -2,7 +2,7 @@
 
 # Low-Level Design
 
-> Everything in this design is built and tested except deployment to a managed cloud (EKS, GKE or AKS). See [What is built](../README.md#what-is-built) in the README.
+> Everything in this design is built and tested. The cloud setup for AWS, Azure and GCP is written and checked in CI but has never been applied to a real cloud account; see the [cloud deployment guide](07-cloud-deployment.md). See [What is built](../README.md#what-is-built) and [Planned work](../README.md#planned-work) in the README.
 
 ## Diagrams
 
@@ -49,6 +49,9 @@ See [Agent collaboration](06-agent-collaboration.md) for the message format and 
 - Persist resumable graph state and run metadata in PostgreSQL in deployed environments.
 - Return structured findings, citations, model metadata, uncertainty, and explicit missing-evidence flags.
 - Never execute an external write tool.
+- Assess each operational event on `POST /internal/v1/events/assess`: zero-shot triage (keyword rules by default, a Hugging Face model with `TRIAGE_PROVIDER=huggingface`) and an IsolationForest anomaly score over a bounded per-tenant window. Java calls it before storing the event and keeps going without it if the call fails.
+- Forecast hours until stockout and delivery delay (P10, P50, P90) on `POST /internal/v1/forecasts` and as an agent tool.
+- Explain each risk score with exact linear SHAP contributions in log-odds space, and load a registered MLflow model when `RISK_MODEL_URI` is set.
 
 ## Proposed API contracts
 
@@ -98,6 +101,8 @@ Each specialist receives only the subset of case facts it needs, plus retriever/
 - `commerce.orders.v1`, `commerce.inventory.v1`, `commerce.shipments.v1`, `commerce.suppliers.v1`
 - `disruptions.detected.v1`, `disruptions.analysis.requested.v1`, `disruptions.analysis.completed.v1`
 - `disruptions.approvals.recorded.v1`, `disruptions.dlq.v1`
+
+The built intake uses one topic, `commerce.operational-events`, with `commerce.operational-events.dlt` for dead letters; the topic list above is the wider target. Each stored event carries the advisory triage columns from migration V6: `triage_urgency`, `triage_category`, `triage_category_matches`, `anomaly_score`, `anomalous` and `assessed_by`, all empty when the agent service could not be reached.
 
 Events use schema versioning, tenant and event IDs, occurred time, trace ID, and idempotency key. Consumers commit only after durable processing; retries are bounded; poison events move to DLQ with redacted diagnostics.
 

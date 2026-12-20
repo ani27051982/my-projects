@@ -1,0 +1,62 @@
+{
+  "id": "02-carrier-outage",
+  "description": "The regional carrier hub is down for a day.",
+  "request": {
+    "tenant_id": "eval-retail",
+    "event_id": "eval-evt-002",
+    "disruption_type": "carrier_outage",
+    "summary": "Regional carrier hub outage; parcel pickups suspended for 24 hours.",
+    "affected_skus": [
+      "SKU-200"
+    ],
+    "region": "west",
+    "signals": [
+      {
+        "source": "carrier",
+        "entity_id": "CARRIER-WEST",
+        "description": "Pickups suspended at the regional hub.",
+        "observed_at": "2026-12-19T10:00:00Z",
+        "attributes": {
+          "outage_hours": 24
+        }
+      }
+    ]
+  },
+  "knowledge": [
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "eval-fulfillment-playbook",
+      "title": "Split shipment playbook (synthetic)",
+      "category": "fulfillment_playbook",
+      "text": "Synthetic evaluation playbook. Orders may be split across centres when the delivery promise would otherwise be missed by more than 24 hours. Each extra parcel adds a surcharge."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "eval-carrier-policy",
+      "title": "Carrier outage policy (synthetic)",
+      "category": "carrier_policy",
+      "text": "Synthetic evaluation policy. During a carrier outage, parcels with the earliest promise dates get capacity first and volume may move to a secondary carrier within the contracted daily limit."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "eval-customer-care",
+      "title": "Delay communication policy (synthetic)",
+      "category": "customer_care_policy",
+      "text": "Synthetic evaluation policy. Customers whose delivery promise will be missed get a proactive notice with the new estimate; goodwill credits need a team lead's approval."
+    }
+  ],
+  "policy": {
+    "allowed_actions": [
+      "split_shipment",
+      "reroute_inventory",
+      "hold_for_review"
+    ],
+    "max_recommendation_cost": 5000
+  },
+  "expected": {
+    "specialists": [
+      "fulfillment"
+    ],
+    "status": "recommendations_ready"
+  }
+}

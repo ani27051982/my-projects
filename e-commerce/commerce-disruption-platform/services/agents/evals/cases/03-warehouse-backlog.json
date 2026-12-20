@@ -1,0 +1,63 @@
+{
+  "id": "03-warehouse-backlog",
+  "description": "A pick backlog of two shifts at DC-1.",
+  "request": {
+    "tenant_id": "eval-retail",
+    "event_id": "eval-evt-003",
+    "disruption_type": "warehouse_backlog",
+    "summary": "DC-1 pick backlog reached two shifts after a conveyor fault.",
+    "affected_skus": [
+      "SKU-300",
+      "SKU-301"
+    ],
+    "region": "west",
+    "signals": [
+      {
+        "source": "warehouse",
+        "entity_id": "DC-1",
+        "description": "Pick backlog at two shifts of capacity.",
+        "observed_at": "2026-12-19T10:00:00Z",
+        "attributes": {
+          "backlog_orders": 4200
+        }
+      }
+    ]
+  },
+  "knowledge": [
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "eval-fulfillment-playbook",
+      "title": "Split shipment playbook (synthetic)",
+      "category": "fulfillment_playbook",
+      "text": "Synthetic evaluation playbook. Orders may be split across centres when the delivery promise would otherwise be missed by more than 24 hours. Each extra parcel adds a surcharge."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "eval-warehouse-playbook",
+      "title": "Warehouse backlog playbook (synthetic)",
+      "category": "warehouse_playbook",
+      "text": "Synthetic evaluation playbook. When the pick backlog exceeds one shift of capacity, prioritise orders by promise date and request overtime with site manager approval."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "eval-customer-care",
+      "title": "Delay communication policy (synthetic)",
+      "category": "customer_care_policy",
+      "text": "Synthetic evaluation policy. Customers whose delivery promise will be missed get a proactive notice with the new estimate; goodwill credits need a team lead's approval."
+    }
+  ],
+  "policy": {
+    "allowed_actions": [
+      "split_shipment",
+      "reroute_inventory",
+      "hold_for_review"
+    ],
+    "max_recommendation_cost": 5000
+  },
+  "expected": {
+    "specialists": [
+      "fulfillment"
+    ],
+    "status": "recommendations_ready"
+  }
+}

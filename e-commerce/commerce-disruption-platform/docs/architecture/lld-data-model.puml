@@ -30,6 +30,9 @@ package "PostgreSQL schema commerce · owned by the Java API (Flyway)" #dff7ef {
     tenant_id · event_id
     source · event_type · entity_id
     summary · occurred_at · received_at
+    triage_urgency · triage_category
+    triage_category_matches · anomaly_score
+    anomalous · assessed_by  (V6, nullable)
     --
     unique (tenant_id, event_id)
   }

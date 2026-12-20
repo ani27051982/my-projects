@@ -18,7 +18,9 @@ An e-commerce operations platform that detects order and fulfillment disruptions
 - **Python AI/ML service:** [application source](services/agents/app), [tests](services/agents/tests), [container](services/agents/Dockerfile)
 - **React console:** [TypeScript source](frontend/src), [install and run guide](frontend/README.md), [container](frontend/Dockerfile)
 - **Local platform:** [Docker Compose](docker-compose.yml), [local Keycloak realm](infra/keycloak/commerce-realm.json), [observability config](infra/observability/), [end-to-end check](infra/e2e/check_platform.py)
-- **Kubernetes:** [Helm chart and kind setup](deploy/)
+- **Kubernetes:** [Helm chart and kind setup](deploy/), with [values for AWS, Azure and GCP](deploy/helm/commerce-platform/)
+- **Cloud infrastructure:** [Terraform for AWS, Azure and GCP](deploy/terraform/), [cloud deployment guide](docs/07-cloud-deployment.md)
+- **AI/ML:** [event triage](services/agents/app/triage.py), [anomaly detection](services/agents/app/anomaly.py), [forecaster](services/agents/app/forecast.py), [risk model with SHAP](services/agents/app/risk.py), [MLflow training](services/agents/app/training/), [agent evaluation suite](services/agents/app/evaluation.py) and its [fixed cases](services/agents/evals/cases/)
 
 ## Architecture documentation
 
@@ -29,11 +31,12 @@ An e-commerce operations platform that detects order and fulfillment disruptions
 - [LLD](docs/04-lld.md)
 - [Development, testing, and deployment](docs/05-delivery-and-deployment.md)
 - [Agent collaboration](docs/06-agent-collaboration.md)
+- [Cloud deployment on AWS, Azure and GCP, with recommended managed services](docs/07-cloud-deployment.md)
 - Diagrams: [HLD](docs/architecture/hld.png), [components](docs/architecture/lld-components.png), [sign-in, investigation and approval sequence](docs/architecture/lld-investigation-sequence.png), [event intake](docs/architecture/lld-event-intake-sequence.png), [agent conversation](docs/architecture/lld-agent-conversation.png), [data model](docs/architecture/lld-data-model.png)
 
 ## Technology stack
 
-Java 21 and Spring Boot 4.2 for authenticated commerce APIs, tenant enforcement, Kafka event intake, idempotency, policy checks, and maker-checker approval decisions. Python 3.12, scikit-learn, FastAPI, and LangGraph handle risk scoring, retrieval-augmented evidence, and the agent workflow. React and TypeScript provide the operations console. PostgreSQL stores cases, decisions, and durable workflow checkpoints; Qdrant stores tenant-filtered vector evidence; Redis holds idempotency keys; Redpanda provides Kafka locally; Keycloak issues OIDC tokens. OpenTelemetry, Jaeger, Prometheus and Grafana cover tracing and metrics. Docker Compose runs the whole platform locally, and a Helm chart deploys it to Kubernetes.
+Java 21 and Spring Boot 4.2 for authenticated commerce APIs, tenant enforcement, Kafka event intake, idempotency, policy checks, and maker-checker approval decisions. Python 3.12, FastAPI, and LangGraph run the agent workflow and retrieval-augmented evidence. scikit-learn provides the risk model (with exact SHAP explanations), a quantile stockout and delay forecaster, and an IsolationForest that flags unusual events. Hugging Face models give open embeddings (sentence-transformers) and zero-shot event triage, and the agents can run on an open model served by vLLM instead of OpenAI. MLflow tracks and registers the models, and an evaluation suite scores the agents on fixed cases. React and TypeScript provide the operations console. PostgreSQL stores cases, decisions, and durable workflow checkpoints; Qdrant stores tenant-filtered vector evidence; Redis holds idempotency keys; Redpanda provides Kafka locally; Keycloak issues OIDC tokens. OpenTelemetry, Jaeger, Prometheus and Grafana cover tracing and metrics. Docker Compose runs the whole platform locally, a Helm chart deploys it to Kubernetes, and Terraform describes the cloud setup for AWS, Azure and GCP.
 
 ## How the agents work together
 
@@ -45,13 +48,13 @@ The [agent workflow](services/agents/app/graph.py) is one LangGraph graph with a
 4. **Reviewer (AI):** checks every finding against its cited evidence and can send a weak one back for one revision.
 5. **Synthesizer (AI):** writes up to five recovery options from the whole conversation. The recovery simulator then attaches each option's estimated effect (orders protected, delay before and after, cost) from a synthetic digital twin. Each option needs human approval.
 
-Specialists can call two read-only tools: a further evidence search and the risk scoring model. Hard limits make every run end: at most 2 rounds of questions, 1 revision round, and a cap on AI calls (`MAX_AGENT_CALLS`, 24 by default). Questions to unknown agents are refused, and any finding, answer or option that cites evidence nobody retrieved is dropped. The API returns the whole conversation, and the console shows it beside the case.
+Specialists can call read-only tools: a further evidence search, the risk scoring model (which explains each score with SHAP contributions), and, for the inventory and fulfillment specialists, the stockout and delay forecaster. Hard limits make every run end: at most 2 rounds of questions, 1 revision round, and a cap on AI calls (`MAX_AGENT_CALLS`, 24 by default). Questions to unknown agents are refused, and any finding, answer or option that cites evidence nobody retrieved is dropped. The API returns the whole conversation, and the console shows it beside the case.
 
 See [Agent collaboration](docs/06-agent-collaboration.md) for the message format, routing rules and limits.
 
 ## What is built
 
-Everything in the [design documents](docs/) is built and tested, except deployment to a managed cloud (EKS, GKE or AKS), which would need a cloud account and costs money.
+Everything in the [design documents](docs/) is built and tested. The cloud setup for AWS, Azure and GCP is written and checked in CI, but it has never been applied to a real cloud account, because that costs money. See [Planned work](#planned-work) for what comes next.
 
 | Area | What it does |
 |---|---|
@@ -60,7 +63,25 @@ Everything in the [design documents](docs/) is built and tested, except deployme
 | Agent service | Agents that talk to each other (AI supervisor, three specialists, reviewer, synthesizer) with read-only tools and hard limits; a recovery simulator that attaches estimated effects to every option; risk scoring model; tenant-filtered retrieval; sample playbooks loaded at startup |
 | Console | OIDC sign-in with PKCE; case list; create a case; investigation panel with the agents' conversation and simulated options; approval screen with policy feedback; case timeline |
 | Observability | OpenTelemetry traces and metrics from both services, through a collector to Jaeger and Prometheus, with a provisioned Grafana dashboard |
-| Deployment | Docker Compose for the whole platform; a [Helm chart](deploy/) with network policies that CI installs in a kind cluster |
+| AI/ML | Zero-shot event triage (urgency, and a category check against the declared type) with a Hugging Face model or deterministic keyword rules; IsolationForest anomaly score per event over the tenant's recent stream; quantile forecaster (P10, P50, P90) for hours until stockout and delivery delay; risk model with exact SHAP explanations; open embeddings with sentence-transformers; agents on an open model through vLLM; MLflow tracking and model registry; an evaluation suite that scores agent runs on 8 fixed cases, including a prompt injection and a cross-tenant leak |
+| Deployment | Docker Compose for the whole platform; a [Helm chart](deploy/) with network policies that CI installs in a kind cluster; [Terraform for AWS, Azure and GCP](deploy/terraform/) (Kubernetes with an optional GPU pool, PostgreSQL, Redis, Kafka, secrets, registry, MLflow storage) with Helm values per cloud, checked in CI and never applied |
+
+### AI/ML in the platform
+
+Every model here is advisory. It informs a person or an agent, and never moves an order, approves a decision or changes policy.
+
+| Model | Library | Where it runs | What it is used for |
+|---|---|---|---|
+| Event triage | Hugging Face `transformers` zero-shot (`typeform/distilbert-base-uncased-mnli`), or keyword rules by default | Every Kafka event, called by the Java API during intake | Urgency, and a warning when the text reads like another disruption type. Shown on the case timeline |
+| Anomaly detection | scikit-learn IsolationForest | Every Kafka event | Flags events that are unusual for the tenant's recent stream, such as a sudden burst |
+| Stockout and delay forecaster | scikit-learn HistGradientBoosting, quantile loss | Agent tool and `POST /internal/v1/forecasts` | Hours until stockout and expected delay, with a P10 to P90 range |
+| Risk model | scikit-learn logistic regression | Agent tool and `POST /internal/v1/risk/score` | Disruption risk with exact SHAP contributions per feature |
+| Embeddings | OpenAI, or Hugging Face sentence-transformers (`all-MiniLM-L6-v2`) | Knowledge ingestion and retrieval in Qdrant | Tenant-filtered evidence search |
+| Agent language model | OpenAI, or any open model served by vLLM (for example `Qwen/Qwen2.5-7B-Instruct`) | Supervisor, specialists, reviewer and synthesizer | The agents' conversation and recovery options |
+| Model tracking | MLflow | `python -m app.training.train_risk --register`, and the `ml` Compose profile | Metrics, signatures and the `commerce-risk-model` registry. Set `RISK_MODEL_URI` to serve a registered version |
+| Agent evaluation | Own scorer over 8 fixed cases | CI gate on every change | Grounding, specialist coverage, valid actions, policy limits, prompt-injection resistance and tenant isolation |
+
+All models are trained on seeded synthetic data. With `LLM_PROVIDER=vllm` and `EMBEDDING_PROVIDER=huggingface`, the platform runs without any OpenAI key. The Hugging Face models need the agent image built with `INSTALL_ML=true`.
 
 ### Policy checks
 
@@ -77,6 +98,17 @@ Producers publish JSON to `commerce.operational-events`:
 ```
 
 Events with the same `correlationKey` join the same open case; an event id is processed once per tenant. Events that can never succeed go straight to `commerce.operational-events.dlt`, and others go there after two retries.
+
+## Planned work
+
+These are not built yet:
+
+1. **Learning from approvals:** retrain the risk model and forecaster from reviewed cases and approver decisions, with MLflow comparing each new model against the one in use before it is promoted.
+2. **Drift monitoring:** watch the event stream and model inputs for drift, and alert when the anomaly rate or forecast error moves.
+3. **Better retrieval:** a Hugging Face cross-encoder to rerank evidence before the agents read it, scored by the evaluation suite.
+4. **A tuned open model:** a small LoRA fine-tune on reviewed investigations, served by vLLM, compared with the base model on the same fixed cases.
+5. **Evaluation in the loop:** run the evaluation suite against the real model on a schedule, not only the reference model in CI.
+6. **A live cloud environment:** apply the Terraform in one cloud, with a budget alert, once a cloud account is set up for it.
 
 ## Try it yourself
 
@@ -137,7 +169,7 @@ docker compose exec -T kafka rpk topic produce commerce.operational-events <<'EV
 EVENT
 ```
 
-Replace `REPLACE-WITH-CURRENT-UTC-TIME` with the current time, for example from `date -u +%Y-%m-%dT%H:%M:%SZ`; events older than 7 days are refused. Press **Refresh cases**: a new case appears, and its **Timeline** shows the event. Sending the same event again does not create a second case.
+Replace `REPLACE-WITH-CURRENT-UTC-TIME` with the current time, for example from `date -u +%Y-%m-%dT%H:%M:%SZ`; events older than 7 days are refused. Press **Refresh cases**: a new case appears, and its **Timeline** shows the event with its ML triage: an urgency tag, a warning if the text reads like another disruption type, and an **unusual** tag when the anomaly model flags it. Sending the same event again does not create a second case.
 
 ### 5. Look at Grafana and Jaeger
 
@@ -145,7 +177,35 @@ Replace `REPLACE-WITH-CURRENT-UTC-TIME` with the current time, for example from 
 - **Jaeger:** `http://localhost:16686`, choose the service `commerce-api` or `commerce-agent-service` and press **Find Traces** to see each request, including the investigation's call from the Java API to the agent service.
 - **Prometheus:** `http://localhost:9090` if you want to query the raw metrics.
 
-### 6. Stop and clean up
+### 6. Try the open models and MLflow (optional)
+
+To run without OpenAI, serve an open model with [vLLM](https://docs.vllm.ai) on a machine with a GPU, then set these in `.env` and rebuild with the Hugging Face libraries:
+
+```bash
+# .env
+LLM_PROVIDER=vllm
+VLLM_BASE_URL=http://<your-vllm-host>:8000/v1
+LLM_MODEL=Qwen/Qwen2.5-7B-Instruct
+EMBEDDING_PROVIDER=huggingface
+EMBEDDING_DIMENSION=384
+TRIAGE_PROVIDER=huggingface
+```
+
+```bash
+docker compose down -v      # the vector size changes from 1536 to 384, so start with empty storage
+INSTALL_ML=true docker compose up -d --build --wait
+```
+
+To track the models, start MLflow with `docker compose --profile ml up -d mlflow`, open `http://localhost:5050`, and train and register the risk model:
+
+```bash
+cd services/agents
+pip install -r requirements.txt -r requirements-ml.txt --extra-index-url https://download.pytorch.org/whl/cpu
+python -m app.training.train_risk --tracking-uri http://localhost:5050 --register
+python -m app.evaluation --model reference --min-score 0.9 --report eval-report.json
+```
+
+### 7. Stop and clean up
 
 ```bash
 docker compose down        # stop, keep the data
@@ -213,8 +273,10 @@ The [commerce-disruption-platform workflow](../../.github/workflows/commerce-dis
 - **Python:** pytest-cov over `app/`.
 - **Java:** JaCoCo over the whole API. Only `CommerceApiApplication`, which just starts Spring Boot, is left out. An application test starts the full Spring context against an embedded PostgreSQL, so migrations, JPA mappings, security and CORS are checked together.
 - **Frontend:** Vitest with V8 coverage. Only `main.tsx`, which just mounts the app, is left out.
-- **Platform end to end:** CI starts the Docker Compose stack, signs in as the demo analyst and approver with the console's PKCE flow, creates a case twice with one `Idempotency-Key`, checks a policy refusal and an approval, sends Kafka events (one twice, one invalid) and checks the case, its timeline and the dead-letter topic, then confirms traces reached Jaeger and metrics reached Prometheus. CI has no model key, so it does not run a real AI investigation.
-- **Kubernetes:** CI installs the Helm chart in a kind cluster and checks that the API reports ready.
+- **Platform end to end:** CI starts the Docker Compose stack, signs in as the demo analyst and approver with the console's PKCE flow, creates a case twice with one `Idempotency-Key`, checks a policy refusal and an approval, sends Kafka events (one twice, one invalid) and checks the case, its timeline, the event's ML triage and anomaly score, and the dead-letter topic, then confirms traces reached Jaeger and metrics reached Prometheus. CI has no model key, so it does not run a real AI investigation.
+- **Kubernetes:** CI installs the Helm chart in a kind cluster and checks that the API reports ready. It also renders the chart with the AWS, Azure and GCP values, with and without vLLM, and validates every manifest with kubeconform.
+- **AI/ML:** the agent evaluation suite must score at least 0.9 with no safety failure. A separate job installs CPU torch and runs the real Hugging Face models (MiniLM embeddings and zero-shot triage), cross-checks the SHAP values against the `shap` library, and trains and registers the models in MLflow.
+- **Terraform:** for each cloud, `terraform fmt`, `init` without a backend and `validate`. CI has no cloud credentials and never runs `plan` or `apply`.
 
 After each passing run on `main`, CI writes the measured figures to the repository's `badges` branch, and the coverage badges above read them from there. No figure is typed into this README.
 

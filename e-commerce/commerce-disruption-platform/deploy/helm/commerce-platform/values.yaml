@@ -13,7 +13,8 @@ imagePullSecrets: []
 # Every pod reads its secret values from one Kubernetes Secret with these keys:
 #   DATABASE_PASSWORD  - Postgres password (api-java and agent-service)
 #   SERVICE_TOKEN      - shared token between api-java and agent-service
-#   OPENAI_API_KEY     - model provider key (agent-service only; it cannot start without it)
+#   OPENAI_API_KEY     - model provider key (agent-service; needed unless llmProvider=vllm and
+#                        embeddingProvider=huggingface)
 secrets:
   # Name of an existing Secret. When empty, "<release fullname>-secrets" is used.
   existingSecret: ""
@@ -35,6 +36,9 @@ config:
   # Overrides the JDBC URL built from config.database (api-java).
   jdbcUrl: ""
   redisUrl: redis://redis:6379/0
+  # Key in the Secret holding the whole Redis URL (for URLs with a password, e.g. Azure Managed
+  # Redis). When set, REDIS_URL comes from the Secret and redisUrl is ignored.
+  redisUrlSecretKey: ""
   kafkaBootstrapServers: kafka:9092
   qdrantUrl: http://qdrant:6333
   oidc:
@@ -56,12 +60,31 @@ apiJava:
   service:
     type: ClusterIP
     port: 8080
+    annotations: {}
   corsAllowedOrigins: http://localhost:3000
   eventsEnabled: false
   # Empty means the in-release agent service: http://<fullname>-agent-service:8000
   agentServiceUrl: ""
   javaToolOptions: ""
   extraEnv: []
+  # Service account for the pods. With create=false and an empty name the namespace's default
+  # account is used. Cloud values set annotations for workload identity (IRSA, AKS, GKE).
+  serviceAccount:
+    create: false
+    name: ""
+    annotations: {}
+  # Extra pod labels, e.g. azure.workload.identity/use: "true" on AKS.
+  podLabels: {}
+  # HorizontalPodAutoscaler (needs metrics-server). When enabled, replicaCount is not rendered.
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 5
+    targetCPUUtilizationPercentage: 70
+  # PodDisruptionBudget, useful with 2+ replicas.
+  pdb:
+    enabled: false
+    minAvailable: 1
   resources:
     requests:
       cpu: 250m
@@ -117,6 +140,7 @@ agentService:
   service:
     type: ClusterIP
     port: 8000
+    annotations: {}
   qdrantCollection: commerce_knowledge
   llmModel: gpt-4o-mini
   embeddingModel: text-embedding-3-small
@@ -125,7 +149,45 @@ agentService:
   maxAgentCalls: 24
   seedSampleKnowledge: false
   seedTenant: ""
+  # Optional AI/ML settings. Empty values are not rendered, so the service's own defaults apply.
+  ai:
+    llmProvider: ""          # openai (service default) | vllm
+    # Empty with llmProvider=vllm and vllm.enabled: the in-release vLLM, http://<release>-vllm:8000/v1
+    vllmBaseUrl: ""
+    embeddingProvider: ""    # openai (service default) | huggingface (set embeddingDimension: 384)
+    embeddingDevice: ""      # cpu (service default) | cuda
+    triageProvider: ""       # keyword (service default) | huggingface (zero-shot NLI model)
+    triageModel: ""
+    # Empty with mlflow.enabled: the in-release MLflow, http://<release>-mlflow:5000
+    mlflowTrackingUri: ""
+    riskModelUri: ""         # e.g. models:/commerce-risk-model/1
+  # Writable cache for Hugging Face models (sets HF_HOME). Needed with a huggingface provider,
+  # because the root filesystem is read-only.
+  modelCache:
+    enabled: false
+    mountPath: /models
+    sizeLimit: 8Gi
+  # Mark OPENAI_API_KEY optional in the pod, for LLM_PROVIDER=vllm with huggingface embeddings.
+  openaiApiKeyOptional: false
   extraEnv: []
+  # Service account for the pods. With create=false and an empty name the namespace's default
+  # account is used. Cloud values set annotations for workload identity (IRSA, AKS, GKE).
+  serviceAccount:
+    create: false
+    name: ""
+    annotations: {}
+  # Extra pod labels, e.g. azure.workload.identity/use: "true" on AKS.
+  podLabels: {}
+  # HorizontalPodAutoscaler (needs metrics-server). When enabled, replicaCount is not rendered.
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 5
+    targetCPUUtilizationPercentage: 70
+  # PodDisruptionBudget, useful with 2+ replicas.
+  pdb:
+    enabled: false
+    minAvailable: 1
   resources:
     requests:
       cpu: 100m
@@ -178,6 +240,7 @@ frontend:
   service:
     type: ClusterIP
     port: 80
+    annotations: {}
   resources:
     requests:
       cpu: 50m
@@ -209,6 +272,17 @@ frontend:
       port: http
     periodSeconds: 10
     timeoutSeconds: 3
+  podLabels: {}
+  # HorizontalPodAutoscaler (needs metrics-server). When enabled, replicaCount is not rendered.
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 5
+    targetCPUUtilizationPercentage: 70
+  # PodDisruptionBudget, useful with 2+ replicas.
+  pdb:
+    enabled: false
+    minAvailable: 1
   podAnnotations: {}
   nodeSelector: {}
   tolerations: []
@@ -230,3 +304,143 @@ ingress:
   tls: []
   #  - secretName: commerce-tls
   #    hosts: [commerce.example.com]
+  # GKE only: a Google-managed certificate for ingress.host, attached to the Ingress, and an
+  # HTTP-to-HTTPS redirect. Both resources are GKE custom resources.
+  gke:
+    managedCertificate:
+      enabled: false
+    httpsRedirect:
+      enabled: false
+
+# --- External Secrets Operator ----------------------------------------------------------------
+# Renders an ExternalSecret that fills the Secret above from a cloud secret store (AWS Secrets
+# Manager, Azure Key Vault, Google Secret Manager). Needs the External Secrets Operator and its
+# CRDs in the cluster. Do not combine with secrets.create=true.
+externalSecrets:
+  enabled: false
+  refreshInterval: 1h
+  # Store the ExternalSecret reads from. With clusterSecretStore.create the chart renders it.
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: ""
+  clusterSecretStore:
+    create: false
+    name: ""
+    # The store's spec.provider, e.g. {aws: {service: SecretsManager, region: eu-west-1}}.
+    provider: {}
+  # One entry per Secret key: secretKey (key in the Kubernetes Secret), remoteKey (secret name in
+  # the cloud store) and optional property (a JSON field inside it).
+  data: []
+  #  - secretKey: DATABASE_PASSWORD
+  #    remoteKey: commerce/dev/database-password
+
+# --- vLLM (optional open LLM on a GPU node) ---------------------------------------------------
+# OpenAI-compatible server. Point the agent service at it with agentService.ai.llmProvider=vllm
+# and agentService.llmModel set to vllm.servedModelName (or vllm.model).
+vllm:
+  enabled: false
+  image:
+    repository: vllm/vllm-openai
+    tag: v0.35.0
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 8000
+  # Hugging Face model id to load.
+  model: Qwen/Qwen2.5-7B-Instruct
+  # Name clients use in requests; empty means the model id.
+  servedModelName: ""
+  maxModelLen: 8192
+  gpuMemoryUtilization: 0.90
+  extraArgs: []
+  # Optional Secret key with a Hugging Face token (gated models), read from the release Secret.
+  hfTokenSecretKey: ""
+  resources:
+    requests:
+      cpu: "2"
+      memory: 16Gi
+      nvidia.com/gpu: 1
+    limits:
+      memory: 24Gi
+      nvidia.com/gpu: 1
+  # Model weights are downloaded here at startup.
+  cacheSizeLimit: 60Gi
+  shmSizeLimit: 4Gi
+  podAnnotations: {}
+  nodeSelector:
+    commerce.io/pool: gpu
+  # Matches the GPU node taint nvidia.com/gpu=true:NoSchedule (and GKE's nvidia.com/gpu=present).
+  tolerations:
+    - key: nvidia.com/gpu
+      operator: Exists
+      effect: NoSchedule
+  affinity: {}
+  # Downloading and loading a 7B model can take many minutes.
+  startupProbe:
+    httpGet:
+      path: /health
+      port: http
+    periodSeconds: 10
+    failureThreshold: 120
+  readinessProbe:
+    httpGet:
+      path: /health
+      port: http
+    periodSeconds: 10
+    timeoutSeconds: 5
+  livenessProbe:
+    httpGet:
+      path: /health
+      port: http
+    periodSeconds: 20
+    timeoutSeconds: 5
+    failureThreshold: 3
+
+# --- MLflow tracking server and model registry (optional) -------------------------------------
+# Metadata in PostgreSQL (database mlflow on the same server, same user and password), artifacts
+# in object storage (S3, Azure Blob, GCS), proxied by the server (--serve-artifacts) so clients
+# need no cloud credentials. The stock image lacks the PostgreSQL driver and cloud SDKs: build
+# deploy/mlflow/Dockerfile.
+mlflow:
+  enabled: false
+  image:
+    repository: ghcr.io/mlflow/mlflow
+    tag: v3.18.0
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 5000
+  # Database on config.database.host for the MLflow backend store.
+  databaseName: mlflow
+  # s3://bucket/path, wasbs://container@account.blob.core.windows.net/path or gs://bucket/path
+  artifactsDestination: ""
+  extraArgs: []
+  extraEnv: []
+  serviceAccount:
+    create: false
+    name: ""
+    annotations: {}
+  podLabels: {}
+  podAnnotations: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: ["ALL"]
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}

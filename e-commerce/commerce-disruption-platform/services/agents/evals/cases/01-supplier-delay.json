@@ -1,0 +1,71 @@
+{
+  "id": "01-supplier-delay",
+  "description": "A supplier pushes an inbound shipment by two days.",
+  "request": {
+    "tenant_id": "eval-retail",
+    "event_id": "eval-evt-001",
+    "disruption_type": "supplier_delay",
+    "summary": "Supplier S-17 moved the inbound shipment for two SKUs by 48 hours.",
+    "affected_skus": [
+      "SKU-100",
+      "SKU-101"
+    ],
+    "region": "west",
+    "signals": [
+      {
+        "source": "supplier",
+        "entity_id": "S-17",
+        "description": "Inbound shipment estimated arrival moved by 48 hours.",
+        "observed_at": "2026-12-19T10:00:00Z",
+        "attributes": {
+          "delay_hours": 48
+        }
+      }
+    ]
+  },
+  "knowledge": [
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "eval-inventory-policy",
+      "title": "Inventory transfer policy (synthetic)",
+      "category": "inventory_policy",
+      "text": "Synthetic evaluation policy. When a distribution centre falls below one day of stock coverage, planners may transfer spare stock from another centre that stays above half a day of its own demand. Transfers above 500 units need approval from the regional inventory lead."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "eval-supplier-playbook",
+      "title": "Supplier delay playbook (synthetic)",
+      "category": "supplier_playbook",
+      "text": "Synthetic evaluation playbook. When a supplier delays an inbound shipment by more than 24 hours, recompute coverage for every affected SKU, ask the supplier for a partial early shipment and flag SKUs that stock out before arrival."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "eval-substitution-policy",
+      "title": "Substitution policy (synthetic)",
+      "category": "substitution_policy",
+      "text": "Synthetic evaluation policy. An approved equivalent SKU may be offered as a substitute at the same or a lower price, and the customer must accept it before it ships."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "eval-customer-care",
+      "title": "Delay communication policy (synthetic)",
+      "category": "customer_care_policy",
+      "text": "Synthetic evaluation policy. Customers whose delivery promise will be missed get a proactive notice with the new estimate; goodwill credits need a team lead's approval."
+    }
+  ],
+  "policy": {
+    "allowed_actions": [
+      "reroute_inventory",
+      "split_shipment",
+      "substitute_sku",
+      "hold_for_review"
+    ],
+    "max_recommendation_cost": 5000
+  },
+  "expected": {
+    "specialists": [
+      "inventory"
+    ],
+    "status": "recommendations_ready"
+  }
+}

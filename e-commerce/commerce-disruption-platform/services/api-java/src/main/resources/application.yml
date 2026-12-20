@@ -48,6 +48,8 @@ commerce:
     topic: ${COMMERCE_EVENTS_TOPIC:commerce.operational-events}
     group-id: commerce-api
     max-age: P7D
+    # Ask the agent service for zero-shot triage and an anomaly score per event. Best effort and advisory.
+    assessment-enabled: ${COMMERCE_EVENT_ASSESSMENT_ENABLED:true}
   idempotency:
     ttl: PT24H
   policy:

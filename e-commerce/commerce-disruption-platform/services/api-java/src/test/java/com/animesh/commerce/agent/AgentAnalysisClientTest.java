@@ -84,6 +84,15 @@ class AgentAnalysisClientTest {
         assertEquals("c1", client("secret").ingest(Map.of("tenant_id", "tenant-a")).get("chunk_id"));
     }
 
+    @Test
+    void assessesEventsThroughTheSameServiceCredential() {
+        server.expect(requestTo("http://agent.test/internal/v1/events/assess"))
+                .andExpect(header("X-Service-Token", "secret"))
+                .andRespond(withSuccess("{\"triage\":{},\"anomaly\":{}}", MediaType.APPLICATION_JSON));
+        assertEquals(java.util.Set.of("triage", "anomaly"),
+                client("secret").assessEvent(Map.of("tenant_id", "tenant-a")).keySet());
+    }
+
     private AgentAnalysisClient client(String token) {
         return new AgentAnalysisClient(builder, "http://agent.test", token);
     }

@@ -2,7 +2,10 @@
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
-addopts = "--cov=app --cov-report=term-missing --cov-fail-under=90"
+addopts = '--cov=app --cov-report=term-missing --cov-fail-under=90 -m "not ml"'
+markers = [
+    "ml: real-model tests needing requirements-ml.txt and model downloads (run with -m ml)",
+]
 
 [tool.ruff]
 line-length = 100

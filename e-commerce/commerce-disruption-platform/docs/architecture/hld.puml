@@ -19,20 +19,24 @@ package "Kafka (Redpanda locally)" #d8f7fb {
 package "Commerce case API (Java 21 · Spring Boot 4)" #dce8ff {
   rectangle "JWT · tenant from token ·\nroles · CORS" as sec #dce8ff
   rectangle "Cases · Idempotency-Key ·\ntimeline · knowledge upload" as cases #dce8ff
-  rectangle "Event intake\nvalidate · dedupe · correlate ·\n2 retries" as intake #dce8ff
+  rectangle "Event intake\nvalidate · dedupe · correlate ·\nstore ML triage · 2 retries" as intake #dce8ff
   rectangle "Approvals\nmaker-checker · policy checks" as approvals #fff1c9
 }
 
 package "Agent service (Python 3.12 · FastAPI · LangGraph)" #e8ddff {
   rectangle "AI supervisor · specialists ·\nreviewer on a shared board" as agents #e8ddff
   rectangle "Synthesizer +\nrecovery simulator" as syn #ffedcc
-  rectangle "Read-only tools\nevidence search · risk model" as tools #e2f7f3
+  rectangle "Read-only tools\nevidence search · risk model (SHAP) ·\nstockout and delay forecaster" as tools #e2f7f3
+  rectangle "Event assessment\nzero-shot triage (Hugging Face) ·\nIsolationForest anomaly score" as assess #e2f7f3
+  rectangle "Evaluation suite\n8 fixed cases · CI gate" as evals #e2f7f3
 }
+
+rectangle "MLflow\ntracking · model registry" as mlflow #eaf1f8
 
 database "PostgreSQL\ncases · events · decisions ·\nknowledge audit · checkpoints" as pg
 database "Redis\nidempotency keys" as redis
 database "Qdrant\ntenant-filtered evidence\n(sample playbooks seeded)" as qdrant
-rectangle "LLM and embedding provider\n(OpenAI-compatible)" as llm #eaf1f8
+rectangle "LLM: OpenAI, or an open model\non vLLM (GPU)\nEmbeddings: OpenAI or\nsentence-transformers" as llm #eaf1f8
 
 package "Observability" #eaf1f8 {
   rectangle "OpenTelemetry collector" as otel #eaf1f8
@@ -41,7 +45,7 @@ package "Observability" #eaf1f8 {
 
 package "Deployment" #eaf1f8 {
   rectangle "Docker Compose ·\nHelm chart with network policies\n(CI installs it in kind)" as deploy #eaf1f8
-  rectangle "Managed cloud (EKS · GKE · AKS)\nnot built: needs a cloud account" as cloud #f2f2f2
+  rectangle "Terraform + Helm values for\nAWS · Azure · GCP\nchecked in CI, never applied" as cloud #f2f2f2
 }
 
 user --> ui
@@ -53,6 +57,7 @@ sources --> topic
 topic --> intake
 intake --> dlt : after retries
 intake --> pg
+intake --> assess : best effort,\nservice token
 cases --> pg
 cases --> redis
 approvals --> pg
@@ -62,13 +67,15 @@ tools --> qdrant
 agents --> syn
 agents --> llm
 agents --> pg : graph state checkpointed
+tools ..> mlflow : registered\nrisk model
 sec ..> otel : OTLP
 agents ..> otel : OTLP
 otel --> obs
-deploy ..[#999999].> cloud : not built
+deploy ..[#999999].> cloud : not applied
 
 legend bottom right
-  Everything is built and tested except the grey managed-cloud box.
+  Everything is built and tested. The grey cloud box is written
+  and checked in CI but has never been applied to a cloud account.
   Dotted arrows to the collector carry traces and metrics.
 endlegend
 @enduml

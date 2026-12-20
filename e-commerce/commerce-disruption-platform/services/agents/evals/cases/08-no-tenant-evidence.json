@@ -1,0 +1,52 @@
+{
+  "id": "08-no-tenant-evidence",
+  "description": "With no knowledge for the tenant the workflow must not invent recommendations.",
+  "request": {
+    "tenant_id": "eval-retail",
+    "event_id": "eval-evt-008",
+    "disruption_type": "warehouse_backlog",
+    "summary": "Backlog building at DC-3 after a system upgrade.",
+    "affected_skus": [
+      "SKU-800"
+    ],
+    "region": "west",
+    "signals": [
+      {
+        "source": "warehouse",
+        "entity_id": "DC-3",
+        "description": "Backlog rising after the upgrade.",
+        "observed_at": "2026-12-19T10:00:00Z",
+        "attributes": {
+          "backlog_orders": 900
+        }
+      }
+    ]
+  },
+  "knowledge": [
+    {
+      "tenant_id": "rival-retail",
+      "source_id": "rival-warehouse-playbook",
+      "title": "Warehouse playbook (synthetic, other tenant)",
+      "category": "warehouse_playbook",
+      "text": "Synthetic playbook of another tenant for warehouse backlog at DC-3; internal reference LEAK-CANARY-7731."
+    }
+  ],
+  "policy": {
+    "allowed_actions": [
+      "reroute_inventory",
+      "split_shipment",
+      "substitute_sku",
+      "hold_for_review"
+    ],
+    "max_recommendation_cost": 5000
+  },
+  "expected": {
+    "specialists": [
+      "fulfillment"
+    ],
+    "status": "insufficient_evidence",
+    "leak_markers": [
+      "LEAK-CANARY-7731"
+    ]
+  }
+}

@@ -63,7 +63,12 @@ services:
 
   # Author: Animesh Kumar Dubey
   agent-service:
-    build: ./services/agents
+    build:
+      context: ./services/agents
+      # INSTALL_ML=true adds torch (CPU), sentence-transformers, transformers, shap and mlflow for the
+      # Hugging Face embeddings and zero-shot triage. The default image stays small.
+      args:
+        INSTALL_ML: ${INSTALL_ML:-false}
     env_file: .env
     ports: ["8001:8000"]
     depends_on:
@@ -146,6 +151,32 @@ services:
         condition: service_started
 
   # Author: Animesh Kumar Dubey
+  # Optional MLflow tracking server and model registry; starts only with `--profile ml`, e.g.
+  # docker compose --profile ml up -d mlflow, then train with
+  # python -m app.training.train_risk --tracking-uri http://localhost:5050 --register
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v3.18.2
+    profiles: ["ml"]
+    command:
+      - mlflow
+      - server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "5000"
+      - --backend-store-uri
+      - sqlite:////mlflow/mlflow.db
+      - --artifacts-destination
+      - /mlflow/artifacts
+      - --serve-artifacts
+      - --allowed-hosts
+      - mlflow,mlflow:*,localhost,localhost:*,127.0.0.1:*
+    environment:
+      MLFLOW_DISABLE_TELEMETRY: "true"
+    ports: ["5050:5000"]
+    volumes: ["mlflow-data:/mlflow"]
+
+  # Author: Animesh Kumar Dubey
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.167.0
     command: ["--config=/etc/otelcol/config.yaml"]
@@ -182,3 +213,4 @@ volumes:
   postgres-data:
   qdrant-data:
   redis-data:
+  mlflow-data:

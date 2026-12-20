@@ -3,7 +3,10 @@ Commerce Disruption Platform {{ .Chart.AppVersion }} is installed as release "{{
 
 Secrets are read from the Secret "{{ include "commerce-platform.secretName" . }}"
 (keys DATABASE_PASSWORD, SERVICE_TOKEN, OPENAI_API_KEY).
-{{- if not .Values.secrets.create }}
+{{- if .Values.externalSecrets.enabled }}
+External Secrets Operator fills it from the ClusterSecretStore "{{ .Values.externalSecrets.secretStoreRef.name }}":
+  kubectl -n {{ .Release.Namespace }} get externalsecret {{ include "commerce-platform.secretName" . }}
+{{- else if not .Values.secrets.create }}
 The chart did not create it: create it before the pods can start, for example
   kubectl -n {{ .Release.Namespace }} create secret generic {{ include "commerce-platform.secretName" . }} \
     --from-literal=DATABASE_PASSWORD=... --from-literal=SERVICE_TOKEN=... --from-literal=OPENAI_API_KEY=...
@@ -25,10 +28,20 @@ Console (frontend):
 {{- if .Values.agentService.enabled }}
 
 Agent service: private, reachable only from api-java{{ if .Values.networkPolicy.enabled }} (enforced by NetworkPolicy where the CNI supports it){{ end }}.
-It needs a real OPENAI_API_KEY in the Secret to start.
+It needs a real OPENAI_API_KEY in the Secret to start, unless it uses vLLM and Hugging Face embeddings.
 {{- else }}
 
 Agent service: disabled. API calls that need agent analysis will fail.
+{{- end }}
+{{- if .Values.vllm.enabled }}
+
+vLLM: {{ .Values.vllm.model }} on a GPU node; the first start downloads the weights.
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "commerce-platform.componentName" (dict "root" . "component" "vllm") }} -f
+{{- end }}
+{{- if .Values.mlflow.enabled }}
+
+MLflow UI:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "commerce-platform.componentName" (dict "root" . "component" "mlflow") }} 5000:{{ .Values.mlflow.service.port }}
 {{- end }}
 {{- if .Values.ingress.enabled }}
 

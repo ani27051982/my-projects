@@ -2,7 +2,7 @@
 
 # Development, Testing, and Deployment Roadmap
 
-> Everything in this design is built and tested except deployment to a managed cloud (EKS, GKE or AKS). See [What is built](../README.md#what-is-built) in the README.
+> Everything in this design is built and tested. The cloud setup for AWS, Azure and GCP is written and checked in CI but has never been applied to a real cloud account; see the [cloud deployment guide](07-cloud-deployment.md). See [What is built](../README.md#what-is-built) and [Planned work](../README.md#planned-work) in the README.
 
 ## Build sequence
 
@@ -43,7 +43,7 @@
 
 - Deploy first to a local Kubernetes cluster using Helm and non-production synthetic data.
 - Validate autoscaling, resource requests/limits, network policies, workload identity, secrets, and database migrations.
-- Add cloud overlays for EKS, GKE, and AKS; provision managed data services and secrets separately per account.
+- Cloud overlays for EKS, GKE, and AKS are built: Terraform per cloud in `deploy/terraform/` and Helm values per cloud, checked in CI with `terraform validate` and kubeconform. Applying them to a real account is the remaining step; follow the [cloud deployment guide](07-cloud-deployment.md).
 - Run a controlled demo and document recovery, backup/restore, and teardown procedures.
 
 ## Local development commands (target interface)

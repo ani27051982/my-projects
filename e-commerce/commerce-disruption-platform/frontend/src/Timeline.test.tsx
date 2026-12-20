@@ -25,6 +25,23 @@ describe("case timeline", () => {
     expect(loadEvents).toHaveBeenCalledWith("case-1");
   });
 
+  it("shows the ML triage only for assessed events", async () => {
+    const assessed = { ...event, eventId: "e-2", summary: "Flood at hub 7", urgency: "urgent", triageCategory: "warehouse_backlog",
+      triageCategoryMatches: false, anomalyScore: 0.87, anomalous: true };
+    const quiet = { ...event, eventId: "e-3", summary: "Routine scan", urgency: "routine", triageCategory: "carrier_outage",
+      triageCategoryMatches: true, anomalyScore: null, anomalous: true };
+    const calm = { ...event, eventId: "e-4", summary: "Label printer note", urgency: "informational", triageCategory: "other",
+      triageCategoryMatches: true, anomalyScore: 0.1, anomalous: false };
+    render(<Timeline caseId="case-1" loadEvents={vi.fn().mockResolvedValue([event, assessed, quiet, calm])} />);
+    expect(await screen.findByText("urgent")).toBeInTheDocument();
+    expect(screen.getByText("reads like warehouse backlog")).toBeInTheDocument();
+    expect(screen.getByText("unusual 87%")).toBeInTheDocument();
+    expect(screen.getByText("routine")).toBeInTheDocument();
+    expect(screen.getByText("unusual")).toBeInTheDocument();
+    expect(screen.getByText("informational")).toBeInTheDocument();
+    expect(screen.getAllByLabelText("ML triage")).toHaveLength(3);
+  });
+
   it("says when there are no events yet", async () => {
     render(<Timeline caseId="case-1" loadEvents={vi.fn().mockResolvedValue([])} />);
     expect(await screen.findByText("No events yet")).toBeInTheDocument();

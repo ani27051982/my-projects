@@ -119,11 +119,45 @@ class EventIntakeServiceTest {
         EventIntakeService intake = mock(EventIntakeService.class);
         OperationalEvent event = service.parse(json("evt-5", "2026-12-20T05:00:00Z", null));
         when(intake.parse("a")).thenReturn(event);
-        when(intake.process(event)).thenReturn(true, false).thenThrow(new EventIntakeService.DuplicateEventException());
-        EventIntakeListener listener = new EventIntakeListener(intake);
+        when(intake.process(event, null)).thenReturn(true, false)
+                .thenThrow(new EventIntakeService.DuplicateEventException());
+        EventAssessor assessor = mock(EventAssessor.class);
+        when(assessor.assess(event)).thenReturn(Optional.empty());
+        EventIntakeListener listener = new EventIntakeListener(intake, assessor);
         listener.onEvent("a");
         listener.onEvent("a");
         listener.onEvent("a");
-        verify(intake, org.mockito.Mockito.times(3)).process(event);
+        verify(intake, org.mockito.Mockito.times(3)).process(event, null);
+    }
+
+    @Test
+    void listenerStoresTheAssessmentWithTheEvent() {
+        when(cases.save(any())).thenAnswer(call -> call.getArgument(0));
+        OperationalEvent event = service.parse(json("evt-6", "2026-12-20T05:00:00Z", null));
+        EventAssessment assessment = new EventAssessment("urgent", "carrier_outage", true, 0.82, true, "keyword + if");
+        EventAssessor assessor = mock(EventAssessor.class);
+        when(assessor.assess(event)).thenReturn(Optional.of(assessment));
+        EventIntakeService spyService = org.mockito.Mockito.spy(service);
+        org.mockito.Mockito.doReturn(event).when(spyService).parse("raw");
+        new EventIntakeListener(spyService, assessor).onEvent("raw");
+        ArgumentCaptor<CaseEvent> stored = ArgumentCaptor.forClass(CaseEvent.class);
+        verify(events).saveAndFlush(stored.capture());
+        CaseEvent entry = stored.getValue();
+        assertEquals("urgent", entry.getTriageUrgency());
+        assertEquals("carrier_outage", entry.getTriageCategory());
+        assertTrue(entry.getTriageCategoryMatches());
+        assertEquals(0.82, entry.getAnomalyScore());
+        assertTrue(entry.getAnomalous());
+        assertEquals("keyword + if", entry.getAssessedBy());
+    }
+
+    @Test
+    void eventsWithoutAnAssessmentStayUnassessed() {
+        when(cases.save(any())).thenAnswer(call -> call.getArgument(0));
+        service.process(service.parse(json("evt-7", "2026-12-20T05:00:00Z", null)));
+        ArgumentCaptor<CaseEvent> stored = ArgumentCaptor.forClass(CaseEvent.class);
+        verify(events).saveAndFlush(stored.capture());
+        assertEquals(null, stored.getValue().getTriageUrgency());
+        assertEquals(null, stored.getValue().getAnomalous());
     }
 }

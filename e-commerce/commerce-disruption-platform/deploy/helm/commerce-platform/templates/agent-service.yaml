@@ -11,7 +11,9 @@ metadata:
   labels:
     {{- include "commerce-platform.componentLabels" $ctx | nindent 4 }}
 spec:
+  {{- if not (.autoscaling).enabled }}
   replicas: {{ .replicaCount }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "commerce-platform.selectorLabels" $ctx | nindent 6 }}
@@ -19,12 +21,18 @@ spec:
     metadata:
       labels:
         {{- include "commerce-platform.componentLabels" $ctx | nindent 8 }}
+        {{- with .podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- with .podAnnotations }}
       annotations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
       automountServiceAccountToken: false
+      {{- with include "commerce-platform.serviceAccountName" (dict "root" $ "component" $component "sa" .serviceAccount) }}
+      serviceAccountName: {{ . }}
+      {{- end }}
       {{- with $.Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -63,8 +71,10 @@ spec:
                 secretKeyRef:
                   name: {{ include "commerce-platform.secretName" $ }}
                   key: OPENAI_API_KEY
-            - name: REDIS_URL
-              value: {{ $.Values.config.redisUrl | quote }}
+                  {{- if .openaiApiKeyOptional }}
+                  optional: true
+                  {{- end }}
+            {{- include "commerce-platform.redisUrlEnv" $ | nindent 12 }}
             - name: KAFKA_BOOTSTRAP_SERVERS
               value: {{ $.Values.config.kafkaBootstrapServers | quote }}
             - name: QDRANT_URL
@@ -91,6 +101,9 @@ spec:
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
               value: {{ . | quote }}
             {{- end }}
+            {{- with include "commerce-platform.agentAiEnv" $ | trim }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- with .extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -105,10 +118,20 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if (.modelCache).enabled }}
+            - name: model-cache
+              mountPath: {{ .modelCache.mountPath }}
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
             sizeLimit: 256Mi
+        {{- if (.modelCache).enabled }}
+        # Hugging Face models (embeddings, zero-shot triage) download here at startup.
+        - name: model-cache
+          emptyDir:
+            sizeLimit: {{ .modelCache.sizeLimit }}
+        {{- end }}
       {{- with .nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -128,6 +151,10 @@ metadata:
   name: {{ include "commerce-platform.componentName" $ctx }}
   labels:
     {{- include "commerce-platform.componentLabels" $ctx | nindent 4 }}
+  {{- with (.service).annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   type: {{ .service.type }}
   selector:

@@ -6,6 +6,8 @@ title LLD: Kafka event intake
 participant "Producer\n(order, carrier …)" as P
 queue "commerce.operational-events" as T
 participant "EventIntakeListener" as L
+participant "EventAssessor" as A
+participant "Agent service\n/internal/v1/events/assess" as AG
 participant "EventIntakeService" as S
 database "PostgreSQL" as PG
 queue "commerce.operational-events.dlt" as DLT
@@ -17,7 +19,15 @@ alt bad JSON, wrong schema or fields,\nor outside the 7-day window
   S --> L : InvalidEventException (not retried)
   L -> DLT : publish with error headers
 else valid
-  L -> S : process(event)
+  L -> A : assess(event)
+  A -> AG : event (service token)
+  AG -> AG : zero-shot triage +\nIsolationForest score
+  alt answered
+    AG --> A : urgency · category check · anomaly score
+  else unreachable or bad answer
+    A --> L : no assessment (event still stored)
+  end
+  L -> S : process(event, assessment)
   S -> PG : case_event exists for (tenant, eventId)?
   alt already processed
     S --> L : skip (logged)
@@ -26,7 +36,7 @@ else valid
     opt none
       S -> PG : insert disruption_case (maker: event-intake)
     end
-    S -> PG : insert case_event (unique tenant + eventId)
+    S -> PG : insert case_event with triage columns\n(unique tenant + eventId)
     note right: A parallel duplicate loses on the unique key;\nits transaction rolls back and it is skipped.
   end
 end

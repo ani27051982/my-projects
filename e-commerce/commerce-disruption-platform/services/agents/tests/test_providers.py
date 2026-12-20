@@ -1,10 +1,23 @@
 # Author: Animesh Kumar Dubey
 """Provider adapter tests with deterministic in-process API responses."""
 
+import sys
+
+import numpy as np
 import pytest
 from pydantic import BaseModel
 
-from app.providers import AIProviderError, OpenAIAdapter
+from app.providers import (
+    AIProviderError,
+    HuggingFaceEmbedder,
+    OpenAIAdapter,
+    OpenAIEmbedder,
+    ProviderConfigurationError,
+    _load_sentence_transformer,
+    build_embedder,
+    build_language_model,
+    configured_embedding_dimension,
+)
 
 
 class Reply(BaseModel):
@@ -78,3 +91,226 @@ def test_embed_returns_vector_and_sanitizes_errors(monkeypatch):
     instance._client.embeddings.create = lambda **kwargs: (_ for _ in ()).throw(RuntimeError())
     with pytest.raises(AIProviderError, match="Embedding provider request failed"):
         instance.embed("hello")
+
+
+# Split construction: chat model and embedder per provider.
+
+
+class RecordingClient:
+    """Fake OpenAI client that records the chat request and the constructor arguments."""
+
+    def __init__(self, content='{"answer":"ok"}', **kwargs):
+        self.kwargs = kwargs
+        self.requests = []
+        self.content = content
+        self.chat = self
+        self.completions = self
+        self.embeddings = FakeEmbeddings()
+
+    def create(self, **request):
+        self.requests.append(request)
+        message = type("Msg", (), {"content": self.content})()
+        return type("Response", (), {"choices": [type("Choice", (), {"message": message})()]})()
+
+
+def capture_clients(monkeypatch):
+    clients = []
+
+    def factory(**kwargs):
+        clients.append(RecordingClient(**kwargs))
+        return clients[-1]
+
+    monkeypatch.setattr("app.providers.OpenAI", factory)
+    return clients
+
+
+def clear_provider_env(monkeypatch):
+    for name in (
+        "OPENAI_API_KEY",
+        "LLM_PROVIDER",
+        "LLM_MODEL",
+        "VLLM_BASE_URL",
+        "VLLM_API_KEY",
+        "EMBEDDING_PROVIDER",
+        "EMBEDDING_MODEL",
+        "EMBEDDING_DIMENSION",
+        "EMBEDDING_DEVICE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_openai_chat_model_uses_json_mode_by_default(monkeypatch):
+    clear_provider_env(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    clients = capture_clients(monkeypatch)
+    model = build_language_model()
+    assert model.model_name == "gpt-4o-mini"
+    assert model.generate("s", "u", Reply) == Reply(answer="ok")
+    request = clients[0].requests[0]
+    assert request["response_format"] == {"type": "json_object"}
+    assert "extra_body" not in request
+    assert "base_url" not in clients[0].kwargs
+
+
+def test_vllm_model_needs_no_openai_key_and_sends_guided_json(monkeypatch):
+    clear_provider_env(monkeypatch)
+    monkeypatch.setenv("LLM_PROVIDER", "vllm")
+    monkeypatch.setenv("VLLM_BASE_URL", "http://vllm.unit:8000/v1")
+    clients = capture_clients(monkeypatch)
+    model = build_language_model()
+    assert model.model_name == "Qwen/Qwen2.5-7B-Instruct"
+    assert model.generate("system", "user", Reply) == Reply(answer="ok")
+    request = clients[0].requests[0]
+    assert request["extra_body"] == {"guided_json": Reply.model_json_schema()}
+    assert "response_format" not in request
+    assert "JSON Schema" in request["messages"][0]["content"]  # The prompt still carries it.
+    assert clients[0].kwargs["base_url"] == "http://vllm.unit:8000/v1"
+    assert clients[0].kwargs["api_key"] == "not-required"
+
+
+def test_vllm_uses_configured_model_and_key(monkeypatch):
+    clear_provider_env(monkeypatch)
+    monkeypatch.setenv("LLM_MODEL", "meta-llama/Llama-3.1-8B-Instruct")
+    monkeypatch.setenv("VLLM_BASE_URL", "http://vllm.unit:8000/v1")
+    monkeypatch.setenv("VLLM_API_KEY", "vllm-secret")
+    clients = capture_clients(monkeypatch)
+    model = build_language_model("vllm")
+    assert model.model_name == "meta-llama/Llama-3.1-8B-Instruct"
+    assert clients[0].kwargs["api_key"] == "vllm-secret"
+
+
+def test_vllm_requires_base_url(monkeypatch):
+    clear_provider_env(monkeypatch)
+    monkeypatch.setenv("LLM_PROVIDER", "vllm")
+    with pytest.raises(ProviderConfigurationError, match="VLLM_BASE_URL"):
+        build_language_model()
+
+
+@pytest.mark.parametrize("setting", [("LLM_PROVIDER", "anthropic"), ("EMBEDDING_PROVIDER", "x")])
+def test_unknown_providers_are_rejected(monkeypatch, setting):
+    clear_provider_env(monkeypatch)
+    monkeypatch.setenv(*setting)
+    with pytest.raises(ProviderConfigurationError, match="must be one of"):
+        build_language_model() if setting[0] == "LLM_PROVIDER" else build_embedder()
+
+
+def test_explicit_unknown_llm_provider_is_rejected():
+    with pytest.raises(ProviderConfigurationError, match="must be one of"):
+        build_language_model("mystery")
+
+
+def test_openai_embedder_is_built_from_environment(monkeypatch):
+    clear_provider_env(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    capture_clients(monkeypatch)
+    embedder = build_embedder()
+    assert isinstance(embedder, OpenAIEmbedder)
+    assert embedder.embed("hello") == [0.1, 0.2]
+
+
+def test_openai_embedder_requires_key(monkeypatch):
+    clear_provider_env(monkeypatch)
+    with pytest.raises(AIProviderError, match="not configured"):
+        build_embedder()
+
+
+class FakeSentenceModel:
+    def __init__(self, dimension=384, getter="get_sentence_embedding_dimension", fail=False):
+        self.dimension = dimension
+        self.fail = fail
+        self.calls = []
+        if getter:
+            setattr(self, getter, lambda: self.dimension)
+
+    def encode(self, text, normalize_embeddings, convert_to_numpy):
+        self.calls.append((text, normalize_embeddings, convert_to_numpy))
+        if self.fail:
+            raise RuntimeError("tokenizer exploded with private detail")
+        return np.full(self.dimension, 1 / np.sqrt(self.dimension))
+
+
+def test_huggingface_embedder_returns_normalized_vectors_without_openai(monkeypatch):
+    clear_provider_env(monkeypatch)
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "huggingface")
+    loaded = []
+    fake = FakeSentenceModel()
+    monkeypatch.setattr(
+        "app.providers._load_sentence_transformer",
+        lambda name, device: loaded.append((name, device)) or fake,
+    )
+    # The default dimension follows the provider: 384 for MiniLM.
+    assert configured_embedding_dimension() == 384
+    embedder = build_embedder()
+    assert isinstance(embedder, HuggingFaceEmbedder)
+    vector = embedder.embed("Carrier outage in the west")
+    assert len(vector) == 384
+    assert abs(sum(value * value for value in vector) - 1.0) < 1e-6
+    assert fake.calls[-1][1:] == (True, True)
+    assert embedder.dimension == 384
+    assert loaded == [("sentence-transformers/all-MiniLM-L6-v2", "cpu")]
+
+
+def test_build_embedder_uses_configured_huggingface_model_and_device(monkeypatch):
+    clear_provider_env(monkeypatch)
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "huggingface")
+    monkeypatch.setenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
+    monkeypatch.setenv("EMBEDDING_DIMENSION", "384")
+    monkeypatch.setenv("EMBEDDING_DEVICE", "cuda")
+    loaded = []
+    monkeypatch.setattr(
+        "app.providers._load_sentence_transformer",
+        lambda name, device: loaded.append((name, device)) or FakeSentenceModel(),
+    )
+    assert build_embedder().model_name == "BAAI/bge-small-en-v1.5"
+    assert loaded == [("BAAI/bge-small-en-v1.5", "cuda")]
+
+
+def test_huggingface_dimension_mismatch_fails_fast():
+    with pytest.raises(ProviderConfigurationError, match="EMBEDDING_DIMENSION=1536 does not match"):
+        HuggingFaceEmbedder(expected_dimension=1536, loader=lambda name, dev: FakeSentenceModel())
+
+
+@pytest.mark.parametrize("getter", ["get_embedding_dimension", None])
+def test_huggingface_dimension_is_probed_when_getter_differs(getter):
+    model = FakeSentenceModel(dimension=8, getter=getter)
+    embedder = HuggingFaceEmbedder("tiny", 8, loader=lambda name, device: model)
+    assert len(embedder.embed("x")) == 8
+
+
+def test_huggingface_embed_errors_are_sanitized():
+    model = FakeSentenceModel()
+    embedder = HuggingFaceEmbedder(loader=lambda name, device: model)
+    model.fail = True
+    with pytest.raises(AIProviderError, match="Embedding provider request failed") as error:
+        embedder.embed("hello")
+    assert "private detail" not in str(error.value)
+
+
+@pytest.mark.parametrize(("raw", "message"), [("abc", "integer"), ("0", "positive")])
+def test_embedding_dimension_must_be_a_positive_integer(monkeypatch, raw, message):
+    clear_provider_env(monkeypatch)
+    monkeypatch.setenv("EMBEDDING_DIMENSION", raw)
+    with pytest.raises(ProviderConfigurationError, match=message):
+        configured_embedding_dimension()
+
+
+def test_default_dimension_for_openai_is_unchanged(monkeypatch):
+    clear_provider_env(monkeypatch)
+    assert configured_embedding_dimension() == 1536
+
+
+def test_sentence_transformers_is_imported_lazily(monkeypatch):
+    class FakeModule:
+        class SentenceTransformer:
+            def __init__(self, name, device):
+                self.name, self.device = name, device
+
+    monkeypatch.setitem(sys.modules, "sentence_transformers", FakeModule)
+    model = _load_sentence_transformer("some/model", "cpu")
+    assert (model.name, model.device) == ("some/model", "cpu")
+
+
+def test_missing_sentence_transformers_gives_a_clear_error(monkeypatch):
+    monkeypatch.setitem(sys.modules, "sentence_transformers", None)
+    with pytest.raises(ProviderConfigurationError, match="requirements-ml.txt"):
+        _load_sentence_transformer("some/model", "cpu")

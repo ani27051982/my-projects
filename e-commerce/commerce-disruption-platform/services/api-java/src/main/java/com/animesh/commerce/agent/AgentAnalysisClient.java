@@ -36,6 +36,11 @@ public class AgentAnalysisClient {
         return post("/internal/v1/knowledge/documents", document);
     }
 
+    /** Triage and anomaly score for one operational event; advisory only. */
+    public Map<String, Object> assessEvent(Map<String, ?> event) {
+        return post("/internal/v1/events/assess", event);
+    }
+
     private Map<String, Object> post(String path, Map<String, ?> request) {
         if (serviceToken.isBlank()) throw new AgentUnavailableException();
         try {

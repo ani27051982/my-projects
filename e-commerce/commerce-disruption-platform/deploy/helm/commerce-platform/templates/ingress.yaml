@@ -6,7 +6,14 @@ metadata:
   name: {{ include "commerce-platform.fullname" . }}
   labels:
     {{- include "commerce-platform.labels" . | nindent 4 }}
-  {{- with .Values.ingress.annotations }}
+  {{- $annotations := deepCopy (.Values.ingress.annotations | default dict) }}
+  {{- if (((.Values.ingress.gke).managedCertificate).enabled) }}
+  {{- $_ := set $annotations "networking.gke.io/managed-certificates" (include "commerce-platform.fullname" .) }}
+  {{- end }}
+  {{- if (((.Values.ingress.gke).httpsRedirect).enabled) }}
+  {{- $_ := set $annotations "networking.gke.io/v1beta1.FrontendConfig" (include "commerce-platform.fullname" .) }}
+  {{- end }}
+  {{- with $annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}

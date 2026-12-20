@@ -21,7 +21,7 @@ from app.graph import (
     analyze_disruption,
     create_graph,
 )
-from app.risk import RiskScorer
+from app.risk import RiskModelUnavailableError, RiskScorer
 
 ALL_AGENTS = ["inventory", "fulfillment", "customer_impact"]
 
@@ -208,11 +208,14 @@ def test_agents_ask_and_answer_each_other_then_review_revise_and_synthesize():
     reviewed = [m.recipient for m in result.conversation if m.kind == "review"]
     assert reviewed == ["inventory", "customer_impact"]
     assert result.findings[2].summary == "customer_impact revise"
-    assert model.calls == [
-        "plan",
-        "inventory:investigate",
-        "fulfillment:investigate",
+    # The three specialists investigate in parallel, so their order within that step can vary.
+    assert model.calls[0] == "plan"
+    assert sorted(model.calls[1:4]) == [
         "customer_impact:investigate",
+        "fulfillment:investigate",
+        "inventory:investigate",
+    ]
+    assert model.calls[4:] == [
         "coordinate",
         "fulfillment:answer",
         "coordinate",
@@ -466,3 +469,85 @@ def test_limits_and_services_are_validated():
         WorkflowLimits(max_question_rounds=-1)
     with pytest.raises(ValueError, match="Runtime services"):
         create_graph(InMemorySaver(), None)
+
+
+class FakeForecaster:
+    def __init__(self):
+        self.calls = []
+
+    def predict(self, features):
+        self.calls.append(features)
+        return {"hours_until_stockout": {"p10": 4.0, "p50": 9.0, "p90": 20.0}}
+
+
+def test_forecast_tool_is_offered_to_inventory_and_fulfillment_only():
+    forecast_request = ToolRequest(
+        tool="forecast",
+        features={
+            "on_hand_units": 120.0,
+            "daily_demand_units": 300.0,
+            "warehouse_backlog_orders": 50.0,
+            "ignored_feature": 1.0,
+        },
+    )
+
+    def specialist(agent, mode, prompt):
+        if "Tool results:" in prompt:
+            return finding(f"{agent} used the forecast.")
+        return finding(tool_requests=[forecast_request])
+
+    forecaster = FakeForecaster()
+    model = ScriptedModel(specialist=specialist)
+    graph = create_graph(
+        InMemorySaver(),
+        {"model": model, "retriever": FakeRetriever(), "forecaster": forecaster},
+    )
+    result = analyze_disruption(graph, sample_request(), "run-forecast")
+    tools = {m.sender: m.content for m in result.conversation if m.kind == "tool"}
+    assert "'p50': 9.0" in tools["inventory"]
+    assert "'p50': 9.0" in tools["fulfillment"]
+    assert "incomplete or unavailable" in tools["customer_impact"]
+    assert len(forecaster.calls) == 2
+    assert forecaster.calls[0].on_hand_units == 120
+    assert isinstance(forecaster.calls[0].warehouse_backlog_orders, int)
+
+
+@pytest.mark.parametrize(
+    ("features", "message"),
+    [
+        ({"daily_demand_units": 10.0}, "missing features: on_hand_units"),
+        ({"on_hand_units": -5.0, "daily_demand_units": 10.0}, "must be finite"),
+        ({"on_hand_units": float("inf"), "daily_demand_units": 1.0}, "infinity"),
+    ],
+)
+def test_forecast_tool_reports_bad_inputs_instead_of_guessing(features, message):
+    def specialist(agent, mode, prompt):
+        if "Tool results:" in prompt:
+            assert message in prompt
+            return finding()
+        return finding(tool_requests=[ToolRequest(tool="forecast", features=features)])
+
+    model = ScriptedModel(plan=plan_for("inventory"), specialist=specialist)
+    graph = create_graph(
+        InMemorySaver(),
+        {"model": model, "retriever": FakeRetriever(), "forecaster": FakeForecaster()},
+    )
+    assert analyze_disruption(graph, sample_request(), "run-x").findings[0].status == "supported"
+
+
+def test_unavailable_risk_model_is_reported_as_a_tool_error():
+    class Unavailable:
+        def predict(self, features):
+            raise RiskModelUnavailableError("registry down at 10.0.0.9")
+
+    def specialist(agent, mode, prompt):
+        if "Tool results:" in prompt:
+            assert "risk model unavailable" in prompt
+            assert "10.0.0.9" not in prompt
+            return finding()
+        return finding(
+            tool_requests=[ToolRequest(tool="risk_score", features={"supplier_delay_hours": 4})]
+        )
+
+    model = ScriptedModel(plan=plan_for("inventory"), specialist=specialist)
+    assert run(model, risk_model=Unavailable()).findings[0].status == "supported"

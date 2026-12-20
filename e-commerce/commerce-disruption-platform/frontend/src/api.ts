@@ -21,6 +21,12 @@ export type CaseEvent = {
   summary: string;
   occurredAt: string;
   receivedAt: string;
+  /** Advisory ML triage from the agent service; null when the event was not assessed. */
+  urgency?: "urgent" | "routine" | "informational" | null;
+  triageCategory?: string | null;
+  triageCategoryMatches?: boolean | null;
+  anomalyScore?: number | null;
+  anomalous?: boolean | null;
 };
 export type ActionType = "reroute_inventory" | "split_shipment" | "substitute_sku" | "hold_for_review";
 export type DecisionBody = {

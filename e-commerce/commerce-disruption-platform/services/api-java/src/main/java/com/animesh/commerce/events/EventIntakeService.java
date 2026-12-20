@@ -65,6 +65,12 @@ public class EventIntakeService {
     /** Records the event once. Returns false when the same tenant and event id was already processed. */
     @Transactional
     public boolean process(OperationalEvent event) {
+        return process(event, null);
+    }
+
+    /** Same as {@link #process(OperationalEvent)}, also storing an advisory ML assessment when there is one. */
+    @Transactional
+    public boolean process(OperationalEvent event, EventAssessment assessment) {
         if (events.existsByTenantIdAndEventId(event.tenantId(), event.eventId())) return false;
         DisruptionCase target = event.correlationKey() == null || event.correlationKey().isBlank()
                 ? null
@@ -75,9 +81,11 @@ public class EventIntakeService {
                     event.disruptionType(), event.summary(), EVENT_MAKER, null, blankToNull(event.correlationKey())));
         }
         try {
-            events.saveAndFlush(new CaseEvent("event-" + UUID.randomUUID(), target.getId(), event.tenantId(),
+            CaseEvent entry = new CaseEvent("event-" + UUID.randomUUID(), target.getId(), event.tenantId(),
                     event.eventId(), event.source(), event.disruptionType(), event.entityId(), event.summary(),
-                    event.occurredAt()));
+                    event.occurredAt());
+            entry.applyAssessment(assessment);
+            events.saveAndFlush(entry);
         } catch (DataIntegrityViolationException duplicate) {
             // A parallel consumer stored the same event first; the transaction rolls back any new case.
             throw new DuplicateEventException();

@@ -1,0 +1,136 @@
+{{/* Author: Animesh Kumar Dubey */}}
+{{- if .Values.mlflow.enabled }}
+{{- $component := "mlflow" }}
+{{- $ctx := dict "root" $ "component" $component }}
+{{- $db := .Values.config.database }}
+{{- with .Values.mlflow }}
+# MLflow tracking server and model registry. The backend store is PostgreSQL; artifacts are
+# proxied to object storage with the pod's workload identity (--serve-artifacts).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "commerce-platform.componentName" $ctx }}
+  labels:
+    {{- include "commerce-platform.componentLabels" $ctx | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "commerce-platform.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "commerce-platform.componentLabels" $ctx | nindent 8 }}
+        {{- with .podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with include "commerce-platform.serviceAccountName" (dict "root" $ "component" $component "sa" .serviceAccount) }}
+      serviceAccountName: {{ . }}
+      {{- end }}
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .podSecurityContext | nindent 8 }}
+      containers:
+        - name: {{ $component }}
+          image: {{ printf "%s:%s" .image.repository (.image.tag | toString) | quote }}
+          imagePullPolicy: {{ .image.pullPolicy }}
+          command: ["mlflow", "server"]
+          # Kubernetes expands $(VAR) from the env below, so the password stays in the Secret.
+          args:
+            - --host=0.0.0.0
+            - --port=5000
+            - --backend-store-uri=$(MLFLOW_BACKEND_STORE_URI)
+            - --serve-artifacts
+            - --artifacts-destination={{ required "mlflow.artifactsDestination is required" .artifactsDestination }}
+            {{- range .extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 5000
+              protocol: TCP
+          env:
+            - name: HOME
+              value: /tmp
+            - name: MLFLOW_DISABLE_TELEMETRY
+              value: "true"
+            - name: DATABASE_USER
+              value: {{ $db.user | quote }}
+            - name: DATABASE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "commerce-platform.secretName" $ }}
+                  key: DATABASE_PASSWORD
+            - name: MLFLOW_BACKEND_STORE_URI
+              value: {{ printf "postgresql://$(DATABASE_USER):$(DATABASE_PASSWORD)@%s:%v/%s" $db.host $db.port .databaseName | quote }}
+            {{- with .extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 3
+          resources:
+            {{- toYaml .resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .securityContext | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+      {{- with .nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "commerce-platform.componentName" $ctx }}
+  labels:
+    {{- include "commerce-platform.componentLabels" $ctx | nindent 4 }}
+spec:
+  type: {{ .service.type }}
+  selector:
+    {{- include "commerce-platform.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .service.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}
+{{- end }}

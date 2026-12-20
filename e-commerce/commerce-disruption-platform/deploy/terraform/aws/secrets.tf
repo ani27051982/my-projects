@@ -1,0 +1,43 @@
+# Author: Animesh Kumar Dubey
+# Secrets Manager. Generated values are written straight into the secret store; the
+# OpenAI key is created empty and its value is set later by the owner (never in Terraform).
+# External Secrets Operator copies them into the Kubernetes Secret the chart reads.
+
+resource "random_password" "service_token" {
+  length  = 48
+  special = false
+}
+
+resource "random_password" "keycloak_admin" {
+  length  = 24
+  special = false
+}
+
+locals {
+  # Secrets whose value Terraform generates.
+  generated_secrets = {
+    "database-password"       = random_password.db.result
+    "service-token"           = random_password.service_token.result
+    "keycloak-admin-password" = random_password.keycloak_admin.result
+  }
+
+  # Secrets whose value the owner sets after apply (see the deployment guide).
+  owner_secrets = ["openai-api-key"]
+
+  secret_names = toset(concat(keys(local.generated_secrets), local.owner_secrets))
+}
+
+resource "aws_secretsmanager_secret" "this" {
+  for_each = local.secret_names
+
+  name                    = "${local.secret_prefix}/${each.key}"
+  description             = "Commerce platform ${each.key} (${var.environment})"
+  recovery_window_in_days = var.secret_recovery_window_days
+}
+
+resource "aws_secretsmanager_secret_version" "generated" {
+  for_each = toset(keys(local.generated_secrets))
+
+  secret_id     = aws_secretsmanager_secret.this[each.key].id
+  secret_string = local.generated_secrets[each.key]
+}

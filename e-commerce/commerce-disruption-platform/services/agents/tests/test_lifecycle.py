@@ -42,10 +42,17 @@ def test_lifespan_wires_checkpointer_provider_retriever_and_graph(monkeypatch):
 
     monkeypatch.setenv("DATABASE_URL", "postgresql://unit/db")
     monkeypatch.setattr(main.PostgresSaver, "from_conn_string", from_conn_string)
-    monkeypatch.setattr(main, "OpenAIAdapter", lambda: "provider")
+    monkeypatch.setattr(main, "build_language_model", lambda: "provider")
+    monkeypatch.setattr(main, "build_embedder", lambda: "embedder")
+    embedders = []
     monkeypatch.setattr(
-        main.KnowledgeRetriever, "from_environment", classmethod(lambda cls, emb: "retriever")
+        main.KnowledgeRetriever,
+        "from_environment",
+        classmethod(lambda cls, emb: embedders.append(emb) or "retriever"),
     )
+    warmed = []
+    monkeypatch.setattr(main.forecaster, "warm_up", lambda: warmed.append("forecaster"))
+    monkeypatch.setattr(main.event_triage, "warm_up", lambda: warmed.append("triage"))
     monkeypatch.setenv("MAX_AGENT_CALLS", "12")
     monkeypatch.setattr(
         main,
@@ -60,11 +67,15 @@ def test_lifespan_wires_checkpointer_provider_retriever_and_graph(monkeypatch):
             "model": "provider",
             "retriever": "retriever",
             "risk_model": main.risk_scorer,
+            "forecaster": main.forecaster,
         }
         assert limits.max_model_calls == 12
+        assert main.app.state.embedder == "embedder"
+    assert embedders == ["embedder"]  # The retriever gets the embedder, not the chat model.
+    assert warmed == ["forecaster", "triage"]
     assert opened == ["postgresql://unit/db"]
     assert saver.setup_called
-    for field in ("graph", "provider", "retriever"):
+    for field in ("graph", "provider", "retriever", "embedder"):
         delattr(main.app.state, field)
 
 
@@ -228,10 +239,12 @@ def test_lifespan_seeds_sample_knowledge_only_when_enabled(monkeypatch, flag, te
     monkeypatch.setenv("SEED_SAMPLE_KNOWLEDGE", flag)
     monkeypatch.setenv("SEED_TENANT", tenant)
     monkeypatch.setattr(main.PostgresSaver, "from_conn_string", from_conn_string)
-    monkeypatch.setattr(main, "OpenAIAdapter", lambda: "provider")
+    monkeypatch.setattr(main, "build_language_model", lambda: "provider")
+    monkeypatch.setattr(main, "build_embedder", lambda: "embedder")
     monkeypatch.setattr(
         main.KnowledgeRetriever, "from_environment", classmethod(lambda cls, emb: "retriever")
     )
+    monkeypatch.setattr(main.forecaster, "warm_up", lambda: None)
     monkeypatch.setattr(main, "create_graph", lambda *args: "graph")
     monkeypatch.setattr(
         main,
@@ -241,5 +254,5 @@ def test_lifespan_seeds_sample_knowledge_only_when_enabled(monkeypatch, flag, te
     with TestClient(main.app):
         pass
     assert seeded == [("retriever", tenant_id) for tenant_id in expected]
-    for field in ("graph", "provider", "retriever"):
+    for field in ("graph", "provider", "retriever", "embedder"):
         delattr(main.app.state, field)

@@ -215,6 +215,11 @@ def main() -> None:
         status, _, timeline = call("GET", f"{api}/api/v1/cases/{matching[0]['id']}/events", approver)
         check(status == 200 and len(timeline) == 1 and timeline[0].get("source") == "carrier",
               "the case timeline shows the event")
+        entry = timeline[0] if timeline else {}
+        check(entry.get("urgency") in {"urgent", "routine", "informational"}
+              and isinstance(entry.get("anomalous"), bool)
+              and isinstance(entry.get("anomalyScore"), (int, float)),
+              "the event carries the agent service's ML triage and anomaly score")
 
 
 if __name__ == "__main__":

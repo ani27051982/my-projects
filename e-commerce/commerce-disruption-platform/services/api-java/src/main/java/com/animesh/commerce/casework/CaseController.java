@@ -100,12 +100,16 @@ public class CaseController {
                 .orElseThrow(CaseNotFoundException::new);
         return events.findAllByTenantIdAndCaseIdOrderByOccurredAtAsc(tenant, caseId).stream()
                 .map(item -> new EventView(item.getEventId(), item.getEventType(), item.getSource(), item.getEntityId(),
-                        item.getSummary(), item.getOccurredAt(), item.getReceivedAt()))
+                        item.getSummary(), item.getOccurredAt(), item.getReceivedAt(), item.getTriageUrgency(),
+                        item.getTriageCategory(), item.getTriageCategoryMatches(), item.getAnomalyScore(),
+                        item.getAnomalous()))
                 .toList();
     }
 
+    /** Timeline entry; the triage and anomaly fields are advisory and null when the event was not assessed. */
     public record EventView(String eventId, String eventType, String source, String entityId, String summary,
-                            Instant occurredAt, Instant receivedAt) { }
+                            Instant occurredAt, Instant receivedAt, String urgency, String triageCategory,
+                            Boolean triageCategoryMatches, Double anomalyScore, Boolean anomalous) { }
 
     @GetMapping
     @PreAuthorize("hasAnyRole('OPS_ANALYST','INCIDENT_COMMANDER','APPROVER')")

@@ -35,11 +35,28 @@ export function Timeline({ caseId, loadEvents }: Props) {
                 <span className="source">{event.source}</span>
                 <strong>{event.eventType.replaceAll("_", " ")}</strong>
                 <p>{event.summary}</p>
+                <Assessment event={event} />
                 <small><time dateTime={event.occurredAt}>{new Date(event.occurredAt).toLocaleString()}</time> · {event.entityId}</small>
               </li>
             ))}
           </ol>
         )}
     </section>
+  );
+}
+
+/** Advisory ML signals for one event: zero-shot urgency, a category that disagrees with the source, and anomalies. */
+function Assessment({ event }: { event: CaseEvent }) {
+  if (!event.urgency) return null;
+  return (
+    <span className="assessment" aria-label="ML triage">
+      <span className={`tag urgency-${event.urgency}`}>{event.urgency}</span>
+      {event.triageCategoryMatches === false && event.triageCategory ? (
+        <span className="tag">reads like {event.triageCategory.replaceAll("_", " ")}</span>
+      ) : null}
+      {event.anomalous ? (
+        <span className="tag unusual">unusual{typeof event.anomalyScore === "number" ? ` ${Math.round(event.anomalyScore * 100)}%` : ""}</span>
+      ) : null}
+    </span>
   );
 }

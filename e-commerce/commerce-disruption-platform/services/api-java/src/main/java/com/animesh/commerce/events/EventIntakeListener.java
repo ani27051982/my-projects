@@ -13,16 +13,20 @@ import org.springframework.stereotype.Component;
 public class EventIntakeListener {
     private static final Logger LOG = LoggerFactory.getLogger(EventIntakeListener.class);
     private final EventIntakeService intake;
+    private final EventAssessor assessor;
 
-    public EventIntakeListener(EventIntakeService intake) {
+    public EventIntakeListener(EventIntakeService intake, EventAssessor assessor) {
         this.intake = intake;
+        this.assessor = assessor;
     }
 
     @KafkaListener(topics = "${commerce.events.topic}", groupId = "${commerce.events.group-id}")
     public void onEvent(String value) {
         OperationalEvent event = intake.parse(value);
+        // Assess outside the database transaction; a slow or missing agent service never blocks intake.
+        EventAssessment assessment = assessor.assess(event).orElse(null);
         try {
-            if (!intake.process(event)) LOG.info("Skipped already processed event {}", event.eventId());
+            if (!intake.process(event, assessment)) LOG.info("Skipped already processed event {}", event.eventId());
         } catch (EventIntakeService.DuplicateEventException duplicate) {
             LOG.info("Skipped event {} stored by a parallel consumer", event.eventId());
         }

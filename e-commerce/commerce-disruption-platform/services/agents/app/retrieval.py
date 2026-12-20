@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from qdrant_client import QdrantClient, models
 
 from app.domain import RetrievedEvidence
-from app.providers import Embedder
+from app.providers import Embedder, configured_embedding_dimension
 
 
 class KnowledgeRetriever:
@@ -28,7 +28,7 @@ class KnowledgeRetriever:
     def from_environment(cls, embedder: Embedder) -> KnowledgeRetriever:
         client = QdrantClient(url=os.getenv("QDRANT_URL", "http://localhost:6333"), timeout=5)
         collection = os.getenv("QDRANT_COLLECTION", "commerce_knowledge")
-        size = int(os.getenv("EMBEDDING_DIMENSION", "1536"))
+        size = configured_embedding_dimension()
         if not client.collection_exists(collection):
             client.create_collection(
                 collection_name=collection,

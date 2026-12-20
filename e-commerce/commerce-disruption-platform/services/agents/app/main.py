@@ -8,7 +8,8 @@ import hmac
 import logging
 import os
 from contextlib import asynccontextmanager
-from typing import Annotated
+from datetime import datetime
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
@@ -16,13 +17,16 @@ from langgraph.checkpoint.postgres import PostgresSaver
 from pydantic import BaseModel, ConfigDict, Field
 
 from app import telemetry
+from app.anomaly import AnomalyDetector
 from app.domain import DisruptionAnalysis, DisruptionRequest, SimulationRequest, SimulationResult
+from app.forecast import Forecaster, ForecastFeatures
 from app.graph import RuntimeServices, WorkflowLimits, analyze_disruption, create_graph
-from app.providers import AIProviderError, OpenAIAdapter
+from app.providers import AIProviderError, build_embedder, build_language_model
 from app.retrieval import KnowledgeRetriever
-from app.risk import RiskFeatures, RiskScorer
+from app.risk import RiskFeatures, RiskModelUnavailableError, RiskScorer
 from app.seed import seed_sample_knowledge
 from app.simulation import simulate
+from app.triage import KeywordTriage, build_triage
 
 
 @asynccontextmanager
@@ -33,9 +37,12 @@ async def lifespan(application: FastAPI):
         raise RuntimeError("DATABASE_URL must be configured")
     with PostgresSaver.from_conn_string(database_url) as checkpointer:
         checkpointer.setup()
-        application.state.provider = OpenAIAdapter()
+        # Chat model and embedder are built independently: LLM_PROVIDER=vllm with
+        # EMBEDDING_PROVIDER=huggingface needs no OpenAI key at all.
+        application.state.provider = build_language_model()
+        application.state.embedder = build_embedder()
         application.state.retriever = KnowledgeRetriever.from_environment(
-            application.state.provider
+            application.state.embedder
         )
         if os.getenv("SEED_SAMPLE_KNOWLEDGE", "").strip().lower() == "true":
             tenant_id = os.getenv("SEED_TENANT", "").strip() or "demo-retail"
@@ -45,7 +52,11 @@ async def lifespan(application: FastAPI):
             "model": application.state.provider,
             "retriever": application.state.retriever,
             "risk_model": risk_scorer,
+            "forecaster": forecaster,
         }
+        # Load or train models now so the first request after startup is not slow.
+        forecaster.warm_up()
+        event_triage.warm_up()
         limits = WorkflowLimits(max_model_calls=int(os.getenv("MAX_AGENT_CALLS", "24")))
         application.state.graph = create_graph(checkpointer, services, limits)
         yield
@@ -53,7 +64,11 @@ async def lifespan(application: FastAPI):
 
 app = FastAPI(title="Commerce Disruption Agent Service", version="0.1.0", lifespan=lifespan)
 logger = logging.getLogger("commerce.agents")
-risk_scorer = RiskScorer()
+risk_scorer = RiskScorer.from_environment()
+forecaster = Forecaster()
+event_triage = build_triage()
+anomaly_detector = AnomalyDetector()
+fallback_triage = KeywordTriage()
 TELEMETRY_ENABLED = telemetry.configure_telemetry(app)
 
 
@@ -109,6 +124,117 @@ def score_risk(
     except ValueError as error:
         raise HTTPException(
             status_code=422, detail={"code": "INVALID_RISK_FEATURES", "message": str(error)}
+        ) from error
+    except RiskModelUnavailableError as error:
+        raise HTTPException(
+            status_code=503, detail={"code": "RISK_MODEL_UNAVAILABLE", "retryable": True}
+        ) from error
+
+
+class ForecastRequest(BaseModel):
+    """Bounded operational features for one SKU at one site; no customer identifiers."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    on_hand_units: int = Field(ge=0, le=10_000_000)
+    daily_demand_units: int = Field(ge=0, le=10_000_000)
+    inbound_units: int = Field(default=0, ge=0, le=10_000_000)
+    inbound_eta_hours: float = Field(default=0.0, ge=0, le=8760)
+    supplier_delay_hours: float = Field(default=0.0, ge=0, le=8760)
+    carrier_delay_hours: float = Field(default=0.0, ge=0, le=8760)
+    warehouse_backlog_orders: int = Field(default=0, ge=0, le=10_000_000)
+    warehouse_daily_capacity_orders: int = Field(default=1_000, ge=0, le=10_000_000)
+
+
+@app.post("/internal/v1/forecasts")
+def forecast_stockout_and_delay(
+    body: ForecastRequest,
+    _: Annotated[None, Depends(require_service_token)],
+) -> dict[str, object]:
+    """P10/P50/P90 hours until stockout and delivery delay; advisory, synthetic baseline."""
+    try:
+        return forecaster.predict(ForecastFeatures(**body.model_dump()))
+    except ValueError as error:
+        raise HTTPException(
+            status_code=422, detail={"code": "INVALID_FORECAST_FEATURES", "message": str(error)}
+        ) from error
+
+
+class EventAssessmentRequest(BaseModel):
+    """One operational event as accepted by the Java intake; tenant comes from the event."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tenant_id: str = Field(min_length=1, max_length=100)
+    event_id: str = Field(min_length=1, max_length=120)
+    source: Literal["order", "inventory", "warehouse", "carrier", "supplier"]
+    disruption_type: Literal[
+        "supplier_delay", "carrier_outage", "warehouse_backlog", "inventory_shortage"
+    ]
+    entity_id: str = Field(min_length=1, max_length=120)
+    summary: str = Field(min_length=1, max_length=4_000)
+    occurred_at: datetime
+
+
+class TriageAssessment(BaseModel):
+    urgency: Literal["urgent", "routine", "informational"]
+    urgency_score: float = Field(ge=0.0, le=1.0)
+    category: Literal[
+        "supplier_delay", "carrier_outage", "warehouse_backlog", "inventory_shortage", "other"
+    ]
+    category_score: float = Field(ge=0.0, le=1.0)
+    category_matches_declared: bool
+    provider: str
+    model: str
+
+
+class AnomalyAssessment(BaseModel):
+    score: float = Field(ge=0.0, le=1.0)
+    is_anomaly: bool
+    model: str
+
+
+class EventAssessment(BaseModel):
+    triage: TriageAssessment
+    anomaly: AnomalyAssessment
+
+
+@app.post("/internal/v1/events/assess", response_model=EventAssessment)
+def assess_event(
+    body: EventAssessmentRequest,
+    _: Annotated[None, Depends(require_service_token)],
+) -> EventAssessment:
+    """Triage and anomaly hints for intake; advisory only and safe to call best effort."""
+    try:
+        try:
+            triage = TriageAssessment(**event_triage.classify(body.summary, body.disruption_type))
+        except Exception:  # A misbehaving classifier must not block intake.
+            logger.warning("Triage provider failed; using keyword rules")
+            triage = TriageAssessment(
+                **fallback_triage.classify(body.summary, body.disruption_type)
+            )
+        anomaly = AnomalyAssessment(
+            **anomaly_detector.assess(
+                body.tenant_id,
+                body.event_id,
+                body.source,
+                body.disruption_type,
+                body.entity_id,
+                body.summary,
+                body.occurred_at,
+            )
+        )
+        return EventAssessment(triage=triage, anomaly=anomaly)
+    except Exception as error:
+        correlation_id = str(uuid4())
+        logger.exception("Event assessment failed; correlation_id=%s", correlation_id)
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "EVENT_ASSESSMENT_UNAVAILABLE",
+                "correlation_id": correlation_id,
+                "retryable": True,
+            },
         ) from error
 
 

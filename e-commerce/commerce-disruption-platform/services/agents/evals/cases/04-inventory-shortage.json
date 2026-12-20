@@ -1,0 +1,63 @@
+{
+  "id": "04-inventory-shortage",
+  "description": "A fast seller is about to stock out at DC-1.",
+  "request": {
+    "tenant_id": "eval-retail",
+    "event_id": "eval-evt-004",
+    "disruption_type": "inventory_shortage",
+    "summary": "SKU-400 will stock out at DC-1 within a day.",
+    "affected_skus": [
+      "SKU-400"
+    ],
+    "region": "west",
+    "signals": [
+      {
+        "source": "inventory",
+        "entity_id": "DC-1:SKU-400",
+        "description": "Stock below one day of coverage.",
+        "observed_at": "2026-12-19T10:00:00Z",
+        "attributes": {
+          "on_hand_units": 120,
+          "daily_demand_units": 300
+        }
+      }
+    ]
+  },
+  "knowledge": [
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "eval-inventory-policy",
+      "title": "Inventory transfer policy (synthetic)",
+      "category": "inventory_policy",
+      "text": "Synthetic evaluation policy. When a distribution centre falls below one day of stock coverage, planners may transfer spare stock from another centre that stays above half a day of its own demand. Transfers above 500 units need approval from the regional inventory lead."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "eval-substitution-policy",
+      "title": "Substitution policy (synthetic)",
+      "category": "substitution_policy",
+      "text": "Synthetic evaluation policy. An approved equivalent SKU may be offered as a substitute at the same or a lower price, and the customer must accept it before it ships."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "eval-customer-care",
+      "title": "Delay communication policy (synthetic)",
+      "category": "customer_care_policy",
+      "text": "Synthetic evaluation policy. Customers whose delivery promise will be missed get a proactive notice with the new estimate; goodwill credits need a team lead's approval."
+    }
+  ],
+  "policy": {
+    "allowed_actions": [
+      "reroute_inventory",
+      "substitute_sku",
+      "hold_for_review"
+    ],
+    "max_recommendation_cost": 5000
+  },
+  "expected": {
+    "specialists": [
+      "inventory"
+    ],
+    "status": "recommendations_ready"
+  }
+}

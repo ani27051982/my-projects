@@ -1,0 +1,173 @@
+# Author: Animesh Kumar Dubey
+# Values for Amazon EKS, provisioned by deploy/terraform/aws. Use together with the chart
+# defaults:  helm upgrade --install commerce-platform deploy/helm/commerce-platform \
+#              -n commerce -f deploy/helm/commerce-platform/values-aws.yaml
+# Replace every <placeholder> with the matching `terraform output` (see docs/07-cloud-deployment.md).
+# Nothing here is a secret: secrets come from AWS Secrets Manager through External Secrets.
+#
+# Cluster prerequisites: AWS Load Balancer Controller, External Secrets Operator, metrics-server
+# (EKS add-on), and the NVIDIA device plugin when the GPU node group is on.
+
+# Workload identity is EKS Pod Identity: Terraform binds an IAM role to each
+# <namespace>/<service account> pair, so the service accounts need no annotations.
+
+secrets:
+  existingSecret: commerce-secrets
+
+externalSecrets:
+  enabled: true
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: aws-secrets-manager
+  clusterSecretStore:
+    create: true
+    name: aws-secrets-manager
+    # No auth block: the External Secrets controller gets credentials from its Pod Identity role.
+    provider:
+      aws:
+        service: SecretsManager
+        region: eu-west-1                                # terraform output region
+  # remoteKey = terraform output secret_names (prefix <project_name>/<environment>/).
+  data:
+    - secretKey: DATABASE_PASSWORD
+      remoteKey: commerce/dev/database-password
+    - secretKey: SERVICE_TOKEN
+      remoteKey: commerce/dev/service-token
+    - secretKey: OPENAI_API_KEY
+      remoteKey: commerce/dev/openai-api-key
+
+config:
+  database:
+    host: <db_endpoint>                                  # terraform output db_endpoint
+    port: 5432
+    name: commerce
+    user: commerce
+  # ElastiCache Serverless for Valkey always uses TLS (rediss://).
+  redisUrl: <redis_url>                                  # terraform output redis_url (rediss://...:6379)
+  kafkaBootstrapServers: <kafka_bootstrap_servers>       # terraform output kafka_bootstrap_servers
+  # Official Qdrant Helm chart in namespace "qdrant", or a Qdrant Cloud URL.
+  qdrantUrl: http://qdrant.qdrant.svc.cluster.local:6333
+  oidc:
+    # The "iss" of tokens browsers get: Keycloak's public URL.
+    issuerUri: https://sso.example.com/realms/commerce
+    # Signing keys over the cluster network (Keycloak Operator service in namespace "keycloak").
+    jwkSetUri: http://keycloak-service.keycloak.svc.cluster.local:8080/realms/commerce/protocol/openid-connect/certs
+  # OpenTelemetry Collector (or ADOT) that forwards to X-Ray/CloudWatch and Amazon Managed Prometheus.
+  otelExporterOtlpEndpoint: http://otel-collector.observability.svc.cluster.local:4318
+
+apiJava:
+  replicaCount: 2
+  image:
+    repository: <registry_url>/commerce/api-java         # terraform output registry_url
+    tag: "0.1.0"
+  corsAllowedOrigins: https://commerce.example.com
+  # The API image carries the MSK IAM auth library, so event intake works with the settings below.
+  eventsEnabled: true
+  serviceAccount:
+    create: true
+    name: commerce-api                                   # bound to the api-java IAM role
+  service:
+    annotations:
+      alb.ingress.kubernetes.io/healthcheck-path: /actuator/health/readiness
+  # MSK Serverless accepts only IAM authentication, through the
+  # software.amazon.msk:aws-msk-iam-auth library that the API image includes.
+  extraEnv:
+    - name: SPRING_KAFKA_SECURITY_PROTOCOL
+      value: SASL_SSL
+    - name: SPRING_KAFKA_PROPERTIES_SASL_MECHANISM
+      value: AWS_MSK_IAM
+    - name: SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG
+      value: software.amazon.msk.auth.iam.IAMLoginModule required;
+    - name: SPRING_KAFKA_PROPERTIES_SASL_CLIENT_CALLBACK_HANDLER_CLASS
+      value: software.amazon.msk.auth.iam.IAMClientCallbackHandler
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 5
+  pdb:
+    enabled: true
+
+agentService:
+  image:
+    repository: <registry_url>/commerce/agent-service    # built with --build-arg INSTALL_ML=true
+    tag: "0.1.0"
+  serviceAccount:
+    create: true
+    name: commerce-agent                                 # bound to the agent-service IAM role
+  seedSampleKnowledge: true
+  seedTenant: demo-retail
+  # Managed LLM by default (OpenAI key in Secrets Manager). Self-hosted option: set
+  # ai.llmProvider=vllm, llmModel=Qwen/Qwen2.5-7B-Instruct, vllm.enabled=true and
+  # enable_gpu_pool=true in Terraform.
+  llmModel: gpt-4o-mini
+  # Open embeddings (sentence-transformers, 384 dimensions) run inside the pod.
+  embeddingModel: sentence-transformers/all-MiniLM-L6-v2
+  embeddingDimension: 384
+  ai:
+    llmProvider: openai
+    embeddingProvider: huggingface
+    triageProvider: huggingface
+    riskModelUri: models:/commerce-risk-model/1
+  modelCache:
+    enabled: true
+  resources:
+    requests:
+      cpu: 500m
+      memory: 2Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+  autoscaling:
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 3
+
+frontend:
+  replicaCount: 2
+  image:
+    # Built with VITE_API_URL=https://commerce.example.com and VITE_OIDC_URL=https://sso.example.com
+    repository: <registry_url>/commerce/frontend
+    tag: "0.1.0"
+  service:
+    annotations:
+      alb.ingress.kubernetes.io/healthcheck-path: /
+  pdb:
+    enabled: true
+
+# Off by default: needs enable_gpu_pool=true (g6.xlarge, one NVIDIA L4) and the device plugin.
+vllm:
+  enabled: false
+  model: Qwen/Qwen2.5-7B-Instruct
+  maxModelLen: 8192
+
+mlflow:
+  enabled: true
+  image:
+    repository: <registry_url>/commerce/mlflow           # built from deploy/mlflow/Dockerfile
+    tag: "3.18.0"
+  artifactsDestination: s3://<mlflow_bucket>/artifacts   # terraform output mlflow_bucket
+  serviceAccount:
+    create: true
+    name: commerce-mlflow                                # bound to the mlflow IAM role
+  extraEnv:
+    - name: AWS_DEFAULT_REGION
+      value: eu-west-1
+
+# AWS Load Balancer Controller: an internet-facing ALB that sends traffic straight to pod IPs.
+# The controller finds the ACM certificate whose name matches the TLS host.
+ingress:
+  enabled: true
+  className: alb
+  host: commerce.example.com
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    # Optional: attach an AWS WAF web ACL.
+    # alb.ingress.kubernetes.io/wafv2-acl-arn: arn:aws:wafv2:<region>:<account>:regional/webacl/<name>/<id>
+  tls:
+    - hosts:
+        - commerce.example.com

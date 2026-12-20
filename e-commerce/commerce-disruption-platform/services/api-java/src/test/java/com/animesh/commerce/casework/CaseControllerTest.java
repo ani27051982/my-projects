@@ -196,10 +196,21 @@ class CaseControllerTest {
         when(repository.findById("case-1")).thenReturn(Optional.of(
                 new DisruptionCase("case-1", "tenant-a", "carrier_outage", "Hub", "event-intake")));
         Instant at = Instant.parse("2026-12-20T05:00:00Z");
+        CaseEvent assessed = new CaseEvent("e2", "case-1", "tenant-a", "evt-2", "carrier", "carrier_outage", "hub-7",
+                "Hub flooded", at.plusSeconds(60));
+        assessed.applyAssessment(new com.animesh.commerce.events.EventAssessment(
+                "urgent", "carrier_outage", true, 0.91, true, "keyword + iforest"));
         when(events.findAllByTenantIdAndCaseIdOrderByOccurredAtAsc("tenant-a", "case-1")).thenReturn(List.of(
-                new CaseEvent("e1", "case-1", "tenant-a", "evt-1", "carrier", "carrier_outage", "hub-7", "Hub closed", at)));
+                new CaseEvent("e1", "case-1", "tenant-a", "evt-1", "carrier", "carrier_outage", "hub-7", "Hub closed", at),
+                assessed));
         var timeline = controller.timeline("case-1", jwt("tenant-a", "analyst"));
-        assertEquals(1, timeline.size());
+        assertEquals(2, timeline.size());
+        assertEquals(null, timeline.get(0).urgency());
+        assertEquals("urgent", timeline.get(1).urgency());
+        assertEquals("carrier_outage", timeline.get(1).triageCategory());
+        assertEquals(true, timeline.get(1).triageCategoryMatches());
+        assertEquals(0.91, timeline.get(1).anomalyScore());
+        assertEquals(true, timeline.get(1).anomalous());
         assertEquals("evt-1", timeline.get(0).eventId());
         assertEquals("carrier_outage", timeline.get(0).eventType());
         assertEquals("carrier", timeline.get(0).source());

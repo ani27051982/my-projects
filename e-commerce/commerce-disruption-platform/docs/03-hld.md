@@ -2,7 +2,7 @@
 
 # High-Level Design
 
-> Everything in this design is built and tested except deployment to a managed cloud (EKS, GKE or AKS). See [What is built](../README.md#what-is-built) in the README.
+> Everything in this design is built and tested. The cloud setup for AWS, Azure and GCP is written and checked in CI but has never been applied to a real cloud account; see the [cloud deployment guide](07-cloud-deployment.md). See [What is built](../README.md#what-is-built) and [Planned work](../README.md#planned-work) in the README.
 
 ## Diagram
 
@@ -20,7 +20,8 @@ The platform is a decision-support layer over synthetic or explicitly authorized
 2. **Ingress and Identity** — TLS edge; Keycloak OIDC; Java validates issuer, audience, tenant, role, and resource scope on every protected request.
 3. **Commerce Case API (Java)** — event intake, case lifecycle, tenant authorization, idempotency, policy evaluation, approval workflow, audit persistence, and calls to the Python AI service.
 4. **Event Backbone (Kafka)** — versioned order, inventory, shipment, supplier, and case events with schema validation, retry policy, and dead-letter topics.
-5. **AI Workflow Service (Python)** — LangGraph supervisor and specialists; ML inference; LLM provider adapter; RAG orchestration; structured findings and recommendation synthesis.
+5. **AI Workflow Service (Python)** — LangGraph supervisor and specialists; ML inference (risk with SHAP, stockout and delay forecaster, event anomaly detector, zero-shot event triage); LLM provider adapter (OpenAI or an open model on vLLM); embeddings (OpenAI or Hugging Face sentence-transformers); RAG orchestration; structured findings and recommendation synthesis.
+   - **Model operations** — MLflow tracking and model registry for the scikit-learn models, and an evaluation suite that scores agent runs on fixed cases in CI.
 6. **Knowledge Ingestion** — document parsing, classification, versioning, chunking, embedding, and Qdrant upsert. Ingestion is separately authorized and auditable.
 7. **Simulation Service** — deterministic replay of inventory transfer, order reroute, substitute SKU, or split-shipment proposals against a synthetic digital twin.
 8. **Data stores** — PostgreSQL for cases and durable decisions; Qdrant for scoped embeddings and source metadata; Redis for short-lived cache/dedup; object storage for source documents and immutable evidence exports.
@@ -36,7 +37,7 @@ The platform is a decision-support layer over synthetic or explicitly authorized
 ## End-to-end flow
 
 1. A versioned event reaches the Java API or Kafka intake consumer.
-2. Java validates identity, tenant, schema, idempotency, and payload limits; stores the case and event reference.
+2. Java validates identity, tenant, schema, idempotency, and payload limits; asks the AI service to triage the event (urgency, category check, anomaly score) on a best-effort basis; stores the case, the event reference and the advisory triage.
 3. The workflow service loads authorized order and supply snapshots and calculates a baseline ML risk score.
 4. The supervisor delegates bounded tasks to domain agents; each calls relevant read-only tools and tenant-filtered RAG.
 5. The coordinator synthesizes findings, confidence, assumptions, conflicts, and citations.

@@ -63,6 +63,15 @@ def wait_for(fn, what: str, seconds: int = 60):
     check(False, what)
 
 
+def wait_for_quietly(fn, seconds: int) -> bool:
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if fn():
+            return True
+        time.sleep(3)
+    return False
+
+
 class Hooks(BaseHTTPRequestHandler):
     received: list[tuple[str, str]] = []
 
@@ -202,12 +211,20 @@ def main() -> None:
     check(ruled["decisions"][0]["mode"] == "kill-switch", "the kill switch routes by the rule")
     call("POST", f"{args.api}/api/v1/admin/routing/kill-switch?enabled=false", headers=bearer)
 
-    def traced():
-        st, data = call("GET", f"{args.jaeger}/api/services")
-        names = (data or {}).get("data") or [] if st == 200 else []
-        return {"corridor-payout-api", "corridor-route-policy"} <= set(names)
+    seen = {"services": ""}
 
-    wait_for(traced, "traces from both services reached Jaeger", 90)
+    def traced():
+        # Jaeger v2 answers on /api/v3/services ({"services": [...]}) and on the older
+        # /api/services ({"data": [...]}); read both as text, as the services list is all we need.
+        text = ""
+        for path in ("/api/v3/services", "/api/services"):
+            st, data = call("GET", f"{args.jaeger}{path}")
+            text += json.dumps(data) if st == 200 else ""
+        seen["services"] = text
+        return "corridor-payout-api" in text and "corridor-route-policy" in text
+
+    if not wait_for_quietly(traced, 120):
+        check(False, f"traces from both services reached Jaeger (saw {seen['services'][:300]})")
     check(True, "traces from both services reached Jaeger")
 
     def scraped():

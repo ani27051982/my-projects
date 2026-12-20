@@ -41,7 +41,7 @@ spec:
             - {name: KAFKA_SECURITY_PROTOCOL, value: {{ $.Values.config.kafka.securityProtocol | quote }}}
             - {name: KAFKA_SASL_MECHANISM, value: {{ $.Values.config.kafka.saslMechanism | quote }}}
             {{- if $.Values.config.kafka.saslFromSecret }}
-            {{- range $key := list "KAFKA_SASL_USERNAME" "KAFKA_SASL_PASSWORD" "KAFKA_SASL_JAAS_CONFIG" }}
+            {{- range $key := list "KAFKA_SASL_USERNAME" "KAFKA_SASL_PASSWORD" }}
             - name: {{ $key }}
               valueFrom: {secretKeyRef: {name: {{ include "corridor.secretName" $ }}, key: {{ $key }}}}
             {{- end }}

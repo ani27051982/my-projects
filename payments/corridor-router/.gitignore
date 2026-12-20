@@ -1,0 +1,11 @@
+# Author: Animesh Kumar Dubey
+.env
+target/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+*.egg-info/
+.venv/
+*.py[cod]

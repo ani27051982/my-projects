@@ -1,0 +1,29 @@
+// Author: Animesh Kumar Dubey
+package com.animesh.payments.api;
+
+import com.animesh.payments.payout.PayoutService.NewPayout;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+import java.math.BigDecimal;
+
+/** Body of POST /api/v1/payouts. */
+public record PayoutRequest(
+        @NotNull @DecimalMin("1.00") @DecimalMax("10000000.00") @Digits(integer = 10, fraction = 2)
+        BigDecimal amount,
+        @NotNull @Pattern(regexp = "[A-Z]{3}") String sourceCurrency,
+        @NotNull @Pattern(regexp = "[A-Z]{3}") String targetCurrency,
+        @Pattern(regexp = "[A-Z_]{2,16}") String purpose,
+        @Pattern(regexp = "STANDARD|GOLD|PLATINUM") String merchantTier,
+        @NotBlank @Size(max = 140) String beneficiaryName,
+        @NotBlank @Size(max = 64) @Pattern(regexp = "[A-Za-z0-9-]+") String beneficiaryAccount) {
+
+    NewPayout toCommand() {
+        return new NewPayout(amount, sourceCurrency, targetCurrency, purpose,
+                merchantTier == null ? "STANDARD" : merchantTier, beneficiaryName.strip(), beneficiaryAccount);
+    }
+}

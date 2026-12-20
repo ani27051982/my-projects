@@ -1,0 +1,78 @@
+# Author: Animesh Kumar Dubey
+# Local stack: PostgreSQL, the route policy service and the Java payout API.
+# The vLLM server is optional and starts only with: docker compose --profile gpu up
+services:
+  # Author: Animesh Kumar Dubey
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: corridor
+      POSTGRES_USER: corridor
+      POSTGRES_PASSWORD: corridor-local-only
+    ports: ["5434:5432"]
+    volumes: ["postgres-data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U corridor -d corridor"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Author: Animesh Kumar Dubey
+  route-policy:
+    build: ./services/route-policy
+    environment:
+      ROUTING_KILL_SWITCH: ${ROUTING_KILL_SWITCH:-false}
+      REASON_NORMALISER: ${REASON_NORMALISER:-rules}
+      VLLM_URL: http://vllm:8000
+      VLLM_MODEL: Qwen/Qwen2.5-7B-Instruct-AWQ
+    ports: ["8000:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Author: Animesh Kumar Dubey
+  payout-api:
+    build: ./services/payout-api-java
+    environment:
+      JDBC_DATABASE_URL: jdbc:postgresql://postgres:5432/corridor
+      DATABASE_USER: corridor
+      DATABASE_PASSWORD: corridor-local-only
+      ROUTE_POLICY_URL: http://route-policy:8000
+      # Adds a merchant key from .env; map keys cannot come from a plain environment variable.
+      SPRING_APPLICATION_JSON: '{"corridor":{"security":{"api-keys":{"${MERCHANT_API_KEY:-local-demo-key}":"${MERCHANT_ID:-merchant-demo}"}}}}'
+    ports: ["8080:8080"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      route-policy:
+        condition: service_healthy
+    healthcheck:
+      # The JRE image has no curl, so bash's /dev/tcp asks the health endpoint directly.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8080 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  # Author: Animesh Kumar Dubey
+  # Optional: an OpenAI-compatible vLLM server for the reason normaliser. Needs an NVIDIA GPU.
+  vllm:
+    profiles: ["gpu"]
+    image: vllm/vllm-openai:v0.8.5
+    command: ["--model", "Qwen/Qwen2.5-7B-Instruct-AWQ", "--quantization", "awq", "--max-model-len", "4096",
+              "--enable-prefix-caching"]
+    ports: ["8001:8000"]
+    volumes: ["hf-cache:/root/.cache/huggingface"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+volumes:
+  postgres-data:
+  hf-cache:

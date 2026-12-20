@@ -1,0 +1,37 @@
+{
+  "version": "bandit-20261220041600",
+  "catalog_version": "2026-12-v1",
+  "rows": 20000,
+  "train_rows": 16000,
+  "test_rows": 4000,
+  "trained_at": "2026-12-20T04:16:06+00:00",
+  "train": {
+    "noise_var": 0.08224033074204153,
+    "embedding_dim": 32
+  },
+  "final_train_loss": 0.47953,
+  "offline_estimates": {
+    "candidate": {
+      "ips": 0.39279,
+      "snips": 0.38848,
+      "dr": 0.39408,
+      "dr_low": 0.37789,
+      "dr_high": 0.40932
+    },
+    "static_rule": {
+      "ips": 0.34667,
+      "snips": 0.35619,
+      "dr": 0.35554,
+      "dr_low": 0.3429,
+      "dr_high": 0.3683
+    }
+  },
+  "logging_policy_value": 0.28961,
+  "simulator_truth": {
+    "candidate": 0.38768,
+    "static_rule": 0.35509,
+    "logging_policy": 0.29297,
+    "oracle": 0.40224
+  },
+  "promote": true
+}

@@ -1,0 +1,52 @@
+# Author: Animesh Kumar Dubey
+server:
+  port: ${SERVER_PORT:8080}
+spring:
+  application:
+    name: corridor-payout-api
+  datasource:
+    url: ${JDBC_DATABASE_URL:jdbc:postgresql://localhost:5434/corridor}
+    username: ${DATABASE_USER:corridor}
+    password: ${DATABASE_PASSWORD:corridor-local-only}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate.default_schema: payouts
+  flyway:
+    enabled: true
+    default-schema: payouts
+    schemas: [payouts]
+    create-schemas: true
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+corridor:
+  security:
+    # A merchant API key for local runs only. Map keys are not resolved from placeholders, so
+    # other keys come from SPRING_APPLICATION_JSON (see docker-compose.yml) or a secret store.
+    api-keys:
+      local-demo-key: merchant-demo
+  policy:
+    base-url: ${ROUTE_POLICY_URL:http://localhost:8000}
+    timeout: ${ROUTE_POLICY_TIMEOUT:800ms}
+  routing:
+    max-attempts: 3
+  compliance:
+    # Illustrative test entries only; a real deployment loads official sanctions lists.
+    sanctioned-names:
+      - "Blocked Test Person"
+      - "Sanctioned Trading LLC"
+    corridor-limits:
+      INR-EUR: 250000
+      INR-USD: 250000
+      INR-GBP: 200000
+      INR-AED: 150000
+      INR-SGD: 150000
+    purpose-required-above: 10000
+    purposes: [FAMILY, SALARY, TRADE, EDUCATION, OTHER]
+  simulation:
+    seed: 42

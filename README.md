@@ -3,6 +3,7 @@
 # My Projects
 
 [![commerce-disruption-platform](https://github.com/ani27051982/my-projects/actions/workflows/commerce-disruption-platform.yml/badge.svg?branch=main)](https://github.com/ani27051982/my-projects/actions/workflows/commerce-disruption-platform.yml)
+[![corridor-router](https://github.com/ani27051982/my-projects/actions/workflows/corridor-router.yml/badge.svg?branch=main)](https://github.com/ani27051982/my-projects/actions/workflows/corridor-router.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Production-style projects grouped by industry domain. Each project lives in its own folder with its own README, tests, CI workflow, 90% line-coverage gate and live coverage badges.
@@ -12,8 +13,9 @@ Production-style projects grouped by industry domain. Each project lives in its 
 | Domain | Projects |
 |---|---|
 | [E-commerce](e-commerce/README.md) | [Commerce Disruption Intelligence & Recovery Platform](e-commerce/commerce-disruption-platform/README.md) |
+| [Payments](payments/README.md) | [Corridor Router: learned routing for cross-border payouts](payments/corridor-router/README.md) |
 
-More domains, such as payments, healthcare, aviation and cards, will be added here as their projects land.
+More domains, such as cards, healthcare, aviation and education, will be added here as their projects land.
 
 ## Repository layout
 
@@ -21,6 +23,8 @@ More domains, such as payments, healthcare, aviation and cards, will be added he
 my-projects/
 ├── e-commerce/                          # domain folder with its own README
 │   └── commerce-disruption-platform/    # one project: code, tests, docs, Docker setup
+├── payments/
+│   └── corridor-router/                 # contextual-bandit payout routing: Java, PyTorch, NumPy, vLLM
 └── .github/
     ├── workflows/                       # one CI workflow per project, filtered to its folder
     └── scripts/                         # shared coverage-gate and badge tooling

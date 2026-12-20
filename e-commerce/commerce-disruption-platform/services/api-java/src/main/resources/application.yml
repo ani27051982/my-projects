@@ -12,8 +12,15 @@ spring:
     hibernate:
       ddl-auto: validate
     open-in-view: false
+    properties:
+      hibernate.default_schema: commerce
   flyway:
     enabled: true
+    # The API owns the "commerce" schema. The agent service keeps its LangGraph checkpoint
+    # tables in "public" of the same database, so the two never collide.
+    default-schema: commerce
+    schemas: [commerce]
+    create-schemas: true
   data:
     redis:
       url: ${REDIS_URL:redis://localhost:6379/0}

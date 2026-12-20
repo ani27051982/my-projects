@@ -9,7 +9,7 @@ skinparam class {
 }
 title LLD: data model
 
-package "PostgreSQL · owned by the Java API (Flyway)" #dff7ef {
+package "PostgreSQL schema commerce · owned by the Java API (Flyway)" #dff7ef {
   class disruption_case <<table>> {
     id : varchar(80) <<PK>>
     tenant_id : varchar(100)
@@ -57,7 +57,7 @@ package "PostgreSQL · owned by the Java API (Flyway)" #dff7ef {
   }
 }
 
-package "PostgreSQL · owned by LangGraph" #dff7ef {
+package "PostgreSQL schema public · owned by LangGraph" #dff7ef {
   class "checkpoints and writes" as cp <<tables>> {
     thread_id = commerce-<hash>-<run>
     graph state per step

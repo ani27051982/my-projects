@@ -1,0 +1,4 @@
+# Author: Animesh Kumar Dubey
+# Optional: the Hugging Face reason model (REASON_NORMALISER=hf). Install PyTorch from the CPU index.
+torch>=2.5,<3
+transformers>=4.46,<6

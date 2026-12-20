@@ -1,4 +1,10 @@
 # Author: Animesh Kumar Dubey
+import os
+
+# MLflow must not send usage data from tests.
+os.environ.setdefault("MLFLOW_DISABLE_TELEMETRY", "true")
+os.environ.setdefault("DO_NOT_TRACK", "true")
+os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
 from pathlib import Path
 
 import pytest

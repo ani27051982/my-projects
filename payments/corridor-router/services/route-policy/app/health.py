@@ -84,6 +84,9 @@ class HealthMonitor:
         with self._lock:
             return self._routes.get(route_id, RouteHealth(route_id))
 
+    def lookup(self, route_ids: list[str]) -> dict[str, RouteHealth]:
+        return {r: self.get(r) for r in route_ids}
+
     def snapshot(self) -> list[dict]:
         with self._lock:
             return [h.as_dict() for h in sorted(self._routes.values(), key=lambda r: r.route_id)]

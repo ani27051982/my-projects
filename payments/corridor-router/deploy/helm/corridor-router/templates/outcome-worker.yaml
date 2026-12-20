@@ -1,0 +1,57 @@
+{{/* Author: Animesh Kumar Dubey */}}
+{{- if and .Values.outcomeWorker.enabled .Values.featureServer.enabled .Values.config.kafka.eventsEnabled }}
+{{- $component := "outcome-worker" }}
+{{- $ctx := dict "root" $ "component" $component }}
+{{- with .Values.outcomeWorker }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "corridor.componentName" $ctx }}
+  labels:
+    {{- include "corridor.componentLabels" $ctx | nindent 4 }}
+spec:
+  replicas: {{ .replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "corridor.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "corridor.componentLabels" $ctx | nindent 8 }}
+        {{- with $.Values.serviceAccount.labels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "corridor.serviceAccountName" $ }}
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: {{ $component }}
+          image: {{ include "corridor.image" (dict "root" $ "name" $.Values.images.routePolicy) | quote }}
+          imagePullPolicy: {{ $.Values.images.pullPolicy }}
+          command: ["python", "-m", "app.worker"]
+          securityContext:
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          env:
+            - {name: KAFKA_BOOTSTRAP_SERVERS, value: {{ $.Values.config.kafka.bootstrapServers | quote }}}
+            - {name: KAFKA_SECURITY_PROTOCOL, value: {{ $.Values.config.kafka.securityProtocol | quote }}}
+            - {name: KAFKA_SASL_MECHANISM, value: {{ $.Values.config.kafka.saslMechanism | quote }}}
+            {{- if $.Values.config.kafka.saslFromSecret }}
+            {{- range $key := list "KAFKA_SASL_USERNAME" "KAFKA_SASL_PASSWORD" "KAFKA_SASL_JAAS_CONFIG" }}
+            - name: {{ $key }}
+              valueFrom: {secretKeyRef: {name: {{ include "corridor.secretName" $ }}, key: {{ $key }}}}
+            {{- end }}
+            {{- end }}
+            - {name: FEATURE_SERVER_URL, value: {{ include "corridor.url" (dict "root" $ "component" "feature-server" "port" $.Values.featureServer.service.port) | quote }}}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+          resources:
+            {{- toYaml .resources | nindent 12 }}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+{{- end }}
+{{- end }}

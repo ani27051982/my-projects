@@ -1,10 +1,12 @@
 // Author: Animesh Kumar Dubey
 package com.animesh.payments.routing;
 
+import com.animesh.payments.config.CorridorProperties;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.List;
 import java.util.Map;
+import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -16,9 +18,12 @@ import org.springframework.web.client.RestClientException;
 @Component
 public class PolicyClient {
     private final RestClient client;
+    private final String adminToken;
 
-    public PolicyClient(RestClient policyRestClient) {
+    public PolicyClient(RestClient policyRestClient, CorridorProperties properties) {
         this.client = policyRestClient;
+        String token = properties.policy() == null ? null : properties.policy().adminToken();
+        this.adminToken = token == null ? "" : token;
     }
 
     /**
@@ -39,18 +44,39 @@ public class PolicyClient {
         }
     }
 
-    /** Reports what happened on a route; returns the ISO 20022 reason code for failures, if any. */
-    public String reportOutcome(String routeId, boolean success, long latencyMs, String reasonText) {
+    /** Reports what happened on a route; returns the normalised failure reason, if any. */
+    public Reason reportOutcome(String routeId, boolean success, long latencyMs, String reasonText) {
         try {
             OutcomeResponse response = client.post().uri("/v1/outcomes")
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(new OutcomeRequest(routeId, success, latencyMs, reasonText))
                     .retrieve().body(OutcomeResponse.class);
-            return response == null || response.reason() == null ? null : response.reason().isoCode();
+            return response == null ? null : response.reason();
         } catch (RestClientException error) {
             return null; // health feedback is best effort; the payout result is already stored
         }
     }
+
+    /** Turns the routing kill switch on or off; operators call this through the admin API. */
+    public Map<String, Object> setKillSwitch(boolean enabled) {
+        return client.post().uri(b -> b.path("/v1/admin/kill-switch").queryParam("enabled", enabled).build())
+                .header("X-Admin-Token", adminToken).retrieve().body(MAP);
+    }
+
+    public Map<String, Object> rollout() {
+        return client.get().uri("/v1/admin/rollout").header("X-Admin-Token", adminToken)
+                .retrieve().body(MAP);
+    }
+
+    public Map<String, Object> setRollout(String mode, int canaryPercent) {
+        return client.post().uri("/v1/admin/rollout").header("X-Admin-Token", adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("mode", mode, "canary_percent", canaryPercent)).retrieve().body(MAP);
+    }
+
+    private static final ParameterizedTypeReference<Map<String, Object>> MAP =
+            new ParameterizedTypeReference<>() {
+            };
 
     public record RouteRequest(
             @JsonProperty("request_id") String requestId,
@@ -89,7 +115,11 @@ public class PolicyClient {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record Reason(@JsonProperty("iso_code") String isoCode) {
+    public record Reason(
+            @JsonProperty("iso_code") String isoCode,
+            @JsonProperty("confidence") double confidence,
+            @JsonProperty("source") String source,
+            @JsonProperty("needs_review") boolean needsReview) {
     }
 
     /** Every allowed route is excluded or down. */

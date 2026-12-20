@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withServerError;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
@@ -80,7 +81,7 @@ class RoutingTests {
     void policyClientSpeaksTheSnakeCaseApi() {
         RestClient.Builder builder = RestClient.builder().baseUrl("http://policy");
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
-        PolicyClient client = new PolicyClient(builder.build());
+        PolicyClient client = new PolicyClient(builder.build(), TestFixtures.properties());
 
         server.expect(requestTo("http://policy/v1/route"))
                 .andExpect(content().json("{\"request_id\":\"p#1\",\"context\":{\"merchant_tier\":\"STANDARD\"},"
@@ -104,9 +105,10 @@ class RoutingTests {
         server.expect(requestTo("http://policy/v1/outcomes"))
                 .andExpect(content().json("{\"route_id\":\"atlas-swift\",\"success\":false,\"latency_ms\":300,"
                         + "\"reason_text\":\"closed\"}"))
-                .andRespond(withSuccess("{\"health\":{},\"reason\":{\"iso_code\":\"AC04\"}}",
+                .andRespond(withSuccess("{\"health\":{},\"reason\":{\"iso_code\":\"AC04\",\"confidence\":0.4,\"source\":\"embedding\",\"needs_review\":true}}",
                         MediaType.APPLICATION_JSON));
-        assertThat(client.reportOutcome("atlas-swift", false, 300, "closed")).isEqualTo("AC04");
+        assertThat(client.reportOutcome("atlas-swift", false, 300, "closed"))
+                .isEqualTo(new PolicyClient.Reason("AC04", 0.4, "embedding", true));
 
         server.reset();
         server.expect(requestTo("http://policy/v1/outcomes"))
@@ -116,6 +118,22 @@ class RoutingTests {
         server.reset();
         server.expect(requestTo("http://policy/v1/outcomes")).andRespond(withServerError());
         assertThat(client.reportOutcome("atlas-swift", true, 30, null)).isNull();
+        server.reset();
+        server.expect(requestTo("http://policy/v1/admin/kill-switch?enabled=true"))
+                .andExpect(header("X-Admin-Token", "adm"))
+                .andRespond(withSuccess("{\"kill_switch\":true}", MediaType.APPLICATION_JSON));
+        assertThat(client.setKillSwitch(true)).containsEntry("kill_switch", true);
+        server.reset();
+        server.expect(requestTo("http://policy/v1/admin/rollout"))
+                .andRespond(withSuccess("{\"mode\":\"off\"}", MediaType.APPLICATION_JSON));
+        assertThat(client.rollout()).containsEntry("mode", "off");
+        server.reset();
+        server.expect(requestTo("http://policy/v1/admin/rollout"))
+                .andExpect(content().json("{\"mode\":\"canary\",\"canary_percent\":5}"))
+                .andRespond(withSuccess("{\"mode\":\"canary\"}", MediaType.APPLICATION_JSON));
+        assertThat(client.setRollout("canary", 5)).containsEntry("mode", "canary");
+        assertThat(new PolicyClient(builder.build(), new com.animesh.payments.config.CorridorProperties(
+                null, null, null, null, null))).isNotNull();
         server.verify();
     }
 }

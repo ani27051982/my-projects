@@ -20,10 +20,12 @@ public record PayoutRequest(
         @Pattern(regexp = "[A-Z_]{2,16}") String purpose,
         @Pattern(regexp = "STANDARD|GOLD|PLATINUM") String merchantTier,
         @NotBlank @Size(max = 140) String beneficiaryName,
-        @NotBlank @Size(max = 64) @Pattern(regexp = "[A-Za-z0-9-]+") String beneficiaryAccount) {
+        @NotBlank @Size(max = 64) @Pattern(regexp = "[A-Za-z0-9-]+") String beneficiaryAccount,
+        @Size(max = 500) String callbackUrl) {
 
     NewPayout toCommand() {
         return new NewPayout(amount, sourceCurrency, targetCurrency, purpose,
-                merchantTier == null ? "STANDARD" : merchantTier, beneficiaryName.strip(), beneficiaryAccount);
+                merchantTier == null ? "STANDARD" : merchantTier, beneficiaryName.strip(), beneficiaryAccount,
+                callbackUrl == null || callbackUrl.isBlank() ? null : callbackUrl.strip());
     }
 }

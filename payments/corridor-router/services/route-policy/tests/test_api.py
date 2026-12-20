@@ -119,4 +119,4 @@ def test_settings_and_builders(monkeypatch, tmp_path):
     assert s.kill_switch and s.reason_mode == "vllm" and s.model_path == tmp_path / "x.npz"
     assert isinstance(build_normaliser(s), VllmNormaliser)
     assert isinstance(build_normaliser(_settings(tmp_path)), RuleNormaliser)
-    assert load_policy(s) is None
+    assert load_policy(s.model_path) is None and load_policy(None) is None

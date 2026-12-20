@@ -43,6 +43,8 @@ public class Payout {
     private Instant createdAt;
     @Column(name = "updated_at")
     private Instant updatedAt;
+    @Column(name = "callback_url")
+    private String callbackUrl;
 
     protected Payout() {
     }
@@ -75,6 +77,14 @@ public class Payout {
 
     public UUID getId() {
         return id;
+    }
+
+    public String getCallbackUrl() {
+        return callbackUrl;
+    }
+
+    public void setCallbackUrl(String callbackUrl) {
+        this.callbackUrl = callbackUrl;
     }
 
     public String getMerchantId() {

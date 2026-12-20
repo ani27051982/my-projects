@@ -15,9 +15,8 @@ exporters:
     tls:
       insecure: true
   prometheus:
+    # Series get job=<service.name>, so dashboards can split by service.
     endpoint: 0.0.0.0:8889
-    resource_to_telemetry_conversion:
-      enabled: true
 service:
   pipelines:
     traces:

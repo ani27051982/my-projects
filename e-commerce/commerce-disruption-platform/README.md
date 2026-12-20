@@ -22,6 +22,7 @@ An e-commerce operations platform that detects order and fulfillment disruptions
 
 ## Architecture documentation
 
+- [Try it yourself](#try-it-yourself): run it locally with a real AI model
 - [Business problem and product scope](docs/01-business-problem.md)
 - [Technology choices and rationale](docs/02-technology-stack.md)
 - [HLD](docs/03-hld.md)
@@ -76,6 +77,82 @@ Producers publish JSON to `commerce.operational-events`:
 ```
 
 Events with the same `correlationKey` join the same open case; an event id is processed once per tenant. Events that can never succeed go straight to `commerce.operational-events.dlt`, and others go there after two retries.
+
+## Try it yourself
+
+These steps run the whole platform on your own computer, with a real AI model, the console in your browser and the Grafana dashboard. They take about 15 minutes the first time.
+
+### 1. Before you start
+
+- Docker Desktop (or Docker Engine with Compose v2), with at least 8 GB of memory for containers. The stack runs 12 containers.
+- An OpenAI API key. Each investigation makes up to 24 model calls (`MAX_AGENT_CALLS`) on `gpt-4o-mini`, plus a few embedding calls, which usually costs a few cents.
+- Free ports on your computer: 3000, 3001, 4318, 5433, 6333, 6334, 6379, 8001, 8080, 8081, 9090, 9644, 16686 and 19092.
+
+### 2. Add your key and start the stack
+
+```bash
+git clone https://github.com/ani27051982/my-projects.git
+cd my-projects/e-commerce/commerce-disruption-platform
+cp .env.example .env
+```
+
+Open `.env` and set two values:
+
+- `OPENAI_API_KEY=` your key.
+- `SERVICE_TOKEN=` any long random text, for example the output of `openssl rand -hex 32`.
+
+`.env` is listed in `.gitignore`, so your key stays on your computer. Never put the key in `.env.example` or any other committed file.
+
+```bash
+docker compose up -d --build --wait
+```
+
+The first build takes several minutes. When the command returns, every service is up. On startup the agent service loads nine sample playbooks into Qdrant for the `demo-retail` tenant. To confirm, open `http://localhost:6333/collections/commerce_knowledge`: `points_count` should be 9. If it is 0, check the key in `.env`, then run `docker compose restart agent-service`.
+
+### 3. Use the console
+
+Open `http://localhost:3000` in your browser. Use `localhost`, not `127.0.0.1`: the sign-in only works on `localhost`.
+
+1. Sign in as `analyst` with the password `local-demo-only`.
+2. Press **New case**, choose **Carrier outage**, write a summary such as "Hub 7 closed by flooding; west region orders at risk", and press **Create case**. The case appears in the list.
+3. On the case, press **Investigate**. Fill in **Affected SKUs** (for example `SKU-42, SKU-77`), **Region** (`west`), **Signal source** (`carrier`), **Entity** (`hub-7`) and **What was observed** ("Hub closed until Friday"), then press **Run investigation**.
+4. After 20 to 60 seconds you see the result:
+   - the risk level and how many AI calls were used
+   - recovery options, each with its simulated effect (orders protected, delay before and after, estimated cost, marked as synthetic data)
+   - the **Agent conversation**: the supervisor's plan, each specialist's finding, any questions and answers between agents, the reviewer's verdicts and any revision
+
+   If the result says there is not enough evidence, the agents found nothing they could cite. Try a summary that mentions stock, carriers or customers, which the sample playbooks cover.
+5. Open a private browser window, go to `http://localhost:3000` and sign in as `approver` with the same password. A private window keeps the analyst's session separate.
+6. On the case, press **Decide**. Choose **Approve**, a **Recovery action**, an **Estimated cost** (for example the simulated cost of an option) and a **Reason**, then press **Record decision**.
+   - Up to 2,500 is accepted, and you see the decision with its policy version.
+   - Above 2,500 is refused, and the screen lists the policy rule that failed.
+   - The analyst cannot decide a case they created; only a different person can.
+7. Press **Timeline** on a case to see the events behind it. A case you created by hand has none.
+
+### 4. Send a Kafka event (optional)
+
+```bash
+docker compose exec -T kafka rpk topic produce commerce.operational-events <<'EVENT'
+{"schemaVersion":1,"eventId":"try-1","tenantId":"demo-retail","source":"supplier","disruptionType":"supplier_delay","entityId":"supplier-7","summary":"Supplier 7 shipment delayed two days","occurredAt":"REPLACE-WITH-CURRENT-UTC-TIME","correlationKey":"supplier-7"}
+EVENT
+```
+
+Replace `REPLACE-WITH-CURRENT-UTC-TIME` with the current time, for example from `date -u +%Y-%m-%dT%H:%M:%SZ`; events older than 7 days are refused. Press **Refresh cases**: a new case appears, and its **Timeline** shows the event. Sending the same event again does not create a second case.
+
+### 5. Look at Grafana and Jaeger
+
+- **Grafana:** `http://localhost:3001`, dashboard **Commerce** › **Commerce Disruption Platform**. You can view it without signing in; the admin password is `admin-local-only`. Run a few cases and investigations first, because metrics arrive about every 15 seconds and the panels show rates over the last 5 minutes to 1 hour.
+- **Jaeger:** `http://localhost:16686`, choose the service `commerce-api` or `commerce-agent-service` and press **Find Traces** to see each request, including the investigation's call from the Java API to the agent service.
+- **Prometheus:** `http://localhost:9090` if you want to query the raw metrics.
+
+### 6. Stop and clean up
+
+```bash
+docker compose down        # stop, keep the data
+docker compose down -v     # stop and delete cases, evidence and checkpoints
+```
+
+All passwords above are local demo values from [the realm file](infra/keycloak/commerce-realm.json) and [Docker Compose](docker-compose.yml). Change them before using the stack anywhere shared.
 
 ## Run locally
 

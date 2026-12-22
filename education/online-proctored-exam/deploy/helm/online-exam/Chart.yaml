@@ -1,0 +1,7 @@
+# Author: Animesh Kumar Dubey
+apiVersion: v2
+name: online-exam
+version: 1.0.0
+appVersion: "1.0.0"
+kubeVersion: ">=1.27.0-0"
+description: Web app, exam service and AI risk service of the online proctored examination platform

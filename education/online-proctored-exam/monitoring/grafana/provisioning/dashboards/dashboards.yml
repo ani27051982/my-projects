@@ -1,0 +1,9 @@
+# Author: Animesh Kumar Dubey
+apiVersion: 1
+providers:
+  - name: exam-platform
+    folder: Exam platform
+    type: file
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

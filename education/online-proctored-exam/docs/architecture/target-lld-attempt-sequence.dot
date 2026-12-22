@@ -1,0 +1,28 @@
+digraph G {
+graph [bgcolor="#F7F9FC", pad="0.35", nodesep="0.34", ranksep="0.58", fontname="Arial", fontsize=19, labelloc="t", labeljust="l"];
+node [shape=box, style="rounded,filled", color="#A9B8CC", fillcolor="#FFFFFF", fontname="Arial", fontsize=12, fontcolor="#172B4D", margin="0.15,0.10", penwidth=1.25];
+edge [color="#536B8A", penwidth=1.5, arrowsize=0.8, fontname="Arial", fontsize=10, fontcolor="#3C506B"];
+
+rankdir=TB;
+label="LOW-LEVEL SEQUENCE | START, AUTOSAVE, MEDIA SIGNAL, SUBMIT";
+student [label="1 · Student Browser\nReact app + clientSequence", fillcolor="#E7F0FF", color="#4C78C9"];
+bff [label="2 · API Gateway / BFF\nvalidates session + tenant", fillcolor="#EAF5FF"];
+attempt [label="3 · Attempt Service\npolicy + ownership + idempotency", fillcolor="#EAF5FF"];
+mongo [label="4 · MongoDB transaction\nresponse update + outbox event", fillcolor="#F2EAFE", color="#8B6BB2"];
+kafka [label="5 · Kafka\nAttemptResponseSaved / AttemptSubmitted", fillcolor="#FFF3E0", color="#C98938"];
+ai [label="6 · Python AI consumers\nasync inference; versioned signal", fillcolor="#FFF0F0", color="#C76E6E"];
+review [label="7 · Review Service\ncase + evidence timeline", fillcolor="#FFF0F0", color="#C76E6E"];
+staff [label="8 · Human Reviewer\nrecords decision + reason", fillcolor="#E7F0FF", color="#4C78C9"];
+student -> bff [label="POST start / PUT response / POST submit"];
+bff -> attempt [label="forward trusted identity"];
+attempt -> mongo [label="check status + sequence; commit state"];
+mongo -> attempt [label="commit acknowledged"];
+attempt -> bff [label="savedAt + accepted sequence"];
+bff -> student [label="ack; UI shows Saved"];
+mongo -> kafka [label="outbox publisher; retry on failure"];
+kafka -> ai [label="async; never blocks exam API"];
+ai -> kafka [label="signal: type, confidence, modelVersion"];
+kafka -> review [label="create/update case"];
+review -> staff [label="timeline + evidence reference"];
+staff -> review [label="human outcome + reason + appeal state"];
+}

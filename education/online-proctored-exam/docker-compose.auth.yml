@@ -1,0 +1,40 @@
+# Author: Animesh Kumar Dubey
+# Sign-in with Keycloak instead of the demo user switcher, for development only:
+#   docker compose -f docker-compose.yml -f docker-compose.auth.yml up --build
+# Then open http://localhost:5173 and sign in as student-1, student-2, instructor-1, reviewer-1 or reviewer-2.
+# The exam API runs its prod profile here, so it takes the caller from the signed token and ignores identity headers.
+# Keycloak keeps nothing: a new container imports infra/keycloak/exam-realm.json again.
+# The users' IDs there are readable names instead of UUIDs, so that the screens are too. Keycloak logs a warning about it.
+services:
+  keycloak:
+    image: keycloak/keycloak:26.0
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_HOSTNAME: http://localhost:8082
+      KC_HEALTH_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-local-development-only}
+      # The password of all five demo users. The realm file refers to it.
+      EXAM_DEMO_PASSWORD: ${EXAM_DEMO_PASSWORD:-local-development-only}
+    ports: ["127.0.0.1:8082:8080"]
+    volumes: ["./infra/keycloak/exam-realm.json:/opt/keycloak/data/import/exam-realm.json:ro"]
+    healthcheck:
+      # The image has no curl or wget.
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '\"status\": \"UP\"' <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+  exam-api:
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      # The name in every token, as the browser sees Keycloak. It is checked, but never called from here.
+      OIDC_ISSUER_URI: http://localhost:8082/realms/exam
+      # Where this container gets the signing keys.
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://keycloak:8080/realms/exam/protocol/openid-connect/certs
+  web:
+    environment:
+      AUTH_MODE: oidc
+      OIDC_AUTHORITY: http://localhost:8082/realms/exam
+      OIDC_CLIENT_ID: exam-web
+    depends_on:
+      keycloak: {condition: service_healthy}

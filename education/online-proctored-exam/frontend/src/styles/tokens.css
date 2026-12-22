@@ -1,0 +1,36 @@
+/* Author: Animesh Kumar Dubey */
+:root {
+  color-scheme: dark;
+
+  --page: #0c1425;
+  --surface: #142138;
+  --surface-raised: #1b2a45;
+  --field: #0d182b;
+  --line: #33456a;
+  --line-control: #7388ad;
+
+  --text: #eef4ff;
+  --text-soft: #b5c3d9;
+  --accent: #75d0cb;
+  --accent-soft: #1d3f4b;
+  --on-accent: #0b2029;
+  --good: #86e0bb;
+  --warning: #f3cd7a;
+  --error: #ffa8a3;
+
+  /* One hue, from a little of the time to most of it. */
+  --heat-1: #28686c;
+  --heat-2: #3b9493;
+  --heat-3: #62c1bb;
+  --heat-4: #b4f3ec;
+
+  --font-text: 'DM Sans Variable', system-ui, sans-serif;
+  --font-head: 'Manrope Variable', system-ui, sans-serif;
+
+  --space-1: 0.375rem;
+  --space-2: 0.75rem;
+  --space-3: 1.25rem;
+  --space-4: 2rem;
+  --radius: 0.75rem;
+  --radius-small: 0.5rem;
+}

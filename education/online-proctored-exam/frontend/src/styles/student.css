@@ -1,0 +1,252 @@
+/* Author: Animesh Kumar Dubey */
+.exam-card {
+  grid-template-columns: 1fr auto;
+  align-items: center;
+}
+
+.exam-card > div:first-child {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.exam-card > .button-row {
+  justify-content: flex-end;
+}
+
+.open-note {
+  color: var(--warning);
+}
+
+.result-links li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--line);
+}
+
+.exam-bar {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  display: grid;
+  grid-template-columns: 1fr auto auto auto;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  margin: 0 calc(-1 * clamp(0.5rem, 2vw, 1.25rem)) var(--space-3);
+  padding: var(--space-2) clamp(0.5rem, 2vw, 1.25rem);
+  border-bottom: 1px solid var(--line);
+  background: var(--page);
+}
+
+.exam-bar h1 {
+  font-size: 1.15rem;
+}
+
+.save-status {
+  color: var(--text-soft);
+  font-size: 0.9rem;
+}
+
+.save-trouble {
+  color: var(--warning);
+}
+
+.timer {
+  font: 700 1.25rem var(--font-head);
+  font-variant-numeric: tabular-nums;
+}
+
+.timer-low {
+  color: var(--warning);
+}
+
+.room {
+  display: grid;
+  grid-template-columns: 18rem minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: start;
+}
+
+.room-side {
+  position: sticky;
+  top: 5rem;
+  max-height: calc(100vh - 6rem);
+  overflow-y: auto;
+}
+
+.room-side .card {
+  gap: var(--space-2);
+  padding: 1rem;
+}
+
+.navigator ol {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding: 0;
+  list-style: none;
+}
+
+.step {
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  border: 1px dashed var(--line-control);
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--text);
+  font: 600 0.95rem var(--font-text);
+  cursor: pointer;
+}
+
+.step-done {
+  border-style: solid;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.step-done::after {
+  content: ' ✓' / '';
+}
+
+.question h2 {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: var(--space-1) var(--space-2);
+  scroll-margin-top: 6rem;
+}
+
+.question-number {
+  color: var(--accent);
+  font-size: 0.9rem;
+}
+
+.question-points {
+  color: var(--text-soft);
+  font-size: 0.9rem;
+  font-weight: 500;
+}
+
+.question-prompt {
+  grid-column: 1 / -1;
+}
+
+.options {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.signal-list {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.signal-list li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.15rem var(--space-1);
+}
+
+.signal-list small {
+  grid-column: 1 / -1;
+  color: var(--text-soft);
+}
+
+.signal-name {
+  font-weight: 600;
+}
+
+.camera-check {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+}
+
+.camera-check video {
+  width: min(20rem, 100%);
+  border-radius: var(--radius-small);
+  background: var(--field);
+  transform: scaleX(-1);
+}
+
+.unanswered {
+  display: grid;
+  gap: var(--space-1);
+  max-height: 14rem;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.score {
+  font: 700 2.5rem/1 var(--font-head);
+}
+
+.score span {
+  color: var(--text-soft);
+  font-size: 1rem;
+  font-weight: 500;
+}
+
+.result-list li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--line);
+}
+
+.answer-text {
+  color: var(--text-soft);
+  white-space: pre-wrap;
+}
+
+.quoted,
+blockquote {
+  padding-left: var(--space-2);
+  border-left: 0.2rem solid var(--line-control);
+}
+
+@media (max-width: 56rem) {
+  .room {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .room-side {
+    position: static;
+    max-height: none;
+  }
+}
+
+@media (max-width: 40rem) {
+  .exam-card,
+  .result-list li {
+    grid-template-columns: 1fr;
+  }
+
+  .exam-card > .button {
+    justify-self: start;
+  }
+
+  .exam-card > .button-row {
+    justify-content: flex-start;
+  }
+
+  .exam-bar {
+    grid-template-columns: 1fr auto;
+  }
+
+  .exam-bar h1 {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .exam-bar .timer {
+    grid-row: 1;
+    grid-column: 2;
+    justify-self: end;
+  }
+}

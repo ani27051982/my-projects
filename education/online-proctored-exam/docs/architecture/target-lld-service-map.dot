@@ -1,0 +1,35 @@
+digraph G {
+graph [bgcolor="#F7F9FC", pad="0.35", nodesep="0.34", ranksep="0.58", fontname="Arial", fontsize=19, labelloc="t", labeljust="l"];
+node [shape=box, style="rounded,filled", color="#A9B8CC", fillcolor="#FFFFFF", fontname="Arial", fontsize=12, fontcolor="#172B4D", margin="0.15,0.10", penwidth=1.25];
+edge [color="#536B8A", penwidth=1.5, arrowsize=0.8, fontname="Arial", fontsize=10, fontcolor="#3C506B"];
+
+rankdir=LR;
+label="LOW-LEVEL SERVICE MAP | OWNERSHIP AND COMMUNICATION";
+student [label="Student React App\nExam UI · autosave hook\nproctor session hook", fillcolor="#E7F0FF", color="#4C78C9"];
+staff [label="Staff React App\nExam authoring · review queue\nappeals · audit timeline", fillcolor="#E7F0FF", color="#4C78C9"];
+bff [label="API Gateway / BFF\nOIDC · tenant context\nrate limits · request IDs", fillcolor="#EAF5FF"];
+exam [label="Exam Service\nDraft → validate → publish\nimmutable exam version", fillcolor="#EAF5FF"];
+attempt [label="Java Spring Boot Attempt Service\nStart · autosave · submit\nsequence + idempotency", fillcolor="#EAF5FF"];
+proctor [label="Proctor Session Service\nconsent · tokens · media health", fillcolor="#E7F7F1", color="#4C9B83"];
+media [label="WebRTC TURN / SFU\nmedia plane; no API proxy", fillcolor="#E7F7F1", color="#4C9B83"];
+review [label="Review Service\nassign · timeline · decision\nappeal record", fillcolor="#FFF0F0", color="#C76E6E"];
+ai [label="Python FastAPI AI APIs\nvision · behavior · embeddings\nLLM assistant (vLLM)", fillcolor="#FFF0F0", color="#C76E6E"];
+mongo [label="MongoDB\nservice-owned collections\nmajority write for exam state", fillcolor="#F2EAFE", color="#8B6BB2"];
+redis [label="Redis\ncache-aside · TTL · limits", fillcolor="#F2EAFE", color="#8B6BB2"];
+kafka [label="Kafka + Outbox\nversioned events · idempotent consumers", fillcolor="#FFF3E0", color="#C98938"];
+student -> bff [label="HTTPS"];
+staff -> bff [label="HTTPS"];
+bff -> exam [label="REST"];
+bff -> attempt [label="REST"];
+bff -> review [label="REST"];
+bff -> redis [label="cache / limits"];
+exam -> mongo; attempt -> mongo; review -> mongo;
+attempt -> kafka [label="outbox"];
+proctor -> kafka [label="metadata"];
+student -> proctor [label="session setup"];
+student -> media [label="WebRTC"];
+proctor -> media [label="signaling / credentials"];
+media -> kafka [label="health metadata"];
+kafka -> ai [label="async event"];
+ai -> review [label="signals + evidence refs"];
+}

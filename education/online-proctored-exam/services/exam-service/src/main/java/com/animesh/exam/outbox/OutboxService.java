@@ -1,0 +1,43 @@
+// Author: Animesh Kumar Dubey
+package com.animesh.exam.outbox;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class OutboxService {
+    private final MongoTemplate mongo;
+    private final ObjectMapper mapper;
+    private final Clock clock;
+
+    public OutboxService(MongoTemplate mongo, ObjectMapper mapper, Clock clock) {
+        this.mongo = mongo;
+        this.mapper = mapper;
+        this.clock = clock;
+    }
+
+    /** Must run inside the transaction that changes the state, so that both happen or neither does. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void enqueue(String topic, String aggregateId, String tenantId, Map<String, Object> payload) {
+        Instant now = clock.instant();
+        String eventId = UUID.randomUUID().toString();
+        try {
+            Map<String, Object> envelope = Map.of(
+                    "event_id", eventId, "tenant_id", tenantId,
+                    "aggregate_id", aggregateId, "event_type", topic, "schema_version", 1,
+                    "occurred_at", now.toString(), "payload", payload);
+            mongo.insert(new OutboxEventDocument(eventId, topic, aggregateId,
+                    tenantId, mapper.writeValueAsString(envelope), now));
+        } catch (JsonProcessingException exception) {
+            throw new IllegalArgumentException("event payload could not be serialized", exception);
+        }
+    }
+}

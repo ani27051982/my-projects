@@ -1,0 +1,183 @@
+/* Author: Animesh Kumar Dubey */
+.shell {
+  max-width: 72rem;
+  min-height: 100vh;
+  margin: 0 auto;
+  padding: 0 clamp(1rem, 4vw, 2.5rem);
+}
+
+.skip-link {
+  position: absolute;
+  z-index: 3;
+  top: -4rem;
+  left: 1rem;
+  padding: var(--space-2);
+  background: var(--surface-raised);
+}
+
+.skip-link:focus {
+  top: 0.5rem;
+}
+
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  color: var(--text);
+  font: 750 1.1rem var(--font-head);
+  text-decoration: none;
+}
+
+.brand-light {
+  color: var(--text-soft);
+  font-weight: 500;
+}
+
+.brand-mark {
+  display: grid;
+  place-items: center;
+  width: 1.9rem;
+  height: 1.9rem;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-small);
+  color: var(--accent);
+  font-size: 0.95rem;
+}
+
+.account {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+.persona {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-soft);
+  font-size: 0.9rem;
+}
+
+.persona select {
+  width: auto;
+}
+
+.app-nav {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.page-head {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-4) 0 var(--space-3);
+}
+
+.page-head-row {
+  grid-template-columns: 1fr auto;
+  align-items: end;
+}
+
+.lead {
+  max-width: 44rem;
+  color: var(--text-soft);
+}
+
+.card {
+  display: grid;
+  gap: var(--space-3);
+  align-content: start;
+  min-width: 0;
+  margin-bottom: var(--space-3);
+  padding: clamp(1rem, 3vw, 1.75rem);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-2);
+}
+
+.card-head h2 {
+  margin-right: auto;
+}
+
+.card-list,
+.plain-list,
+.signal-list,
+.case-list,
+.result-list,
+.reasons,
+.passages {
+  padding: 0;
+  list-style: none;
+}
+
+.stack {
+  display: grid;
+  gap: var(--space-3);
+  justify-items: start;
+}
+
+.stack > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.stack > .field,
+.stack > .field-row,
+.stack > .card,
+.stack > fieldset {
+  width: 100%;
+}
+
+.stack > .card {
+  margin-bottom: 0;
+}
+
+.card > .button {
+  justify-self: start;
+}
+
+section > h3 {
+  margin-bottom: var(--space-1);
+}
+
+.sign-in {
+  display: grid;
+  gap: var(--space-3);
+  align-content: center;
+  justify-items: center;
+}
+
+.sign-in .card {
+  width: min(28rem, 100%);
+}
+
+footer {
+  padding: var(--space-3) 0 var(--space-4);
+  color: var(--text-soft);
+  font-size: 0.875rem;
+}
+
+@media (max-width: 34rem) {
+  .page-head-row {
+    grid-template-columns: 1fr;
+    justify-items: start;
+  }
+}

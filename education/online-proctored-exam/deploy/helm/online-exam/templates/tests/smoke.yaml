@@ -1,0 +1,24 @@
+# Author: Animesh Kumar Dubey
+# helm test: the web app asks for a sign-in, and the exam service behind it refuses a call without a token.
+{{- $c := dict "root" $ "component" "web" }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-smoke
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext: {runAsNonRoot: true, runAsUser: 101, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: smoke
+      {{- include "online-exam.image" $c | nindent 6 }}
+      command: [sh, -c]
+      args:
+        - |
+          wget -q -O - "$WEB/config.json" | grep '"auth_mode": "oidc"' || exit 1
+          wget -S -O /dev/null "$WEB/api/v1/exams" 2>&1 | grep 'HTTP/1.1 401'
+      env: [{name: WEB, value: "http://{{ include "online-exam.name" $c }}"}]
+      securityContext: {{- include "online-exam.containerSecurity" . | nindent 8 }}

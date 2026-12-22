@@ -1,0 +1,144 @@
+{
+  "realm": "exam",
+  "displayName": "Northstar Exam (development only)",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "resetPasswordAllowed": false,
+  "bruteForceProtected": true,
+  "accessTokenLifespan": 120,
+  "ssoSessionIdleTimeout": 3600,
+  "ssoSessionMaxLifespan": 28800,
+  "revokeRefreshToken": true,
+  "refreshTokenMaxReuse": 1,
+  "clients": [
+    {
+      "clientId": "exam-web",
+      "name": "Exam web app",
+      "description": "Author: Animesh Kumar Dubey. The browser app: no secret, code flow with PKCE only.",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false,
+      "redirectUris": ["http://localhost:5173/"],
+      "webOrigins": ["http://localhost:5173"],
+      "attributes": {"pkce.code.challenge.method": "S256", "post.logout.redirect.uris": "http://localhost:5173/"},
+      "protocolMappers": [
+        {
+          "name": "exam-api audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {"included.custom.audience": "exam-api", "access.token.claim": "true", "id.token.claim": "false"}
+        },
+        {
+          "name": "tenant_id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "tenant_id",
+            "claim.name": "tenant_id",
+            "jsonType.label": "String",
+            "multivalued": "false",
+            "aggregate.attrs": "false",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        },
+        {
+          "name": "role",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "role",
+            "claim.name": "role",
+            "jsonType.label": "String",
+            "multivalued": "false",
+            "aggregate.attrs": "false",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "id": "student-1",
+      "username": "student-1",
+      "enabled": true,
+      "firstName": "Student",
+      "lastName": "One",
+      "email": "student-1@example.test",
+      "emailVerified": true,
+      "realmRoles": ["default-roles-exam"],
+      "attributes": {"tenant_id": ["demo-tenant"], "role": ["student"]},
+      "credentials": [{"type": "password", "value": "${EXAM_DEMO_PASSWORD}", "temporary": false}]
+    },
+    {
+      "id": "student-2",
+      "username": "student-2",
+      "enabled": true,
+      "firstName": "Student",
+      "lastName": "Two",
+      "email": "student-2@example.test",
+      "emailVerified": true,
+      "realmRoles": ["default-roles-exam"],
+      "attributes": {"tenant_id": ["demo-tenant"], "role": ["student"]},
+      "credentials": [{"type": "password", "value": "${EXAM_DEMO_PASSWORD}", "temporary": false}]
+    },
+    {
+      "id": "instructor-1",
+      "username": "instructor-1",
+      "enabled": true,
+      "firstName": "Instructor",
+      "lastName": "One",
+      "email": "instructor-1@example.test",
+      "emailVerified": true,
+      "realmRoles": ["default-roles-exam"],
+      "attributes": {"tenant_id": ["demo-tenant"], "role": ["instructor"]},
+      "credentials": [{"type": "password", "value": "${EXAM_DEMO_PASSWORD}", "temporary": false}]
+    },
+    {
+      "id": "reviewer-1",
+      "username": "reviewer-1",
+      "enabled": true,
+      "firstName": "Reviewer",
+      "lastName": "One",
+      "email": "reviewer-1@example.test",
+      "emailVerified": true,
+      "realmRoles": ["default-roles-exam"],
+      "attributes": {"tenant_id": ["demo-tenant"], "role": ["reviewer"]},
+      "credentials": [{"type": "password", "value": "${EXAM_DEMO_PASSWORD}", "temporary": false}]
+    },
+    {
+      "id": "reviewer-2",
+      "username": "reviewer-2",
+      "enabled": true,
+      "firstName": "Reviewer",
+      "lastName": "Two",
+      "email": "reviewer-2@example.test",
+      "emailVerified": true,
+      "realmRoles": ["default-roles-exam"],
+      "attributes": {"tenant_id": ["demo-tenant"], "role": ["reviewer"]},
+      "credentials": [{"type": "password", "value": "${EXAM_DEMO_PASSWORD}", "temporary": false}]
+    }
+  ],
+  "components": {
+    "org.keycloak.userprofile.UserProfileProvider": [
+      {
+        "name": "exam user profile",
+        "providerId": "declarative-user-profile",
+        "config": {
+          "kc.user.profile.config": [
+            "{\"attributes\":[{\"name\":\"username\",\"displayName\":\"Username\",\"validations\":{\"length\":{\"min\":3,\"max\":255},\"username-prohibited-characters\":{}},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\"]}},{\"name\":\"email\",\"displayName\":\"Email\",\"validations\":{\"email\":{},\"length\":{\"max\":255}},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]}},{\"name\":\"firstName\",\"displayName\":\"First name\",\"required\":{\"roles\":[\"user\"]},\"validations\":{\"length\":{\"max\":255},\"person-name-prohibited-characters\":{}},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]}},{\"name\":\"lastName\",\"displayName\":\"Last name\",\"required\":{\"roles\":[\"user\"]},\"validations\":{\"length\":{\"max\":255},\"person-name-prohibited-characters\":{}},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]}},{\"name\":\"tenant_id\",\"displayName\":\"Institution\",\"validations\":{\"length\":{\"min\":1,\"max\":128}},\"required\":{\"roles\":[\"admin\"]},\"permissions\":{\"view\":[\"admin\"],\"edit\":[\"admin\"]}},{\"name\":\"role\",\"displayName\":\"Role in the exam platform\",\"validations\":{\"options\":{\"options\":[\"student\",\"instructor\",\"reviewer\",\"admin\"]}},\"required\":{\"roles\":[\"admin\"]},\"permissions\":{\"view\":[\"admin\"],\"edit\":[\"admin\"]}}]}"
+          ]
+        }
+      }
+    ]
+  }
+}

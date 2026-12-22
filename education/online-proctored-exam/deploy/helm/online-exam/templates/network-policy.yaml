@@ -1,0 +1,77 @@
+# Author: Animesh Kumar Dubey
+# Browser -> web -> exam service -> AI service. Everything not listed here is refused, in both directions.
+{{- if .Values.networkPolicy.enabled }}
+{{- $web := dict "root" $ "component" "web" }}
+{{- $exam := dict "root" $ "component" "exam" }}
+{{- $ai := dict "root" $ "component" "ai" }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "online-exam.name" $web }}
+  labels: {{- include "online-exam.labels" $web | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "online-exam.selector" $web | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports: [{port: http}]
+      {{- with .Values.networkPolicy.webFrom }}
+      from: {{- toYaml . | nindent 8 }}
+      {{- end }}
+  egress:
+    - {{- include "online-exam.dns" . | nindent 6 }}
+    - ports: [{port: http}]
+      to:
+        - podSelector:
+            matchLabels: {{- include "online-exam.selector" $exam | nindent 14 }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "online-exam.name" $exam }}
+  labels: {{- include "online-exam.labels" $exam | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "online-exam.selector" $exam | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports: [{port: http}]
+      from:
+        - podSelector:
+            matchLabels: {{- include "online-exam.selector" $web | nindent 14 }}
+        {{- with .Values.networkPolicy.monitoringFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+  egress:
+    - {{- include "online-exam.dns" . | nindent 6 }}
+    - ports: [{port: http}]
+      to:
+        - podSelector:
+            matchLabels: {{- include "online-exam.selector" $ai | nindent 14 }}
+    {{- with concat .Values.networkPolicy.dataEgress .Values.networkPolicy.oidcEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "online-exam.name" $ai }}
+  labels: {{- include "online-exam.labels" $ai | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "online-exam.selector" $ai | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports: [{port: http}]
+      from:
+        - podSelector:
+            matchLabels: {{- include "online-exam.selector" $exam | nindent 14 }}
+        {{- with .Values.networkPolicy.monitoringFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+  egress:
+    - {{- include "online-exam.dns" . | nindent 6 }}
+    {{- with .Values.networkPolicy.dataEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

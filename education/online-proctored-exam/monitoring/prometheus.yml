@@ -1,0 +1,14 @@
+# Author: Animesh Kumar Dubey
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+rule_files: [alerts.yml]
+scrape_configs:
+  - job_name: exam-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: [exam-api:8080]
+  - job_name: ai-risk
+    metrics_path: /metrics
+    static_configs:
+      - targets: [ai-risk:8081]

@@ -1,0 +1,75 @@
+# Author: Animesh Kumar Dubey
+# Change at least ingress.host and oidc.authority. The secret must exist before the install, see deploy/README.md.
+images:
+  pullPolicy: IfNotPresent
+  # An empty tag means the chart's appVersion.
+  exam: {repository: ghcr.io/ani27051982/online-exam-service, tag: ""}
+  ai: {repository: ghcr.io/ani27051982/online-exam-ai-risk, tag: ""}
+  web: {repository: ghcr.io/ani27051982/online-exam-web, tag: ""}
+imagePullSecrets: []
+
+# Keys: mongodb-uri (with the replica set, transactions need it) and kafka-bootstrap-servers.
+secretName: exam-runtime-secrets
+
+oidc:
+  # The issuer. Browsers sign in there, and the exam service checks tokens against it.
+  authority: https://login.example.com/realms/exam
+  clientId: exam-web
+  # Only when the cluster can't reach the authority under its public address: where to read the signing keys.
+  jwkSetUri: ""
+
+proctoring:
+  # After this many days the measurements and signals are deleted. Students read this number in the notice.
+  retentionDays: 30
+
+# Empty: each copy of the AI service keeps its small policy index in memory.
+qdrantUrl: ""
+
+# Starting points for a load test, not measured capacity.
+replicas: {exam: 3, ai: 2, web: 2}
+autoscaling:
+  enabled: true
+  targetCPUPercent: 65
+  # The topic proctor.features.v1 has 3 partitions, so more than 3 AI workers would have nothing to do.
+  maxReplicas: {exam: 10, ai: 3, web: 6}
+
+resources:
+  exam:
+    requests: {cpu: 500m, memory: 768Mi}
+    limits: {cpu: "2", memory: 1536Mi}
+  ai:
+    requests: {cpu: 250m, memory: 256Mi}
+    limits: {cpu: "1", memory: 768Mi}
+  web:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 250m, memory: 128Mi}
+
+ingress:
+  enabled: true
+  host: exam.example.com
+  className: nginx
+  annotations: {}
+  # Name of a TLS secret. Browsers give a page the camera only over HTTPS, so leave it empty only
+  # when something in front of the cluster ends TLS.
+  tlsSecretName: ""
+
+# Adds prometheus.io/scrape annotations to the pods that have metrics.
+metrics:
+  scrapeAnnotations: true
+
+networkPolicy:
+  # Needs a network plugin that enforces policies.
+  enabled: true
+  # Who may open the web app. Empty: anybody. Better: the ingress controller's namespace.
+  webFrom: []
+  # Who may read metrics.
+  monitoringFrom:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+  dnsTo:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+  # Egress rules for MongoDB, Kafka and Qdrant. Add "to" with your address ranges to make them tighter.
+  dataEgress:
+    - ports: [{port: 27017}, {port: 9092}]
+  # Egress rules for the sign-in service, used by the exam service only.
+  oidcEgress:
+    - ports: [{port: 443}]

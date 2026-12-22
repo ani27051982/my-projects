@@ -1,0 +1,11 @@
+# Author: Animesh Kumar Dubey
+.git
+.venv
+__pycache__
+.pytest_cache
+.coverage
+htmlcov
+.env
+
+node_modules/
+dist/

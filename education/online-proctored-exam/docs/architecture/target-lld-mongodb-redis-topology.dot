@@ -1,0 +1,29 @@
+digraph G {
+graph [bgcolor="#F7F9FC", pad="0.35", nodesep="0.34", ranksep="0.58", fontname="Arial", fontsize=19, labelloc="t", labeljust="l"];
+node [shape=box, style="rounded,filled", color="#A9B8CC", fillcolor="#FFFFFF", fontname="Arial", fontsize=12, fontcolor="#172B4D", margin="0.15,0.10", penwidth=1.25];
+edge [color="#536B8A", penwidth=1.5, arrowsize=0.8, fontname="Arial", fontsize=10, fontcolor="#3C506B"];
+
+rankdir=TB;
+label="LOW-LEVEL DATA TOPOLOGY | REPLICATION, SHARDING DECISION, CACHE-ASIDE";
+app [label="Java Platform Services\nAttempt writes → Mongo primary\nExam metadata reads → Redis first", fillcolor="#EAF5FF", color="#4C78C9"];
+subgraph cluster_rs {
+ label="MONGODB REPLICA SET · FIRST PRODUCTION STAGE · MULTI-AZ"; style="rounded,dashed"; color="#8B6BB2";
+ primary [label="Primary\nmajority writes\nactive attempt reads", fillcolor="#F2EAFE", color="#8B6BB2"];
+ secondary1 [label="Secondary A\nreplication + failover", fillcolor="#F2EAFE", color="#8B6BB2"];
+ secondary2 [label="Secondary B\nreplication + failover", fillcolor="#F2EAFE", color="#8B6BB2"];
+ primary -> secondary1 [label="replication"];
+ primary -> secondary2 [label="replication"];
+}
+subgraph cluster_cache {
+ label="REDIS HA · CACHE-ASIDE"; style="rounded,dashed"; color="#4C9B83";
+ redis [label="Redis primary + replica / managed HA\nTTL · cache keys use version\ncache miss → Mongo; update → invalidate", fillcolor="#E7F7F1", color="#4C9B83"];
+}
+app -> primary [label="authoritative writes / answers"];
+app -> redis [label="versioned read cache"];
+redis -> primary [label="miss / cache fill"];
+shard [label="SHARD LATER ONLY IF MEASURED\nChoose key from tenant skew + query patterns\nShard high-volume attempts/events first", fillcolor="#FFF3E0", color="#C98938"];
+primary -> shard [style=dashed, label="scale-out migration after evidence"];
+notes [shape=note, label="Never cache as source of truth:\nresponses · submit state · review decisions\n\nMonitor: replication lag · write latency · storage\nCache: hit rate · evictions · stale-read complaints", fillcolor="#FFFFFF", color="#A9B8CC"];
+redis -> notes [style=dotted, arrowhead=none];
+shard -> notes [style=dotted, arrowhead=none];
+}

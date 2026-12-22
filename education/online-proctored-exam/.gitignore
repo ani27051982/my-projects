@@ -1,0 +1,26 @@
+# Author: Animesh Kumar Dubey
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+.venv/
+.env
+.env.*
+!.env.example
+.DS_Store
+*.log
+frontend/node_modules/
+frontend/dist/
+frontend/tsconfig.tsbuildinfo
+frontend/coverage/
+frontend/public/mediapipe/
+frontend/test-results/
+frontend/playwright-report/
+frontend/e2e/artifacts/
+services/*/target/
+mlflow.db
+mlruns/
+*.egg-info/

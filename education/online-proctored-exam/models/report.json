@@ -1,0 +1,776 @@
+{
+  "model_version": "additive-1.0.0-e863c6f4",
+  "data": "synthetic",
+  "seed": 2026,
+  "sessions": {
+    "train": {
+      "total": 24000,
+      "violations": 2364
+    },
+    "calibration": {
+      "total": 24000,
+      "violations": 2427
+    },
+    "test": {
+      "total": 24000,
+      "violations": 2448
+    }
+  },
+  "limits": {
+    "target_fpr": 0.02,
+    "fpr_tolerance": 0.005,
+    "max_group_fpr_gap": 0.02,
+    "max_ece": 0.02,
+    "max_table_error": 0.005
+  },
+  "table_error": 0.000653,
+  "models": {
+    "additive": {
+      "threshold": 0.764,
+      "auprc": {
+        "value": 0.6766,
+        "low": 0.6588,
+        "high": 0.6918
+      },
+      "roc_auc": {
+        "value": 0.8698,
+        "low": 0.8603,
+        "high": 0.8783
+      },
+      "recall": {
+        "value": 0.4702,
+        "low": 0.4502,
+        "high": 0.4864
+      },
+      "fpr": {
+        "value": 0.0174,
+        "low": 0.0158,
+        "high": 0.0193
+      },
+      "brier": {
+        "value": 0.0514,
+        "low": 0.049,
+        "high": 0.0538
+      },
+      "ece": {
+        "value": 0.0123,
+        "low": 0.0099,
+        "high": 0.0147
+      },
+      "fpr_at_end_only": 0.0019
+    },
+    "rules": {
+      "threshold": 3.2701,
+      "auprc": {
+        "value": 0.1733,
+        "low": 0.1638,
+        "high": 0.1826
+      },
+      "roc_auc": {
+        "value": 0.6709,
+        "low": 0.6606,
+        "high": 0.6831
+      },
+      "recall": {
+        "value": 0.0368,
+        "low": 0.0298,
+        "high": 0.0441
+      },
+      "fpr": {
+        "value": 0.0199,
+        "low": 0.0178,
+        "high": 0.0213
+      },
+      "brier": {
+        "value": 0.3282,
+        "low": 0.3237,
+        "high": 0.3327
+      },
+      "ece": {
+        "value": 0.3965,
+        "low": 0.3912,
+        "high": 0.402
+      },
+      "at_own_threshold": {
+        "threshold": 0.65,
+        "fpr": 0.3181,
+        "recall": 0.6123
+      }
+    },
+    "logistic_regression": {
+      "threshold": 0.5966,
+      "auprc": {
+        "value": 0.6447,
+        "low": 0.6278,
+        "high": 0.66
+      },
+      "roc_auc": {
+        "value": 0.8544,
+        "low": 0.8446,
+        "high": 0.864
+      },
+      "recall": {
+        "value": 0.4694,
+        "low": 0.4496,
+        "high": 0.4881
+      },
+      "fpr": {
+        "value": 0.0181,
+        "low": 0.0162,
+        "high": 0.0198
+      },
+      "brier": {
+        "value": 0.0554,
+        "low": 0.0531,
+        "high": 0.0579
+      },
+      "ece": {
+        "value": 0.0054,
+        "low": 0.0049,
+        "high": 0.0093
+      }
+    },
+    "gradient_boosting": {
+      "threshold": 0.7778,
+      "auprc": {
+        "value": 0.7574,
+        "low": 0.7412,
+        "high": 0.7718
+      },
+      "roc_auc": {
+        "value": 0.919,
+        "low": 0.9124,
+        "high": 0.9255
+      },
+      "recall": {
+        "value": 0.5404,
+        "low": 0.5195,
+        "high": 0.5591
+      },
+      "fpr": {
+        "value": 0.0177,
+        "low": 0.0158,
+        "high": 0.0194
+      },
+      "brier": {
+        "value": 0.0435,
+        "low": 0.0413,
+        "high": 0.0455
+      },
+      "ece": {
+        "value": 0.0022,
+        "low": 0.0023,
+        "high": 0.0061
+      }
+    },
+    "additive_without_light_correction": {
+      "threshold": 0.7833,
+      "auprc": {
+        "value": 0.7059,
+        "low": 0.689,
+        "high": 0.7224
+      },
+      "roc_auc": {
+        "value": 0.8864,
+        "low": 0.8792,
+        "high": 0.895
+      },
+      "recall": {
+        "value": 0.4963,
+        "low": 0.4784,
+        "high": 0.5157
+      },
+      "fpr": {
+        "value": 0.017,
+        "low": 0.0155,
+        "high": 0.0187
+      },
+      "brier": {
+        "value": 0.0482,
+        "low": 0.0455,
+        "high": 0.0503
+      },
+      "ece": {
+        "value": 0.012,
+        "low": 0.0103,
+        "high": 0.0151
+      }
+    }
+  },
+  "groups": {
+    "lighting": {
+      "good": {
+        "fpr": {
+          "n": 16097,
+          "value": 0.0198,
+          "low": 0.0177,
+          "high": 0.022
+        },
+        "recall": {
+          "n": 1866,
+          "value": 0.507,
+          "low": 0.4843,
+          "high": 0.5296
+        }
+      },
+      "mixed": {
+        "fpr": {
+          "n": 3761,
+          "value": 0.0114,
+          "low": 0.0085,
+          "high": 0.0154
+        },
+        "recall": {
+          "n": 372,
+          "value": 0.3763,
+          "low": 0.3286,
+          "high": 0.4266
+        }
+      },
+      "poor": {
+        "fpr": {
+          "n": 1694,
+          "value": 0.0089,
+          "low": 0.0054,
+          "high": 0.0146
+        },
+        "recall": {
+          "n": 210,
+          "value": 0.3095,
+          "low": 0.2509,
+          "high": 0.375
+        }
+      }
+    },
+    "skin_tone": {
+      "monk_1_3": {
+        "fpr": {
+          "n": 9602,
+          "value": 0.0159,
+          "low": 0.0136,
+          "high": 0.0186
+        },
+        "recall": {
+          "n": 1098,
+          "value": 0.4554,
+          "low": 0.4261,
+          "high": 0.4849
+        }
+      },
+      "monk_4_6": {
+        "fpr": {
+          "n": 7627,
+          "value": 0.0185,
+          "low": 0.0157,
+          "high": 0.0218
+        },
+        "recall": {
+          "n": 847,
+          "value": 0.4593,
+          "low": 0.426,
+          "high": 0.4929
+        }
+      },
+      "monk_7_10": {
+        "fpr": {
+          "n": 4323,
+          "value": 0.019,
+          "low": 0.0153,
+          "high": 0.0235
+        },
+        "recall": {
+          "n": 503,
+          "value": 0.5209,
+          "low": 0.4772,
+          "high": 0.5642
+        }
+      }
+    },
+    "camera_quality": {
+      "good": {
+        "fpr": {
+          "n": 18345,
+          "value": 0.0178,
+          "low": 0.016,
+          "high": 0.0198
+        },
+        "recall": {
+          "n": 2073,
+          "value": 0.4679,
+          "low": 0.4465,
+          "high": 0.4894
+        }
+      },
+      "poor": {
+        "fpr": {
+          "n": 3207,
+          "value": 0.0153,
+          "low": 0.0116,
+          "high": 0.0201
+        },
+        "recall": {
+          "n": 375,
+          "value": 0.4827,
+          "low": 0.4325,
+          "high": 0.5332
+        }
+      }
+    },
+    "disability": {
+      "motor": {
+        "fpr": {
+          "n": 1067,
+          "value": 0.0225,
+          "low": 0.0152,
+          "high": 0.0333
+        },
+        "recall": {
+          "n": 134,
+          "value": 0.4851,
+          "low": 0.4021,
+          "high": 0.5689
+        }
+      },
+      "none": {
+        "fpr": {
+          "n": 19412,
+          "value": 0.0172,
+          "low": 0.0155,
+          "high": 0.0191
+        },
+        "recall": {
+          "n": 2193,
+          "value": 0.4715,
+          "low": 0.4507,
+          "high": 0.4924
+        }
+      },
+      "visual": {
+        "fpr": {
+          "n": 1073,
+          "value": 0.0168,
+          "low": 0.0106,
+          "high": 0.0264
+        },
+        "recall": {
+          "n": 121,
+          "value": 0.4298,
+          "low": 0.345,
+          "high": 0.5188
+        }
+      }
+    },
+    "noise": {
+      "noisy": {
+        "fpr": {
+          "n": 5370,
+          "value": 0.025,
+          "low": 0.0211,
+          "high": 0.0295
+        },
+        "recall": {
+          "n": 611,
+          "value": 0.4386,
+          "low": 0.3998,
+          "high": 0.4782
+        }
+      },
+      "quiet": {
+        "fpr": {
+          "n": 16182,
+          "value": 0.015,
+          "low": 0.0132,
+          "high": 0.0169
+        },
+        "recall": {
+          "n": 1837,
+          "value": 0.4807,
+          "low": 0.4579,
+          "high": 0.5035
+        }
+      }
+    },
+    "network": {
+      "stable": {
+        "fpr": {
+          "n": 18298,
+          "value": 0.0175,
+          "low": 0.0157,
+          "high": 0.0195
+        },
+        "recall": {
+          "n": 2103,
+          "value": 0.4736,
+          "low": 0.4523,
+          "high": 0.495
+        }
+      },
+      "weak": {
+        "fpr": {
+          "n": 3254,
+          "value": 0.0169,
+          "low": 0.013,
+          "high": 0.0219
+        },
+        "recall": {
+          "n": 345,
+          "value": 0.4493,
+          "low": 0.3976,
+          "high": 0.502
+        }
+      }
+    }
+  },
+  "fpr_gaps": {
+    "lighting": 0.0109,
+    "skin_tone": 0.0031,
+    "camera_quality": 0.0025,
+    "disability": 0.0057,
+    "noise": 0.01,
+    "network": 0.0006
+  },
+  "without_light_correction": {
+    "groups": {
+      "lighting": {
+        "good": {
+          "fpr": {
+            "n": 16097,
+            "value": 0.0168,
+            "low": 0.015,
+            "high": 0.0189
+          },
+          "recall": {
+            "n": 1866,
+            "value": 0.4909,
+            "low": 0.4682,
+            "high": 0.5136
+          }
+        },
+        "mixed": {
+          "fpr": {
+            "n": 3761,
+            "value": 0.016,
+            "low": 0.0124,
+            "high": 0.0205
+          },
+          "recall": {
+            "n": 372,
+            "value": 0.5054,
+            "low": 0.4548,
+            "high": 0.5559
+          }
+        },
+        "poor": {
+          "fpr": {
+            "n": 1694,
+            "value": 0.0213,
+            "low": 0.0154,
+            "high": 0.0293
+          },
+          "recall": {
+            "n": 210,
+            "value": 0.5286,
+            "low": 0.4611,
+            "high": 0.595
+          }
+        }
+      },
+      "skin_tone": {
+        "monk_1_3": {
+          "fpr": {
+            "n": 9602,
+            "value": 0.0161,
+            "low": 0.0138,
+            "high": 0.0189
+          },
+          "recall": {
+            "n": 1098,
+            "value": 0.4772,
+            "low": 0.4478,
+            "high": 0.5068
+          }
+        },
+        "monk_4_6": {
+          "fpr": {
+            "n": 7627,
+            "value": 0.0184,
+            "low": 0.0156,
+            "high": 0.0216
+          },
+          "recall": {
+            "n": 847,
+            "value": 0.4947,
+            "low": 0.4611,
+            "high": 0.5283
+          }
+        },
+        "monk_7_10": {
+          "fpr": {
+            "n": 4323,
+            "value": 0.0167,
+            "low": 0.0132,
+            "high": 0.0209
+          },
+          "recall": {
+            "n": 503,
+            "value": 0.5408,
+            "low": 0.4971,
+            "high": 0.5838
+          }
+        }
+      },
+      "camera_quality": {
+        "good": {
+          "fpr": {
+            "n": 18345,
+            "value": 0.0176,
+            "low": 0.0158,
+            "high": 0.0196
+          },
+          "recall": {
+            "n": 2073,
+            "value": 0.4959,
+            "low": 0.4744,
+            "high": 0.5174
+          }
+        },
+        "poor": {
+          "fpr": {
+            "n": 3207,
+            "value": 0.014,
+            "low": 0.0105,
+            "high": 0.0187
+          },
+          "recall": {
+            "n": 375,
+            "value": 0.4987,
+            "low": 0.4483,
+            "high": 0.549
+          }
+        }
+      },
+      "disability": {
+        "motor": {
+          "fpr": {
+            "n": 1067,
+            "value": 0.0253,
+            "low": 0.0174,
+            "high": 0.0366
+          },
+          "recall": {
+            "n": 134,
+            "value": 0.5,
+            "low": 0.4165,
+            "high": 0.5835
+          }
+        },
+        "none": {
+          "fpr": {
+            "n": 19412,
+            "value": 0.0166,
+            "low": 0.0149,
+            "high": 0.0185
+          },
+          "recall": {
+            "n": 2193,
+            "value": 0.4984,
+            "low": 0.4775,
+            "high": 0.5193
+          }
+        },
+        "visual": {
+          "fpr": {
+            "n": 1073,
+            "value": 0.0158,
+            "low": 0.0099,
+            "high": 0.0252
+          },
+          "recall": {
+            "n": 121,
+            "value": 0.4545,
+            "low": 0.3686,
+            "high": 0.5433
+          }
+        }
+      },
+      "noise": {
+        "noisy": {
+          "fpr": {
+            "n": 5370,
+            "value": 0.0231,
+            "low": 0.0194,
+            "high": 0.0275
+          },
+          "recall": {
+            "n": 611,
+            "value": 0.473,
+            "low": 0.4337,
+            "high": 0.5126
+          }
+        },
+        "quiet": {
+          "fpr": {
+            "n": 16182,
+            "value": 0.015,
+            "low": 0.0133,
+            "high": 0.017
+          },
+          "recall": {
+            "n": 1837,
+            "value": 0.5041,
+            "low": 0.4812,
+            "high": 0.5269
+          }
+        }
+      },
+      "network": {
+        "stable": {
+          "fpr": {
+            "n": 18298,
+            "value": 0.0169,
+            "low": 0.0151,
+            "high": 0.0189
+          },
+          "recall": {
+            "n": 2103,
+            "value": 0.4974,
+            "low": 0.476,
+            "high": 0.5187
+          }
+        },
+        "weak": {
+          "fpr": {
+            "n": 3254,
+            "value": 0.0178,
+            "low": 0.0138,
+            "high": 0.023
+          },
+          "recall": {
+            "n": 345,
+            "value": 0.4899,
+            "low": 0.4375,
+            "high": 0.5424
+          }
+        }
+      }
+    },
+    "fpr_gaps": {
+      "lighting": 0.0053,
+      "skin_tone": 0.0023,
+      "camera_quality": 0.0036,
+      "disability": 0.0095,
+      "noise": 0.0081,
+      "network": 0.0009
+    }
+  },
+  "behaviours": {
+    "distracted_switcher": {
+      "violation": false,
+      "flagged": {
+        "n": 1348,
+        "value": 0.0645,
+        "low": 0.0526,
+        "high": 0.0789
+      }
+    },
+    "drafts_elsewhere": {
+      "violation": false,
+      "flagged": {
+        "n": 801,
+        "value": 0.2197,
+        "low": 0.1924,
+        "high": 0.2497
+      }
+    },
+    "family_walks_in": {
+      "violation": false,
+      "flagged": {
+        "n": 1316,
+        "value": 0.0304,
+        "low": 0.0224,
+        "high": 0.0411
+      }
+    },
+    "looks_away_to_think": {
+      "violation": false,
+      "flagged": {
+        "n": 2197,
+        "value": 0.0091,
+        "low": 0.0059,
+        "high": 0.014
+      }
+    },
+    "notes_off_screen": {
+      "violation": true,
+      "flagged": {
+        "n": 478,
+        "value": 0.0042,
+        "low": 0.0011,
+        "high": 0.0151
+      }
+    },
+    "other_tab": {
+      "violation": true,
+      "flagged": {
+        "n": 495,
+        "value": 0.8303,
+        "low": 0.7947,
+        "high": 0.8608
+      }
+    },
+    "pasted_text": {
+      "violation": true,
+      "flagged": {
+        "n": 471,
+        "value": 0.7006,
+        "low": 0.6578,
+        "high": 0.7402
+      }
+    },
+    "phone_help": {
+      "violation": true,
+      "flagged": {
+        "n": 453,
+        "value": 0.0773,
+        "low": 0.0561,
+        "high": 0.1056
+      }
+    },
+    "second_person": {
+      "violation": true,
+      "flagged": {
+        "n": 551,
+        "value": 0.677,
+        "low": 0.6368,
+        "high": 0.7147
+      }
+    },
+    "takes_a_break": {
+      "violation": false,
+      "flagged": {
+        "n": 826,
+        "value": 0.0121,
+        "low": 0.0066,
+        "high": 0.0221
+      }
+    },
+    "talks_to_self": {
+      "violation": false,
+      "flagged": {
+        "n": 1673,
+        "value": 0.0078,
+        "low": 0.0045,
+        "high": 0.0132
+      }
+    },
+    "typical": {
+      "violation": false,
+      "flagged": {
+        "n": 13391,
+        "value": 0.0022,
+        "low": 0.0016,
+        "high": 0.0032
+      }
+    }
+  }
+}

@@ -1,0 +1,24 @@
+digraph G {
+graph [bgcolor="#F7F9FC", pad="0.35", nodesep="0.34", ranksep="0.58", fontname="Arial", fontsize=19, labelloc="t", labeljust="l"];
+node [shape=box, style="rounded,filled", color="#A9B8CC", fillcolor="#FFFFFF", fontname="Arial", fontsize=12, fontcolor="#172B4D", margin="0.15,0.10", penwidth=1.25];
+edge [color="#536B8A", penwidth=1.5, arrowsize=0.8, fontname="Arial", fontsize=10, fontcolor="#3C506B"];
+
+rankdir=LR;
+label="LOW-LEVEL DATA + AI PIPELINE | MONGODB → LAKEHOUSE → MODELS → REVIEW";
+source [label="Sources\nMongo change/outbox events\nKafka exam/proctor metadata\nobject storage evidence refs", fillcolor="#FFF3E0", color="#C98938"];
+bronze [label="BRONZE · raw, traceable\nsource IDs · ingest time\nrestricted access", fillcolor="#FFF8E8", color="#C98938"];
+silver [label="SILVER · validated\ndeduplicate · normalize\nminimize / de-identify", fillcolor="#EEF7FF", color="#4C78C9"];
+gold [label="GOLD · curated\nexam analytics · question stats\napproved ML features", fillcolor="#E8F7EF", color="#4C9B83"];
+warehouse [label="SQL Warehouse\nBI dashboards · operational analytics", fillcolor="#EAF7FA", color="#4F93A5"];
+train [label="Databricks Jobs\nPySpark · NumPy · pandas\nscikit-learn · PyTorch", fillcolor="#F2EAFE", color="#8B6BB2"];
+registry [label="MLflow Registry\nartifact · data ref · metrics\nmodel version + approval", fillcolor="#F2EAFE", color="#8B6BB2"];
+serve [label="Serving\nFastAPI vision / tabular\nvLLM for LLM workloads", fillcolor="#FFF0F0", color="#C76E6E"];
+vector [label="Vector Adapter\nAtlas · Qdrant · Weaviate\nMilvus · Pinecone benchmark", fillcolor="#E7F0FF", color="#4C78C9"];
+review [label="Reviewer Console\nexplainable signal + timestamp\nhuman decision + appeal", fillcolor="#FFF0F0", color="#C76E6E"];
+source -> bronze -> silver -> gold;
+gold -> warehouse;
+gold -> train -> registry -> serve -> review;
+silver -> vector [label="approved course content only"];
+vector -> serve [label="tenant/course filtered retrieval"];
+review -> source [label="curated labels only; governed feedback"];
+}

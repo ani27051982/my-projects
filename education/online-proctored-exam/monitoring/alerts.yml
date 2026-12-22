@@ -1,0 +1,77 @@
+# Author: Animesh Kumar Dubey
+# "critical" means that students can lose work or time right now, "warning" that somebody should look soon.
+# The unit tests are in alerts_test.yml. Limits are starting points, not measured service levels.
+groups:
+  - name: exam-delivery
+    rules:
+      - alert: ServiceDown
+        expr: up == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.job }} on {{ $labels.instance }} does not answer"
+          description: Prometheus could not read its metrics for a minute. Check that the container runs and is ready.
+      - alert: HighServerErrorRate
+        expr: >-
+          sum(rate(http_server_requests_seconds_count{status=~"5..", uri!~"/actuator.*"}[5m]))
+          / sum(rate(http_server_requests_seconds_count{uri!~"/actuator.*"}[5m])) > 0.02
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of exam API calls fail"
+          description: Look at the exam service's log and at MongoDB first. Nearly every call needs MongoDB.
+      - alert: SlowAnswerSaves
+        expr: >-
+          histogram_quantile(0.95, sum by (le) (
+          rate(http_server_requests_seconds_bucket{method="PUT", uri="/v1/attempts/{attemptId}/answers"}[5m]))) > 0.5
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "One in twenty answer saves takes longer than {{ $value | humanizeDuration }}"
+          description: Check MongoDB write times and the connection pool, then the processor load of the exam service.
+      - alert: OutboxNotDraining
+        # Every replica counts the same collection, so take the highest and don't add them up.
+        expr: max(min_over_time(exam_outbox_waiting[5m])) > 100
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} events have been waiting for Kafka"
+          description: Answers are safe in MongoDB, but risk signals and other consumers fall behind. Check the broker.
+      - alert: OutboxGaveUp
+        expr: max(exam_outbox_given_up) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} events were never sent to Kafka"
+          description: >-
+            They failed 12 times and are kept with status FAILED in the outbox_events collection. Fix the cause in
+            last_error, then set the status back to PENDING.
+  - name: proctoring
+    rules:
+      - record: exam:dead_letters:total
+        expr: >-
+          sum by (topic) (label_replace(ai_risk_dlq_messages_total, "topic", "proctor.features.dlq.v1", "", "")
+          or kafka_producer_topic_record_send_total{topic="proctor.signal.generated.v1.dlq"})
+      - alert: RiskWorkerNotRunning
+        expr: ai_risk_worker_running == 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "The risk worker on {{ $labels.instance }} has no connection to Kafka or MongoDB"
+          description: It starts over by itself and loses no message. Check Kafka and MongoDB if this lasts.
+      - alert: NoRiskSignals
+        expr: >-
+          sum(increase(http_server_requests_seconds_count{status="202", uri="/v1/attempts/{attemptId}/proctor/windows"}[10m])) > 0
+          unless sum(increase(ai_risk_signals_total{source="kafka"}[10m])) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: Measurement windows arrive but no risk signals come out
+          description: Exams go on normally. Check the risk worker, then the outbox and the topic proctor.features.v1.
+      - alert: MessagesInDeadLetterTopic
+        # Compared with 15 minutes ago, because increase() misses the very first message of a new series.
+        expr: exam:dead_letters:total - (exam:dead_letters:total offset 15m or exam:dead_letters:total * 0) > 0
+        keep_firing_for: 10m  # the count starts at 0 again when the service restarts
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} new messages in {{ $labels.topic }}"
+          description: They could not be read or handled. Look at them with "rpk topic consume" and find out who sent them.

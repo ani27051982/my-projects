@@ -1,0 +1,58 @@
+digraph G {
+graph [bgcolor="#F7F9FC", pad="0.35", nodesep="0.34", ranksep="0.58", fontname="Arial", fontsize=19, labelloc="t", labeljust="l"];
+node [shape=box, style="rounded,filled", color="#A9B8CC", fillcolor="#FFFFFF", fontname="Arial", fontsize=12, fontcolor="#172B4D", margin="0.15,0.10", penwidth=1.25];
+edge [color="#536B8A", penwidth=1.5, arrowsize=0.8, fontname="Arial", fontsize=10, fontcolor="#3C506B"];
+
+rankdir=TB;
+label="ONLINE PROCTORED EXAMINATION | HIGH-LEVEL DEPLOYMENT ARCHITECTURE\nReference baseline: 5,000 concurrent sessions; validate pod and media capacity with load tests";
+users [label="STUDENT / INSTRUCTOR / REVIEWER\nReact + TypeScript applications", fillcolor="#E7F0FF", color="#4C78C9"];
+cdn [label="DNS + CDN + WAF\nTLS · bot/rate protection · static assets", fillcolor="#EAF5FF", color="#4C78C9"];
+users -> cdn; cdn -> gateway [label="HTTPS / OIDC session"];
+subgraph cluster_app {
+ label="KUBERNETES · 3 availability zones · CPU application node pool"; color="#93A7C2"; style="rounded,dashed"; penwidth=1.4;
+ gateway [label="API Gateway / BFF\n3–12 pods · HPA: QPS + latency", fillcolor="#EAF5FF"];
+ exam [label="Exam Service\n3–12 pods · versioned exams", fillcolor="#EAF5FF"];
+ attempt [label="Java Spring Boot Attempt Service\n3–20 pods · autosave + submit", fillcolor="#EAF5FF"];
+ review [label="Review + Notification Services\n2–6 / 2–10 pods", fillcolor="#EAF5FF"];
+ gateway -> exam; gateway -> attempt; gateway -> review;
+}
+subgraph cluster_media {
+ label="MEDIA PLANE · separate node pool / regional SFU"; color="#73A99A"; style="rounded,dashed";
+ signal [label="WebRTC Signaling\n3–10 pods · HPA by sessions", fillcolor="#E7F7F1", color="#4C9B83"];
+ sfu [label="TURN + SFU Media Nodes\n3+ nodes · scale by streams, bitrate, loss", fillcolor="#E7F7F1", color="#4C9B83"];
+ signal -> sfu;
+}
+users -> signal [label="HTTPS / WebSocket"];
+users -> sfu [label="WebRTC media"];
+subgraph cluster_data {
+ label="MANAGED DATA SERVICES"; color="#B6A1D5"; style="rounded,dashed";
+ mongo [label="MongoDB Replica Set\n3 members / multi-AZ · primary writes\nSharding only after measured need", fillcolor="#F2EAFE", color="#8B6BB2"];
+ redis [label="Redis HA\nCache-aside · TTL · rate limits\nnever source of truth for answers", fillcolor="#F2EAFE", color="#8B6BB2"];
+ kafka [label="Kafka\nAttempt / proctor / review events", fillcolor="#FFF3E0", color="#C98938"];
+ object [label="Encrypted Object Storage\nEvidence media · signed URLs · retention", fillcolor="#FFF3E0", color="#C98938"];
+}
+exam -> mongo; attempt -> mongo; review -> mongo;
+gateway -> redis [label="read cache / limits"];
+attempt -> kafka [label="transactional outbox"];
+sfu -> object [label="approved evidence only"];
+sfu -> kafka [label="metadata only"];
+subgraph cluster_ai {
+ label="AI NODE POOL · isolate GPU workloads"; color="#D49A9A"; style="rounded,dashed";
+ ai [label="Python FastAPI AI Orchestrator\n2–10 CPU pods", fillcolor="#FFF0F0", color="#C76E6E"];
+ vision [label="Vision / tabular inference\n2–12 GPU pods · queue + GPU metrics", fillcolor="#FFF0F0", color="#C76E6E"];
+ llm [label="vLLM LLM serving\n2–8 GPU pods · token throughput", fillcolor="#FFF0F0", color="#C76E6E"];
+ ai -> vision; ai -> llm;
+}
+kafka -> ai [label="async signals"];
+subgraph cluster_analytics {
+ label="DATA + ML PLATFORM"; color="#7FA9B7"; style="rounded,dashed";
+ lake [label="Databricks Lakehouse\nDelta Bronze → Silver → Gold", fillcolor="#EAF7FA", color="#4F93A5"];
+ warehouse [label="Databricks SQL Warehouse\nBI + governed reporting", fillcolor="#EAF7FA", color="#4F93A5"];
+ mlflow [label="MLflow Registry\nversion · metrics · approvals", fillcolor="#EAF7FA", color="#4F93A5"];
+ lake -> warehouse; lake -> mlflow;
+}
+kafka -> lake [label="stream ingestion"];
+object -> lake [label="controlled references / approved datasets"];
+mlflow -> ai [label="approved model versions"];
+ai -> review [label="review signals; humans decide"];
+}

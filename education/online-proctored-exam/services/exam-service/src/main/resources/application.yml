@@ -1,0 +1,77 @@
+# Author: Animesh Kumar Dubey
+server:
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+spring:
+  application:
+    name: exam-service
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+  data:
+    mongodb:
+      auto-index-creation: true
+      uri: ${MONGODB_URI:mongodb://localhost:27017/exam_platform?replicaSet=rs0}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:19092}
+    consumer:
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      properties:
+        # Finds a topic that is created after this service has started.
+        metadata.max.age.ms: 15000
+    producer:
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        enable.idempotence: true
+        linger.ms: 5
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000
+exam:
+  ai-service:
+    url: ${AI_RISK_URL:http://localhost:8081}
+  attempt:
+    save-grace: 5s
+    expiry-poll-delay: 5000
+  proctoring:
+    retention-days: ${PROCTORING_RETENTION_DAYS:30}
+outbox:
+  poll-delay: 500
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+      group:
+        readiness:
+          include: readinessState,mongo
+  metrics:
+    distribution:
+      slo:
+        http.server.requests: 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2500ms, 5s
+logging:
+  structured:
+    format:
+      console: ecs
+
+---
+spring:
+  config:
+    activate:
+      on-profile: prod
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${OIDC_ISSUER_URI}
+          audiences: exam-api

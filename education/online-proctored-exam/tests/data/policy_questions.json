@@ -1,0 +1,271 @@
+{
+  "author": "Animesh Kumar Dubey",
+  "about": "Questions a reviewer might type, with the sections that answer them. The same author wrote the policies and the questions, so these results are better than real reviewers will see. The questions in other_words use synonyms the default embedder does not know; they are there to show that limit.",
+  "questions": [
+    {
+      "q": "Can a student look away from the screen to think?",
+      "answers": [
+        "exam-conduct/What is allowed",
+        "evidence-standard/Innocent explanations to check first"
+      ]
+    },
+    {
+      "q": "Someone's child walked through the room during the exam",
+      "answers": [
+        "exam-conduct/Other people in the room"
+      ]
+    },
+    {
+      "q": "Is it a violation when a pop-up takes the focus away?",
+      "answers": [
+        "exam-conduct/Other windows and tabs"
+      ]
+    },
+    {
+      "q": "student pasted a draft from another program",
+      "answers": [
+        "exam-conduct/Pasting text"
+      ]
+    },
+    {
+      "q": "Is using an AI assistant allowed?",
+      "answers": [
+        "exam-conduct/What is not allowed",
+        "exam-conduct/Pasting text"
+      ]
+    },
+    {
+      "q": "getting answers by phone",
+      "answers": [
+        "exam-conduct/What is not allowed"
+      ]
+    },
+    {
+      "q": "Does the student have to share a diagnosis to get an accommodation?",
+      "answers": [
+        "accommodations/How to ask"
+      ]
+    },
+    {
+      "q": "extra time on the timer",
+      "answers": [
+        "accommodations/Extra time"
+      ]
+    },
+    {
+      "q": "What does it mean when the camera signal is switched off for a student?",
+      "answers": [
+        "accommodations/Switching off a signal"
+      ]
+    },
+    {
+      "q": "nystagmus and unusual eye movements",
+      "answers": [
+        "accommodations/Atypical eye movement, movement or speech"
+      ]
+    },
+    {
+      "q": "student uses a screen reader and reads aloud",
+      "answers": [
+        "accommodations/Atypical eye movement, movement or speech"
+      ]
+    },
+    {
+      "q": "sign language interpreter in the room",
+      "answers": [
+        "accommodations/Breaks and assistive technology"
+      ]
+    },
+    {
+      "q": "What if the internet connection dropped?",
+      "answers": [
+        "technical-problems/Lost internet connection"
+      ]
+    },
+    {
+      "q": "webcam stopped working halfway",
+      "answers": [
+        "technical-problems/Camera or microphone failure"
+      ]
+    },
+    {
+      "q": "face not found in a dark room",
+      "answers": [
+        "technical-problems/Poor light and image quality"
+      ]
+    },
+    {
+      "q": "face detection for darker skin",
+      "answers": [
+        "technical-problems/Poor light and image quality"
+      ]
+    },
+    {
+      "q": "laptop crashed and the student had to sign in again",
+      "answers": [
+        "technical-problems/Computer crash or power cut"
+      ]
+    },
+    {
+      "q": "Can the instructor give a new attempt after an outage?",
+      "answers": [
+        "technical-problems/Getting lost time back"
+      ]
+    },
+    {
+      "q": "Is a high risk score enough evidence?",
+      "answers": [
+        "evidence-standard/What a risk score means",
+        "evidence-standard/Standard of proof"
+      ]
+    },
+    {
+      "q": "How sure do I have to be to confirm a violation?",
+      "answers": [
+        "evidence-standard/Standard of proof"
+      ]
+    },
+    {
+      "q": "What should I write as the reason for my decision?",
+      "answers": [
+        "evidence-standard/Writing the reason"
+      ]
+    },
+    {
+      "q": "I teach this student, may I review the case?",
+      "answers": [
+        "evidence-standard/Conflicts of interest"
+      ]
+    },
+    {
+      "q": "when to choose needs follow up",
+      "answers": [
+        "evidence-standard/When to ask for follow up"
+      ]
+    },
+    {
+      "q": "Which decisions can be appealed?",
+      "answers": [
+        "appeals/Who can appeal"
+      ]
+    },
+    {
+      "q": "Who decides an appeal?",
+      "answers": [
+        "appeals/Who decides"
+      ]
+    },
+    {
+      "q": "Can a penalty start while the appeal is still open?",
+      "answers": [
+        "appeals/While an appeal is open"
+      ]
+    },
+    {
+      "q": "Are video or sound recordings stored?",
+      "answers": [
+        "privacy-and-retention/What is collected"
+      ]
+    },
+    {
+      "q": "student declined camera consent",
+      "answers": [
+        "privacy-and-retention/Consent and saying no",
+        "accommodations/Switching off a signal"
+      ]
+    },
+    {
+      "q": "How many days are risk signals kept?",
+      "answers": [
+        "privacy-and-retention/How long data is kept"
+      ]
+    },
+    {
+      "q": "Can instructors see the proctoring measurements?",
+      "answers": [
+        "privacy-and-retention/Who can see it"
+      ]
+    },
+    {
+      "q": "Is exam data used to train the model?",
+      "answers": [
+        "privacy-and-retention/Using data to train models"
+      ]
+    },
+    {
+      "q": "request a copy of my data or early deletion",
+      "answers": [
+        "privacy-and-retention/Seeing, correcting and deleting your data"
+      ]
+    }
+  ],
+  "nothing_relevant": [
+    "best pizza restaurants in Bangalore",
+    "How do I reset my email password?",
+    "quarterly sales forecast for shoes",
+    "What is the capital of Australia?",
+    "cricket world cup winners",
+    "parking permit for the campus garage",
+    "how to install a printer driver",
+    "library opening hours on Sunday",
+    "Can I get a refund of my tuition fee?",
+    "mortgage interest rates",
+    "how to clean a camera lens",
+    "typing course for beginners",
+    "cheap microphone with noise cancelling"
+  ],
+  "other_words": [
+    {
+      "q": "wifi went down in the middle of the test",
+      "answers": [
+        "technical-problems/Lost internet connection"
+      ]
+    },
+    {
+      "q": "a blind pupil who is never facing the monitor",
+      "answers": [
+        "accommodations/Atypical eye movement, movement or speech"
+      ]
+    },
+    {
+      "q": "her brother interrupted her",
+      "answers": [
+        "exam-conduct/Other people in the room"
+      ]
+    },
+    {
+      "q": "googling the solution",
+      "answers": [
+        "exam-conduct/What is not allowed",
+        "exam-conduct/Other windows and tabs"
+      ]
+    },
+    {
+      "q": "when is everything erased",
+      "answers": [
+        "privacy-and-retention/How long data is kept",
+        "privacy-and-retention/Seeing, correcting and deleting your data"
+      ]
+    },
+    {
+      "q": "the student wants to contest the outcome",
+      "answers": [
+        "appeals/Who can appeal",
+        "appeals/How to appeal"
+      ]
+    },
+    {
+      "q": "additional minutes for dyslexia",
+      "answers": [
+        "accommodations/Extra time",
+        "accommodations/How to ask"
+      ]
+    },
+    {
+      "q": "I am the student's aunt, should I handle this one?",
+      "answers": [
+        "evidence-standard/Conflicts of interest"
+      ]
+    }
+  ]
+}

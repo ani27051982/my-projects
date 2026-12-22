@@ -1,0 +1,38 @@
+# Author: Animesh Kumar Dubey
+{{- $c := dict "root" $ "component" "web" "user" 101 }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "online-exam.name" $c }}
+  labels: {{- include "online-exam.labels" $c | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicas.web }}
+  {{- end }}
+  selector:
+    matchLabels: {{- include "online-exam.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "online-exam.labels" $c | nindent 8 }}
+    spec:
+      {{- include "online-exam.pod" $c | nindent 6 }}
+      containers:
+        - name: web
+          {{- include "online-exam.image" $c | nindent 10 }}
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - {name: EXAM_API_UPSTREAM, value: "http://{{ .Release.Name }}-exam:8080"}
+            - {name: AUTH_MODE, value: oidc}
+            - {name: OIDC_AUTHORITY, value: {{ .Values.oidc.authority | quote }}}
+            - {name: OIDC_CLIENT_ID, value: {{ .Values.oidc.clientId | quote }}}
+          resources: {{- toYaml .Values.resources.web | nindent 12 }}
+          readinessProbe: {httpGet: {path: /config.json, port: http}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /config.json, port: http}, periodSeconds: 20}
+          lifecycle: {preStop: {exec: {command: [sleep, "5"]}}}
+          securityContext: {{- include "online-exam.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: config, mountPath: /etc/nginx/conf.d}  # rendered from the environment at start
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - {name: config, emptyDir: {}}

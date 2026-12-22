@@ -1,0 +1,167 @@
+// Author: Animesh Kumar Dubey
+package com.animesh.exam.domain;
+
+import com.animesh.exam.domain.ApiExceptions.Conflict;
+import com.animesh.exam.domain.ApiExceptions.Forbidden;
+import com.animesh.exam.domain.ApiExceptions.NotFound;
+import com.animesh.exam.outbox.OutboxService;
+import com.animesh.exam.repository.AttemptRepository;
+import com.animesh.exam.repository.ExamRepository;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * The attempt lifecycle. The server owns the clock: a save is accepted until the deadline plus a
+ * short grace period for requests already on their way, and AttemptExpiryJob closes what is left open.
+ */
+@Service
+public class AttemptService {
+    private static final String STALE_SEQUENCE = "sequence must be greater than the last accepted sequence";
+    private static final String ALREADY_SUBMITTED = "attempt is already submitted";
+
+    private final AttemptRepository repository;
+    private final ExamRepository exams;
+    private final AccommodationService accommodations;
+    private final MarkingService marking;
+    private final OutboxService outbox;
+    private final Clock clock;
+    private final Duration saveGrace;
+
+    public AttemptService(AttemptRepository repository, ExamRepository exams, AccommodationService accommodations,
+            MarkingService marking, OutboxService outbox, Clock clock,
+            @Value("${exam.attempt.save-grace:5s}") Duration saveGrace) {
+        this.repository = repository;
+        this.exams = exams;
+        this.accommodations = accommodations;
+        this.marking = marking;
+        this.outbox = outbox;
+        this.clock = clock;
+        this.saveGrace = saveGrace;
+    }
+
+    /**
+     * Starts an attempt, or returns the one that is already open, so that a page refresh or a second
+     * browser tab continues the same exam and never restarts the timer.
+     */
+    @Transactional
+    public AttemptDocument start(String examId, String tenantId, String studentId, String idempotencyKey) {
+        List<AttemptDocument> previous = repository.findByExamAndStudent(examId, tenantId, studentId);
+        Optional<AttemptDocument> sameKey = previous.stream()
+                .filter(attempt -> attempt.getIdempotencyKey().equals(idempotencyKey)).findFirst();
+        if (sameKey.isPresent()) return sameKey.get();
+
+        ExamDocument exam = exams.findPublishedByIdAndTenant(examId, tenantId)
+                .orElseThrow(() -> new NotFound("exam"));
+        Instant now = clock.instant();
+        Optional<AttemptDocument> open = previous.stream().filter(attempt -> attempt.isOpenAt(now)).findFirst();
+        if (open.isPresent()) return open.get();
+        if (previous.size() >= exam.getMaxAttempts()) {
+            throw new Conflict("no attempts are left for this exam");
+        }
+
+        int extraTimePercent = accommodations.find(tenantId, examId, studentId)
+                .map(AccommodationDocument::getExtraTimePercent).orElse(0);
+        AttemptDocument inserted = repository.insert(new AttemptDocument(UUID.randomUUID().toString(), exam,
+                studentId, idempotencyKey, previous.size() + 1, extraTimePercent, now));
+        outbox.enqueue("exam.attempt.started.v1", inserted.getId(), tenantId,
+                Map.of("attempt_id", inserted.getId(), "exam_id", examId,
+                        "exam_version", inserted.getExamVersion(), "attempt_number", inserted.getAttemptNumber(),
+                        "expires_at", inserted.getExpiresAt().toString()));
+        return inserted;
+    }
+
+    public AttemptDocument get(String attemptId, String tenantId, String studentId) {
+        return ownedAttempt(attemptId, tenantId, studentId);
+    }
+
+    public List<AttemptDocument> listOwn(String tenantId, String studentId) {
+        return repository.findByStudent(tenantId, studentId);
+    }
+
+    public List<AttemptDocument> listForExam(String examId, String tenantId) {
+        exams.findByIdAndTenant(examId, tenantId).orElseThrow(() -> new NotFound("exam"));
+        return repository.findByExam(examId, tenantId);
+    }
+
+    /** The attempt a student can continue after a refresh or a crash. */
+    public AttemptDocument current(String examId, String tenantId, String studentId) {
+        Instant now = clock.instant();
+        return repository.findByExamAndStudent(examId, tenantId, studentId).stream()
+                .filter(attempt -> attempt.isOpenAt(now)).findFirst()
+                .orElseThrow(() -> new NotFound("open attempt"));
+    }
+
+    @Transactional
+    public AttemptDocument saveAnswer(String attemptId, String tenantId, String studentId, String questionId,
+            Object answer, long sequence) {
+        AttemptDocument current = ownedAttempt(attemptId, tenantId, studentId);
+        if (current.getStatus() != AttemptStatus.IN_PROGRESS) throw new Conflict(ALREADY_SUBMITTED);
+        if (clock.instant().isAfter(current.getExpiresAt().plus(saveGrace))) {
+            throw new Conflict("exam time is over");
+        }
+        if (isRepeatOfLastSave(current, questionId, answer, sequence)) return current;
+        if (sequence <= current.getSequence()) throw new Conflict(STALE_SEQUENCE);
+        ExamDocument exam = exams.findPublishedByIdAndTenant(current.getExamId(), tenantId)
+                .orElseThrow(() -> new NotFound("exam"));
+        AnswerValidator.validate(exam, questionId, answer);
+
+        AttemptDocument saved = repository
+                .saveAnswerIfSequenceAdvances(attemptId, tenantId, studentId, questionId, answer, sequence, clock.instant())
+                .orElseThrow(() -> new Conflict(STALE_SEQUENCE));
+        outbox.enqueue("exam.answer.saved.v1", saved.getId(), tenantId,
+                Map.of("attempt_id", saved.getId(), "question_id", questionId, "sequence", sequence));
+        return saved;
+    }
+
+    @Transactional
+    public AttemptDocument submit(String attemptId, String tenantId, String studentId) {
+        AttemptDocument current = ownedAttempt(attemptId, tenantId, studentId);
+        if (current.getStatus() == AttemptStatus.SUBMITTED) return current;
+        Instant now = clock.instant();
+        SubmitReason reason = now.isBefore(current.getExpiresAt()) ? SubmitReason.STUDENT : SubmitReason.TIME_EXPIRED;
+        return close(current, reason, now).orElseThrow(() -> new Conflict(ALREADY_SUBMITTED));
+    }
+
+    /** Submits what the student had saved when the time ran out. Returns false if it was closed meanwhile. */
+    @Transactional
+    public boolean closeExpired(String attemptId, String tenantId) {
+        AttemptDocument attempt = repository.findById(attemptId, tenantId).orElseThrow(() -> new NotFound("attempt"));
+        return close(attempt, SubmitReason.TIME_EXPIRED, clock.instant()).isPresent();
+    }
+
+    public List<AttemptDocument> findExpired(int limit) {
+        return repository.findOpenWithDeadlineBefore(clock.instant().minus(saveGrace), limit);
+    }
+
+    private Optional<AttemptDocument> close(AttemptDocument attempt, SubmitReason reason, Instant now) {
+        ExamDocument exam = exams.findByIdAndTenant(attempt.getExamId(), attempt.getTenantId())
+                .orElseThrow(() -> new NotFound("exam"));
+        // Read inside this transaction: a save that lands in between makes MongoDB abort and the retry marks it too.
+        Optional<AttemptDocument> submitted = repository.submitIfInProgress(attempt.getId(), attempt.getTenantId(),
+                reason, marking.automaticMarks(exam, attempt.getAnswers(), now), now);
+        submitted.ifPresent(closed -> outbox.enqueue("exam.attempt.submitted.v1", closed.getId(), closed.getTenantId(),
+                Map.of("attempt_id", closed.getId(), "exam_id", closed.getExamId(),
+                        "exam_version", closed.getExamVersion(), "answer_count", closed.getAnswers().size(),
+                        "submit_reason", reason.name().toLowerCase())));
+        return submitted;
+    }
+
+    /** A client that lost the response sends the same save again; that is a success, not a conflict. */
+    private static boolean isRepeatOfLastSave(AttemptDocument current, String questionId, Object answer, long sequence) {
+        return sequence == current.getSequence() && answer.equals(current.getAnswers().get(questionId));
+    }
+
+    private AttemptDocument ownedAttempt(String attemptId, String tenantId, String studentId) {
+        AttemptDocument attempt = repository.findById(attemptId, tenantId).orElseThrow(() -> new NotFound("attempt"));
+        if (!attempt.getStudentId().equals(studentId)) throw new Forbidden("attempt belongs to another student");
+        return attempt;
+    }
+}

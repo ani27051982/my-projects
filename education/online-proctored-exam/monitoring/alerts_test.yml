@@ -1,0 +1,49 @@
+# Author: Animesh Kumar Dubey
+# Run in this folder: promtool test rules alerts_test.yml
+rule_files: [alerts.yml]
+evaluation_interval: 1m
+tests:
+  - name: a service that stops answering is reported after a minute
+    interval: 1m
+    input_series:
+      - {series: 'up{job="ai-risk", instance="ai-risk:8081"}', values: '1 1 0 0 0'}
+    alert_rule_test:
+      - {eval_time: 2m, alertname: ServiceDown, exp_alerts: []}
+      - eval_time: 3m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: ai-risk, instance: 'ai-risk:8081'}
+            exp_annotations:
+              summary: ai-risk on ai-risk:8081 does not answer
+              description: Prometheus could not read its metrics for a minute. Check that the container runs and is ready.
+  - name: a short peak in the outbox is normal, a queue that never empties is not
+    interval: 1m
+    input_series:
+      - {series: 'exam_outbox_waiting{instance="a"}', values: '0 900 0 900 0 900 0 900 0 900 0 900 _x20'}
+      - {series: 'exam_outbox_waiting{instance="b"}', values: '_x20 200x20'}
+    promql_expr_test:
+      - {expr: 'count(ALERTS{alertname="OutboxNotDraining"}) or vector(0)', eval_time: 11m, exp_samples: [{labels: '{}', value: 0}]}
+      - {expr: 'count(ALERTS{alertname="OutboxNotDraining", alertstate="firing"})', eval_time: 30m, exp_samples: [{labels: '{}', value: 1}]}
+  - name: windows without signals are reported, windows with signals are not
+    interval: 1m
+    input_series:
+      - {series: 'http_server_requests_seconds_count{status="202", uri="/v1/attempts/{attemptId}/proctor/windows"}', values: '0+4x40'}
+      - {series: 'ai_risk_signals_total{source="kafka"}', values: '0+4x15 60x25'}
+    promql_expr_test:
+      - {expr: 'count(ALERTS{alertname="NoRiskSignals"}) or vector(0)', eval_time: 15m, exp_samples: [{labels: '{}', value: 0}]}
+      - {expr: 'count(ALERTS{alertname="NoRiskSignals", alertstate="firing"})', eval_time: 35m, exp_samples: [{labels: '{}', value: 1}]}
+  - name: the first dead letter is reported, and the alert ends when no more arrive
+    interval: 1m
+    input_series:
+      - {series: 'ai_risk_dlq_messages_total{error_type="ValidationError"}', values: '_x5 1x50'}
+    promql_expr_test:
+      - {expr: 'count(ALERTS{alertname="MessagesInDeadLetterTopic", alertstate="firing"})', eval_time: 7m, exp_samples: [{labels: '{}', value: 1}]}
+      - {expr: 'count(ALERTS{alertname="MessagesInDeadLetterTopic"}) or vector(0)', eval_time: 40m, exp_samples: [{labels: '{}', value: 0}]}
+  - name: slow answer saves are reported
+    interval: 1m
+    input_series:
+      - {series: 'http_server_requests_seconds_bucket{method="PUT", uri="/v1/attempts/{attemptId}/answers", le="0.5"}', values: '0+80x20'}
+      - {series: 'http_server_requests_seconds_bucket{method="PUT", uri="/v1/attempts/{attemptId}/answers", le="1.0"}', values: '0+100x20'}
+      - {series: 'http_server_requests_seconds_bucket{method="PUT", uri="/v1/attempts/{attemptId}/answers", le="+Inf"}', values: '0+100x20'}
+    promql_expr_test:
+      - {expr: 'count(ALERTS{alertname="SlowAnswerSaves", alertstate="firing"})', eval_time: 12m, exp_samples: [{labels: '{}', value: 1}]}

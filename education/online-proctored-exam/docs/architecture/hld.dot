@@ -1,0 +1,39 @@
+// Author: Animesh Kumar Dubey. As built. Render: dot -Tpng -Gdpi=130 hld.dot -o hld.png
+digraph HLD {
+rankdir=TB;
+graph [bgcolor="#FFFFFF", pad="0.3", nodesep="0.35", ranksep="0.65", fontname="DejaVu Sans", fontsize=14];
+node [shape=box, style="rounded,filled", color="#7A8CA5", fillcolor="#FFFFFF", fontname="DejaVu Sans", fontsize=11, fontcolor="#172B4D", margin="0.16,0.10", penwidth=1.2];
+edge [color="#536B8A", penwidth=1.3, arrowsize=0.7, fontname="DejaVu Sans", fontsize=9, fontcolor="#3C506B"];
+subgraph cluster_browser {
+  label="Browser (React + TypeScript)"; style="rounded,dashed"; color="#4C78C9"; labeljust=l;
+  ui [label="Student, instructor and\nreviewer workspaces", fillcolor="#E7F0FF"];
+  sensors [label="On-device measuring\nMediaPipe face landmarks, voice activity,\ntyping rhythm, tab and paste counts", fillcolor="#E7F0FF"];
+  sensors -> ui [label="numbers only", constraint=false];
+}
+keycloak [label="Keycloak\nOIDC with PKCE", fillcolor="#FFF6E5"];
+web [label="nginx\nstatic app, security headers,\nproxy for /api/v1 only", fillcolor="#EEF3F8"];
+subgraph cluster_java {
+  label="Exam service (Java 21, Spring Boot)"; style="rounded,dashed"; color="#93A7C2"; labeljust=l;
+  api [label="Exams, attempts, marking,\nproctoring, reviews, appeals", fillcolor="#EAF5FF"];
+  jobs [label="Outbox relay\nand expiry job", fillcolor="#EAF5FF"];
+}
+mongo [label="MongoDB replica set\nstate and outbox in one transaction", fillcolor="#F2EAFE", color="#8B6BB2"];
+kafka [label="Kafka (Redpanda locally)\n13 topics, two of them for dead letters", fillcolor="#FFF1DF", color="#C98A2B"];
+subgraph cluster_ai {
+  label="AI risk service (Python, FastAPI)"; style="rounded,dashed"; color="#C76B6B"; labeljust=l;
+  worker [label="Risk worker\nadditive model, exact reasons", fillcolor="#FFF0F0"];
+  search [label="Policy search\nBM25, or hybrid with Qdrant", fillcolor="#FFF0F0"];
+}
+prom [label="Prometheus and Grafana\nalerts and dashboards", fillcolor="#E9F7F1", color="#4C9B83"];
+ui -> keycloak [label="sign in"];
+ui -> web [label="HTTPS, bearer token"];
+web -> api;
+api -> mongo;
+jobs -> mongo [label="lease events"];
+jobs -> kafka [label="publish, at least once"];
+kafka -> worker [dir=both, label="measurements in, signals out"];
+kafka -> api [label="open a review case"];
+worker -> mongo [label="signals"];
+api -> search [label="policy question"];
+prom -> api [style=dashed, label="scrape"]; prom -> worker [style=dashed];
+}

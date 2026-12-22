@@ -1,0 +1,39 @@
+# Author: Animesh Kumar Dubey
+{{- $c := dict "root" $ "component" "ai" "user" 10001 "port" 8081 "path" "/metrics" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "online-exam.name" $c }}
+  labels: {{- include "online-exam.labels" $c | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicas.ai }}
+  {{- end }}
+  selector:
+    matchLabels: {{- include "online-exam.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "online-exam.labels" $c | nindent 8 }}
+      {{- include "online-exam.scrape" $c | nindent 6 }}
+    spec:
+      {{- include "online-exam.pod" $c | nindent 6 }}
+      containers:
+        - name: ai-risk
+          {{- include "online-exam.image" $c | nindent 10 }}
+          ports: [{name: http, containerPort: 8081}]
+          env:
+            - {name: ENABLE_KAFKA_CONSUMER, value: "true"}
+            - {name: SIGNAL_RETENTION_DAYS, value: {{ .Values.proctoring.retentionDays | quote }}}
+            {{- with .Values.qdrantUrl }}
+            - {name: QDRANT_URL, value: {{ . | quote }}}
+            {{- end }}
+            - {name: MONGODB_DATABASE, value: exam_platform}
+            - {name: MONGODB_URI, valueFrom: {secretKeyRef: {name: {{ .Values.secretName }}, key: mongodb-uri}}}
+            - {name: KAFKA_BOOTSTRAP_SERVERS, valueFrom: {secretKeyRef: {name: {{ .Values.secretName }}, key: kafka-bootstrap-servers}}}
+          resources: {{- toYaml .Values.resources.ai | nindent 12 }}
+          startupProbe: {httpGet: {path: /health/live, port: http}, failureThreshold: 30, periodSeconds: 3}
+          # Ready means that the Kafka worker runs. Restarting the pod wouldn't bring a broker back,
+          # so liveness doesn't look at the worker.
+          readinessProbe: {httpGet: {path: /health/ready, port: http}, periodSeconds: 5, timeoutSeconds: 3}
+          livenessProbe: {httpGet: {path: /health/live, port: http}, periodSeconds: 10, timeoutSeconds: 3}
+          securityContext: {{- include "online-exam.containerSecurity" . | nindent 12 }}

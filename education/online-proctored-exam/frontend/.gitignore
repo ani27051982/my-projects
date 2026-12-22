@@ -1,0 +1,10 @@
+# Author: Animesh Kumar Dubey
+node_modules/
+dist/
+coverage/
+public/mediapipe/
+e2e/artifacts/
+test-results/
+playwright-report/
+*.tsbuildinfo
+*.log

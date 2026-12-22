@@ -1,0 +1,24 @@
+# Author: Animesh Kumar Dubey
+# One small copy of each service, with images that were built and loaded by hand.
+images:
+  pullPolicy: Never
+  exam: {repository: online-exam-service, tag: ci}
+  ai: {repository: online-exam-ai-risk, tag: ci}
+  web: {repository: online-exam-web, tag: ci}
+oidc:
+  # Nobody signs in during the test, so this address is never opened.
+  authority: https://login.example.com/realms/exam
+replicas: {exam: 1, ai: 1, web: 1}
+autoscaling:
+  maxReplicas: {exam: 2, ai: 2, web: 2}
+resources:
+  exam:
+    requests: {cpu: 100m, memory: 512Mi}
+    limits: {cpu: "2", memory: 768Mi}
+  ai:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {cpu: "1", memory: 384Mi}
+  web:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {cpu: 250m, memory: 64Mi}
+ingress: {enabled: false}

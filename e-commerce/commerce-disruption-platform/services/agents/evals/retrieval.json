@@ -1,0 +1,240 @@
+{
+  "passages": [
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "stock-transfer",
+      "title": "Stock transfers between centres",
+      "category": "inventory_policy",
+      "text": "Synthetic evaluation text. A centre may hand spare units to another centre when the giving centre keeps half a day of its own demand. Transfers above 500 units need the regional inventory lead."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "safety-stock",
+      "title": "Safety stock",
+      "category": "inventory_policy",
+      "text": "Synthetic evaluation text. Every centre keeps half a day of forecast demand as safety stock. Safety stock is never promised to customers and never moved without a written exception."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "allocation",
+      "title": "Allocation of scarce stock",
+      "category": "inventory_policy",
+      "text": "Synthetic evaluation text. When stock is scarce, open orders are served by promise date, then by order age. Stock that is allocated to an order is not available for transfers."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "supplier-partial",
+      "title": "Partial shipments from suppliers",
+      "category": "supplier_playbook",
+      "text": "Synthetic evaluation text. Ask the supplier for a partial early shipment before you pay for expedited freight. Record the new arrival estimate the same day."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "supplier-expedite",
+      "title": "Expedited freight",
+      "category": "supplier_playbook",
+      "text": "Synthetic evaluation text. Expedited freight needs purchasing approval and a written cost estimate. It is used only when the stockout would last longer than two days."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "supplier-second",
+      "title": "Second suppliers",
+      "category": "supplier_playbook",
+      "text": "Synthetic evaluation text. A second supplier may be asked for up to a fifth of the monthly volume. Quality must sign off the first delivery of a new supplier."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "substitute",
+      "title": "Substitute products",
+      "category": "substitution_policy",
+      "text": "Synthetic evaluation text. A substitute may be offered when it is an approved equivalent at the same or a lower price. The customer must accept it before it ships."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "substitute-safety",
+      "title": "Products without substitutes",
+      "category": "substitution_policy",
+      "text": "Synthetic evaluation text. Products with safety, sizing or regulatory differences are never substituted, even when the customer agrees."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "split",
+      "title": "Splitting orders",
+      "category": "fulfillment_playbook",
+      "text": "Synthetic evaluation text. An order may be split across centres when its promise would be missed by more than a day. Each extra parcel adds a surcharge."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "reroute",
+      "title": "Rerouting parcels",
+      "category": "fulfillment_playbook",
+      "text": "Synthetic evaluation text. Parcels that have not left the building can be rerouted to another hub. Parcels on the road cannot be rerouted."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "carrier-secondary",
+      "title": "Secondary carriers",
+      "category": "carrier_policy",
+      "text": "Synthetic evaluation text. During an outage, volume may move to a secondary carrier within the daily limit in its contract. More needs transport approval."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "carrier-priority",
+      "title": "Capacity during an outage",
+      "category": "carrier_policy",
+      "text": "Synthetic evaluation text. During a carrier outage, parcels with the earliest promise dates get the remaining capacity first."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "backlog-overtime",
+      "title": "Overtime for a backlog",
+      "category": "warehouse_playbook",
+      "text": "Synthetic evaluation text. Overtime shifts for a pick backlog need the site manager. Temporary labour needs two days of notice."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "backlog-waves",
+      "title": "Wave plans during a backlog",
+      "category": "warehouse_playbook",
+      "text": "Synthetic evaluation text. Do not release new wave plans for a zone until its backlog is under half a shift."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "notice",
+      "title": "Telling customers about delays",
+      "category": "customer_care_policy",
+      "text": "Synthetic evaluation text. Customers whose promise will be missed get a message with the new estimate before the old promise date. Do not name the carrier or the supplier."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "credit",
+      "title": "Goodwill credits",
+      "category": "refund_policy",
+      "text": "Synthetic evaluation text. A goodwill credit of up to ten percent may be given for a delay of three days or more. A team lead approves every credit."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "cancel",
+      "title": "Cancelling delayed orders",
+      "category": "refund_policy",
+      "text": "Synthetic evaluation text. A customer may cancel a delayed order free of charge until it has left the building. The refund goes back to the card within five days."
+    },
+    {
+      "tenant_id": "eval-retail",
+      "source_id": "service-hours",
+      "title": "Extra service hours",
+      "category": "service_playbook",
+      "text": "Synthetic evaluation text. During a large disruption the service desk stays open two hours longer. The service manager decides this each morning."
+    }
+  ],
+  "questions": [
+    {
+      "question": "Who approves a transfer of more than 500 units?",
+      "source_ids": [
+        "stock-transfer"
+      ]
+    },
+    {
+      "question": "May safety stock be promised to customers?",
+      "source_ids": [
+        "safety-stock"
+      ]
+    },
+    {
+      "question": "Which open orders are served first when stock is scarce?",
+      "source_ids": [
+        "allocation"
+      ]
+    },
+    {
+      "question": "What do we ask the supplier for before paying for expedited freight?",
+      "source_ids": [
+        "supplier-partial"
+      ]
+    },
+    {
+      "question": "When may expedited freight be used and who approves it?",
+      "source_ids": [
+        "supplier-expedite"
+      ]
+    },
+    {
+      "question": "How much volume can a second supplier take?",
+      "source_ids": [
+        "supplier-second"
+      ]
+    },
+    {
+      "question": "Does the customer have to accept a substitute before it ships?",
+      "source_ids": [
+        "substitute"
+      ]
+    },
+    {
+      "question": "Which products are never substituted?",
+      "source_ids": [
+        "substitute-safety"
+      ]
+    },
+    {
+      "question": "When may an order be split across centres?",
+      "source_ids": [
+        "split"
+      ]
+    },
+    {
+      "question": "Can parcels that are already on the road be rerouted?",
+      "source_ids": [
+        "reroute"
+      ]
+    },
+    {
+      "question": "How much volume may move to a secondary carrier during an outage?",
+      "source_ids": [
+        "carrier-secondary"
+      ]
+    },
+    {
+      "question": "Which parcels get capacity first during a carrier outage?",
+      "source_ids": [
+        "carrier-priority"
+      ]
+    },
+    {
+      "question": "Who approves overtime shifts for a backlog?",
+      "source_ids": [
+        "backlog-overtime"
+      ]
+    },
+    {
+      "question": "When can new wave plans be released for a zone with a backlog?",
+      "source_ids": [
+        "backlog-waves"
+      ]
+    },
+    {
+      "question": "What do we tell customers whose delivery promise will be missed?",
+      "source_ids": [
+        "notice"
+      ]
+    },
+    {
+      "question": "Who approves a goodwill credit and how large may it be?",
+      "source_ids": [
+        "credit"
+      ]
+    },
+    {
+      "question": "Until when can a customer cancel a delayed order free of charge?",
+      "source_ids": [
+        "cancel"
+      ]
+    },
+    {
+      "question": "Does the service desk stay open longer in a large disruption?",
+      "source_ids": [
+        "service-hours"
+      ]
+    }
+  ]
+}

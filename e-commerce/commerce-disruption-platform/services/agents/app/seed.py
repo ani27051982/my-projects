@@ -17,6 +17,9 @@ class KnowledgeIngester(Protocol):
     def ingest(self, tenant_id: str, source_id: str, title: str, category: str, text: str) -> str:
         """Index one document chunk for the tenant; idempotent per tenant/source/text."""
 
+    def has_newer(self, tenant_id: str, source_id: str, version: int) -> bool:
+        """Whether an uploaded version already replaced the sample."""
+
 
 def seed_sample_knowledge(
     retriever: KnowledgeIngester, tenant_id: str, path: Path = SAMPLE_PLAYBOOKS
@@ -36,6 +39,8 @@ def seed_sample_knowledge(
     indexed = 0
     for position, document in enumerate(documents):
         try:
+            if retriever.has_newer(tenant_id, document["source_id"], 0):
+                continue  # An editor uploaded their own version; a restart must not undo that.
             retriever.ingest(
                 tenant_id,
                 document["source_id"],

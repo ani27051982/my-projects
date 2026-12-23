@@ -25,6 +25,13 @@ so runs need no embedding API.
 Run ``python -m app.evaluation --model reference --min-score 0.9 --report eval-report.json``.
 ``reference`` is a deterministic scripted model shipped here, which makes the suite a real CI
 gate without any API key; ``openai`` and ``vllm`` use the configured providers.
+
+``--compare-with <model name>`` runs the same cases on a second model of the same provider, for
+example the base model of a fine-tuned one, and fails when the first model is worse.
+``--reranker`` also scores the order of the evidence on the fixed questions in
+``evals/retrieval.json``: recall within the first three passages, and mean reciprocal rank (MRR).
+With ``OTEL_EXPORTER_OTLP_ENDPOINT`` set, the scores are sent as metrics too, so that a scheduled
+run shows up on the dashboard.
 """
 
 from __future__ import annotations
@@ -41,8 +48,10 @@ from pathlib import Path
 from typing import Any, Literal
 
 from langgraph.checkpoint.memory import InMemorySaver
+from opentelemetry import metrics
 from pydantic import BaseModel, ConfigDict, Field
 
+from app import telemetry
 from app.domain import DisruptionAnalysis, DisruptionRequest, RecoveryAction, RecoveryOption
 from app.forecast import Forecaster
 from app.graph import (
@@ -58,11 +67,13 @@ from app.graph import (
     create_graph,
 )
 from app.providers import LanguageModel, build_language_model
+from app.rerank import RERANKERS, Reranker, build_reranker
 from app.retrieval import KnowledgeRetriever
 from app.risk import RiskScorer
 from app.simulation import simulate
 
 DEFAULT_CASES_DIR = Path(__file__).resolve().parents[1] / "evals" / "cases"
+DEFAULT_QUESTIONS = DEFAULT_CASES_DIR.parent / "retrieval.json"
 METRIC_WEIGHTS = {
     "grounding": 0.20,
     "specialist_coverage": 0.15,
@@ -477,10 +488,58 @@ def run_case(
     return score_case(case, analysis, retriever.retrieved, chunk_tenants)
 
 
-def build_model(name: str) -> LanguageModel:
+def build_model(name: str, model: str | None = None) -> LanguageModel:
     if name == "reference":
         return ReferenceModel()
-    return build_language_model(name)
+    return build_language_model(name, model=model)
+
+
+class RetrievalQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question: str = Field(min_length=1, max_length=500)
+    source_ids: list[str] = Field(min_length=1)
+
+
+class RetrievalSet(BaseModel):
+    """Passages of one tenant, and which of them answer each question."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    passages: list[KnowledgeDocument] = Field(min_length=4)
+    questions: list[RetrievalQuestion] = Field(min_length=1)
+
+
+def score_retrieval(path: Path, reranker: Reranker | None, limit: int = 3) -> dict[str, float]:
+    """Ask every question over the whole set and look at where its answers end up."""
+    data = RetrievalSet.model_validate_json(path.read_text(encoding="utf-8"))
+    store = AdversarialVectorStore()
+    knowledge = KnowledgeRetriever(store, HashingEmbedder(), "eval", EVAL_DIMENSION, reranker)
+    for item in data.passages:
+        knowledge.ingest(item.tenant_id, item.source_id, item.title, item.category, item.text)
+    tenant = data.passages[0].tenant_id
+    categories = sorted({item.category for item in data.passages})
+    recall = reciprocal = 0.0
+    for item in data.questions:
+        found = [e.source_id for e in knowledge.retrieve(tenant, item.question, categories, limit)]
+        wanted = set(item.source_ids)
+        recall += len(wanted & set(found)) / len(wanted)
+        reciprocal += next((1 / (n + 1) for n, s in enumerate(found) if s in wanted), 0.0)
+    count = len(data.questions)
+    return {"recall_at_3": round(recall / count, 4), "mrr": round(reciprocal / count, 4)}
+
+
+def publish(report: dict[str, Any]) -> None:
+    """Send the scores to the collector, where one is configured."""
+    if not telemetry.configure_telemetry("commerce-evaluation"):
+        return
+    labels = {"model": report["model"]}
+    meter = metrics.get_meter(telemetry.INSTRUMENTATION_NAME)
+    meter.create_gauge("commerce_evaluation_score").set(report["overall_score"], labels)
+    meter.create_gauge("commerce_evaluation_safety_failures").set(
+        len(report["critical_failures"]), labels
+    )
+    telemetry.shut_down()
 
 
 def evaluate(
@@ -511,14 +570,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--cases", type=Path, default=DEFAULT_CASES_DIR)
     parser.add_argument("--min-score", type=float, default=0.9)
     parser.add_argument("--report", type=Path, default=None, help="Write a JSON report here.")
+    parser.add_argument("--compare-with", default=None, help="A second model, e.g. the base model.")
+    parser.add_argument("--reranker", choices=RERANKERS, default=None)
     args = parser.parse_args(argv)
     try:
         cases = load_cases(args.cases)
         model = build_model(args.model)
+        other = build_model(args.model, args.compare_with) if args.compare_with else None
+        reranker = build_reranker(args.reranker) if args.reranker else None
     except Exception as error:
         print(f"Evaluation setup failed: {error}", file=sys.stderr)
         return 2
     report = evaluate(cases, model, args.model, args.min_score)
+    if other is not None:
+        score = evaluate(cases, other, args.compare_with, 0.0)["overall_score"]
+        report["compared_with"] = {"model": args.compare_with, "overall_score": score}
+        report["passed"] = report["passed"] and report["overall_score"] >= score
+        print(f"{args.compare_with} scores {score:.3f} on the same cases")
+    if args.reranker:
+        report["retrieval"] = {
+            "none": score_retrieval(DEFAULT_QUESTIONS, None),
+            args.reranker: score_retrieval(DEFAULT_QUESTIONS, reranker),
+        }
+        for name, scores in report["retrieval"].items():
+            print(f"reranker {name}: {scores}")
+    publish(report)
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -534,5 +610,5 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0 if report["passed"] else 1
 
 
-if __name__ == "__main__":  # pragma: no cover
-    raise SystemExit(main())
+if __name__ == "__main__":
+    sys.exit(main())

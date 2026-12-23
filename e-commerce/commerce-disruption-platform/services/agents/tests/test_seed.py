@@ -14,6 +14,10 @@ class RecordingRetriever:
     def __init__(self, fail_on: set[str] | None = None) -> None:
         self.fail_on = fail_on or set()
         self.ingested: list[tuple[str, str, str, str, str]] = []
+        self.replaced = None
+
+    def has_newer(self, tenant_id, source_id, version):
+        return source_id == self.replaced
 
     def ingest(self, tenant_id, source_id, title, category, text):
         if source_id in self.fail_on:
@@ -69,3 +73,10 @@ def test_unreadable_or_wrongly_shaped_files_index_nothing(tmp_path):
     shaped.write_text('{"source_id": "x"}', encoding="utf-8")
     assert seed_sample_knowledge(retriever, "tenant-a", shaped) == 0
     assert retriever.ingested == []
+
+
+def test_a_restart_does_not_bring_back_a_replaced_sample():
+    retriever = RecordingRetriever()
+    retriever.replaced = "sample-inventory-policy-001"
+    assert seed_sample_knowledge(retriever, "demo-retail") == 8
+    assert "sample-inventory-policy-001" not in {entry[1] for entry in retriever.ingested}

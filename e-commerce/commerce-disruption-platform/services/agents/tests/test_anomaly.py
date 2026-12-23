@@ -5,11 +5,13 @@ from datetime import UTC, datetime, timedelta
 
 import numpy as np
 import pytest
+from sklearn.ensemble import IsolationForest
 
 from app.anomaly import (
     FEATURE_NAMES,
     FIRST_SEEN_MINUTES,
     AnomalyDetector,
+    CompactForest,
     feature_vector,
     generate_normal_traffic,
 )
@@ -101,13 +103,25 @@ def test_scores_are_in_range_and_bursts_are_flagged():
 
 def test_false_positive_rate_on_fresh_normal_traffic_is_low():
     detector = AnomalyDetector()
-    scores, flags = detector.score_rows(generate_normal_traffic(1_000, seed=99))
-    assert flags.mean() < 0.05
-    assert np.all((scores >= 0) & (scores <= 1))
+    results = [detector._forest.score(row) for row in generate_normal_traffic(1_000, seed=99)]
+    assert np.mean([unusual for _, unusual in results]) < 0.05
+    assert all(0 <= score <= 1 for score, _ in results)
+
+
+def test_the_compact_forest_scores_like_scikit_learn():
+    normal = generate_normal_traffic(1_000, seed=3)
+    strange = np.random.default_rng(4).permuted(normal * 3, axis=0)
+    # Small trees, so that some leaves hold one, two and many rows.
+    forest = IsolationForest(n_estimators=25, max_samples=64, contamination=0.05, random_state=1)
+    forest.fit(normal)
+    compact = CompactForest(forest)
+    rows = np.vstack([normal, strange])
+    results = [compact.score(row) for row in rows]
+    np.testing.assert_allclose([score for score, _ in results], -forest.score_samples(rows))
+    assert [unusual for _, unusual in results] == list(forest.predict(rows) == -1)
 
 
 def test_custom_training_rows_are_supported():
     rows = generate_normal_traffic(300, seed=5)
     detector = AnomalyDetector(training_rows=rows, contamination=0.05)
-    _, flags = detector.score_rows(rows)
-    assert 0 < flags.mean() < 0.2
+    assert 0 < np.mean([detector._forest.score(row)[1] for row in rows]) < 0.2

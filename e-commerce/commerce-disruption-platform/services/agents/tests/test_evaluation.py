@@ -24,6 +24,8 @@ from app.evaluation import (
     score_case,
 )
 from app.graph import RecommendationDraft, ReviewResult, SpecialistTurn, SupervisorDecision
+from app.providers import AIProviderError
+from app.rerank import LexicalReranker
 from app.simulation import simulate
 
 
@@ -269,7 +271,7 @@ def test_a_naive_model_fails_the_gate(cases):
 
 
 def test_cli_reports_safety_failures(monkeypatch, capsys):
-    monkeypatch.setattr(evaluation, "build_model", lambda name: NaiveModel())
+    monkeypatch.setattr(evaluation, "build_model", lambda name, model=None: NaiveModel())
     assert main(["--min-score", "0.1"]) == 1
     assert "safety failures: 05-policy-limit-trap" in capsys.readouterr().out
 
@@ -324,7 +326,9 @@ def test_cli_setup_errors_exit_with_code_two(tmp_path, monkeypatch, capsys):
 
 def test_real_providers_are_built_by_name(monkeypatch):
     built = []
-    monkeypatch.setattr(evaluation, "build_language_model", lambda name: built.append(name) or 1)
+    monkeypatch.setattr(
+        evaluation, "build_language_model", lambda name, model: built.append(name) or 1
+    )
     assert evaluation.build_model("vllm") == 1
     assert built == ["vllm"]
     assert isinstance(evaluation.build_model("reference"), ReferenceModel)
@@ -339,3 +343,54 @@ def test_reference_model_reads_evidence_only_from_its_own_prompt_line():
     turn = ReferenceModel().generate("s", prompt, SpecialistTurn)
     assert turn.cited_chunk_ids == []
     assert evaluation._line("a\nb", "c") == ""
+
+
+def test_a_second_model_can_be_beaten_or_win(monkeypatch, capsys, tmp_path):
+    class Weak(ReferenceModel):
+        def generate(self, system_prompt, user_prompt, response_type):
+            raise AIProviderError("down")
+
+    models = {None: ReferenceModel(), "base": Weak()}
+    monkeypatch.setattr(evaluation, "build_language_model", lambda name, model=None: models[model])
+    report = tmp_path / "report.json"
+    arguments = ["--model", "vllm", "--compare-with", "base", "--report", str(report)]
+    assert evaluation.main(arguments) == 0
+    assert "base scores 0.000" in capsys.readouterr().out
+    assert json.loads(report.read_text())["compared_with"] == {"model": "base", "overall_score": 0}
+    models.update({None: Weak(), "base": ReferenceModel()})
+    assert evaluation.main([*arguments, "--min-score", "0"]) == 1
+
+
+def test_rerankers_are_scored_on_fixed_questions(capsys):
+    assert evaluation.main(["--reranker", "lexical", "--min-score", "0.9"]) == 0
+    assert "reranker lexical" in capsys.readouterr().out
+    plain = evaluation.score_retrieval(evaluation.DEFAULT_QUESTIONS, None)
+    ranked = evaluation.score_retrieval(evaluation.DEFAULT_QUESTIONS, LexicalReranker())
+    assert ranked["mrr"] >= plain["mrr"] >= 0.8
+    assert ranked["recall_at_3"] >= 0.95
+
+
+def test_scores_are_published_where_a_collector_is_configured(monkeypatch):
+    set_to = {}
+
+    class Gauge:
+        def __init__(self, name):
+            self.name = name
+
+        def set(self, value, labels):
+            set_to[self.name] = value
+
+    class Meter:
+        create_gauge = staticmethod(Gauge)
+
+    configured = []
+    monkeypatch.setattr(
+        evaluation.telemetry, "configure_telemetry", lambda name: configured.append(name) or True
+    )
+    monkeypatch.setattr(evaluation.metrics, "get_meter", lambda name: Meter())
+    evaluation.publish({"model": "vllm", "overall_score": 0.97, "critical_failures": ["06"]})
+    assert configured == ["commerce-evaluation"]
+    assert set_to == {
+        "commerce_evaluation_score": 0.97,
+        "commerce_evaluation_safety_failures": 1,
+    }

@@ -10,13 +10,15 @@ from pydantic import BaseModel
 from app.providers import (
     AIProviderError,
     HuggingFaceEmbedder,
-    OpenAIAdapter,
+    ModelAnswerError,
+    OpenAIChatModel,
     OpenAIEmbedder,
     ProviderConfigurationError,
     _load_sentence_transformer,
     build_embedder,
     build_language_model,
     configured_embedding_dimension,
+    wait_until_ready,
 )
 
 
@@ -55,14 +57,13 @@ def adapter(monkeypatch, *, content='{"answer":"ok"}', error=None):
         "Client", (), {"chat": FakeChat(content, error), "embeddings": FakeEmbeddings()}
     )()
     monkeypatch.setattr("app.providers.OpenAI", lambda **kwargs: fake_client)
-    instance = OpenAIAdapter()
-    return instance
+    return build_language_model("openai")
 
 
 def test_provider_requires_key(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with pytest.raises(AIProviderError, match="not configured"):
-        OpenAIAdapter()
+        build_language_model("openai")
 
 
 def test_generate_returns_validated_schema(monkeypatch):
@@ -86,7 +87,9 @@ def test_generate_sanitizes_provider_error(monkeypatch):
 
 
 def test_embed_returns_vector_and_sanitizes_errors(monkeypatch):
-    instance = adapter(monkeypatch)
+    adapter(monkeypatch)
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "openai")
+    instance = build_embedder()
     assert instance.embed("hello") == [0.1, 0.2]
     instance._client.embeddings.create = lambda **kwargs: (_ for _ in ()).throw(RuntimeError())
     with pytest.raises(AIProviderError, match="Embedding provider request failed"):
@@ -127,6 +130,8 @@ def capture_clients(monkeypatch):
 def clear_provider_env(monkeypatch):
     for name in (
         "OPENAI_API_KEY",
+        "LLM_BASE_URL",
+        "EMBEDDING_BASE_URL",
         "LLM_PROVIDER",
         "LLM_MODEL",
         "VLLM_BASE_URL",
@@ -148,11 +153,12 @@ def test_openai_chat_model_uses_json_mode_by_default(monkeypatch):
     assert model.generate("s", "u", Reply) == Reply(answer="ok")
     request = clients[0].requests[0]
     assert request["response_format"] == {"type": "json_object"}
-    assert "extra_body" not in request
-    assert "base_url" not in clients[0].kwargs
+    assert "timeout" not in request  # The client's own limit counts.
+    assert clients[0].kwargs["base_url"] is None
+    assert clients[0].kwargs["max_retries"] == 1
 
 
-def test_vllm_model_needs_no_openai_key_and_sends_guided_json(monkeypatch):
+def test_vllm_model_needs_no_openai_key_and_sends_the_schema(monkeypatch):
     clear_provider_env(monkeypatch)
     monkeypatch.setenv("LLM_PROVIDER", "vllm")
     monkeypatch.setenv("VLLM_BASE_URL", "http://vllm.unit:8000/v1")
@@ -161,8 +167,10 @@ def test_vllm_model_needs_no_openai_key_and_sends_guided_json(monkeypatch):
     assert model.model_name == "Qwen/Qwen2.5-7B-Instruct"
     assert model.generate("system", "user", Reply) == Reply(answer="ok")
     request = clients[0].requests[0]
-    assert request["extra_body"] == {"guided_json": Reply.model_json_schema()}
-    assert "response_format" not in request
+    assert request["response_format"] == {
+        "type": "json_schema",
+        "json_schema": {"name": "Reply", "schema": Reply.model_json_schema()},
+    }
     assert "JSON Schema" in request["messages"][0]["content"]  # The prompt still carries it.
     assert clients[0].kwargs["base_url"] == "http://vllm.unit:8000/v1"
     assert clients[0].kwargs["api_key"] == "not-required"
@@ -314,3 +322,50 @@ def test_missing_sentence_transformers_gives_a_clear_error(monkeypatch):
     monkeypatch.setitem(sys.modules, "sentence_transformers", None)
     with pytest.raises(ProviderConfigurationError, match="requirements-ml.txt"):
         _load_sentence_transformer("some/model", "cpu")
+
+
+def test_the_ai_gateway_adds_the_key_itself(monkeypatch):
+    clear_provider_env(monkeypatch)
+    monkeypatch.setenv("LLM_BASE_URL", "http://ai-gateway:1975/v1")
+    monkeypatch.setenv("EMBEDDING_BASE_URL", "http://ai-gateway:1975/v1")
+    clients = capture_clients(monkeypatch)
+    assert build_language_model(model="agent-backup", retries=0).model_name == "agent-backup"
+    build_embedder()
+    assert [client.kwargs["base_url"] for client in clients] == ["http://ai-gateway:1975/v1"] * 2
+    assert clients[0].kwargs["max_retries"] == 0
+    assert "key" not in clients[0].kwargs["api_key"]
+
+
+@pytest.mark.parametrize("content", ['{"answer":"ok"}', "nonsense", None])
+def test_tokens_are_counted_also_when_the_answer_is_useless(content):
+    client = RecordingClient(content)
+    usage = type("Usage", (), {"total_tokens": 321})()
+    answer = client.create
+    client.create = lambda **request: setattr(r := answer(**request), "usage", usage) or r
+    spent = []
+    model = OpenAIChatModel(client, "m", on_usage=spent.append)
+    if content == '{"answer":"ok"}':
+        assert model.generate("s", "u", Reply, timeout=500) == Reply(answer="ok")
+        assert client.requests[0]["timeout"] == 30  # Never longer than the usual limit.
+    else:
+        with pytest.raises(ModelAnswerError):
+            model.generate("s", "u", Reply, timeout=4)
+        assert client.requests[0]["timeout"] == 4
+    assert spent == [321]
+
+
+def test_startup_waits_for_the_embedding_model(monkeypatch):
+    monkeypatch.setattr("app.providers.time.sleep", lambda seconds: None)
+
+    class Late:
+        def __init__(self, failures):
+            self.failures = failures
+
+        def embed(self, text):
+            self.failures -= 1
+            if self.failures >= 0:
+                raise AIProviderError("not yet")
+            return [0.0]
+
+    assert wait_until_ready(Late(3)) is True
+    assert wait_until_ready(Late(10**9), seconds=0.01) is False

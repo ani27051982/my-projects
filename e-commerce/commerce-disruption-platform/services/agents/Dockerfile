@@ -1,8 +1,8 @@
 # Author: Animesh Kumar Dubey
 FROM python:3.12-slim
 
-# INSTALL_ML=true adds the optional open-model and MLflow stack (CPU-only torch) for
-# EMBEDDING_PROVIDER=huggingface, TRIAGE_PROVIDER=huggingface and RISK_MODEL_URI.
+# INSTALL_ML=true adds the optional open-model and MLflow stack (CPU-only torch) for the Hugging
+# Face embeddings, triage and reranker, models from the registry, and the training commands.
 ARG INSTALL_ML=false
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -21,4 +21,5 @@ RUN pip install --no-cache-dir -r requirements.txt \
 COPY app ./app
 USER 10001
 EXPOSE 8000
+HEALTHCHECK --interval=5s --timeout=3s --retries=20 CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/live')"]
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

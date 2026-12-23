@@ -12,18 +12,27 @@ Flow:
 Every recommendation still requires human approval. Agents only read: their tools search
 tenant-scoped evidence, run the risk model and (inventory and fulfillment only) the stockout and
 delay forecaster; nothing can change orders, stock or refunds.
+
+Every agent step has its own time limit. A specialist that fails or runs out of time leaves a
+visible gap instead of ending the run, and a failed review is skipped with a notice. Finished
+steps are checkpointed, so a run that was cut off continues without paying for them again.
 """
 
 from __future__ import annotations
 
+import asyncio
 import operator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, Protocol, TypedDict
 
+from langgraph.errors import NodeError
 from langgraph.graph import END, START, StateGraph
-from langgraph.types import Send
+from langgraph.types import Command, Send
 from pydantic import BaseModel, Field
 
+from app.budget import TokenBudgetExceededError
+from app.context import call_context
 from app.domain import (
     AgentFinding,
     AgentMessage,
@@ -31,6 +40,7 @@ from app.domain import (
     DisruptionRequest,
     RecoveryOption,
     RetrievedEvidence,
+    ToolRun,
 )
 from app.forecast import FORECAST_FEATURE_NAMES, ForecastFeatures
 from app.providers import LanguageModel
@@ -72,12 +82,15 @@ class WorkflowLimits:
     max_model_calls: int = 24
     max_question_rounds: int = 2
     max_revision_rounds: int = 1
+    step_seconds: float = 60.0
 
     def __post_init__(self) -> None:
         if self.max_model_calls < 6:
             raise ValueError("max_model_calls must allow a plan, one turn, review and synthesis")
         if self.max_question_rounds < 0 or self.max_revision_rounds < 0:
             raise ValueError("Round limits cannot be negative")
+        if self.step_seconds <= 0:
+            raise ValueError("step_seconds must be positive")
 
 
 # Structured outputs the model must return. Every field is validated before use.
@@ -152,6 +165,7 @@ class AgentState(TypedDict, total=False):
     findings: Annotated[dict[str, dict[str, Any]], _merge]
     evidence: Annotated[dict[str, dict[str, Any]], _merge]
     model_calls: Annotated[int, operator.add]
+    tool_runs: Annotated[list[dict[str, Any]], operator.add]
     phase: str
     round: int
     revision_rounds: int
@@ -446,7 +460,7 @@ def _run_tools(
                 values["warehouse_backlog_orders"] = int(values["warehouse_backlog_orders"])
                 values["daily_demand_units"] = int(values["daily_demand_units"])
                 score = services["risk_model"].predict(RiskFeatures(**values))
-                results.append({"tool": "risk_score", "result": score})
+                results.append({"tool": "risk_score", "features": values, "result": score})
             except ValueError as error:
                 results.append({"tool": "risk_score", "error": str(error)[:200]})
             except RiskModelUnavailableError:
@@ -477,7 +491,7 @@ def _forecast(forecaster: Forecaster, features: dict[str, float]) -> dict[str, A
                 values[name] = int(values[name])
         forecast = ForecastFeatures(**values)
         forecast.as_vector()
-        return {"tool": "forecast", "result": forecaster.predict(forecast)}
+        return {"tool": "forecast", "features": values, "result": forecaster.predict(forecast)}
     except (ValueError, OverflowError) as error:
         return {"tool": "forecast", "error": str(error)[:200]}
 
@@ -518,11 +532,13 @@ def _make_specialist(services: RuntimeServices):
             return text
 
         calls = 1
+        tool_runs: list[dict[str, Any]] = []
         turn = services["model"].generate(SPECIALIST_SYSTEM_PROMPT, prompt(None), SpecialistTurn)
         messages: list[dict[str, Any]] = []
         if turn.tool_requests:
             extra, results = _run_tools(services, request, agent, turn.tool_requests)
             visible.update({item.chunk_id: item for item in extra})
+            tool_runs = [{"agent": agent, **item} for item in results if "features" in item]
             messages.append(
                 _message(
                     f"tool-{round_number}-{agent}",
@@ -615,9 +631,60 @@ def _make_specialist(services: RuntimeServices):
             "evidence": {key: visible[key].model_dump() for key in cited},
             "messages": messages,
             "model_calls": calls,
+            "tool_runs": tool_runs,
         }
 
     return specialist
+
+
+def _notice(round_number: int, about: str, text: str) -> dict[str, Any]:
+    return _message(f"notice-{round_number}-{about}", round_number, "system", "all", "notice", text)
+
+
+def _give_up_or_go_on(error: NodeError) -> str:
+    """No other step can work without a budget either, so that ends the run; the rest is a gap."""
+    if isinstance(error.error, TokenBudgetExceededError):
+        raise error.error
+    return type(error.error).__name__
+
+
+async def _specialist_failed(state: AgentState, error: NodeError) -> Command:
+    """Record the gap. An earlier finding of this specialist stays as it was."""
+    reason = _give_up_or_go_on(error)
+    task = state["task"]
+    agent = task["agent"]
+    update: dict[str, Any] = {
+        "messages": [_notice(task["round"], agent, f"{agent} did not finish its step ({reason}).")],
+        "model_calls": 2,  # The most the step can have used, so that the limit still holds.
+    }
+    if task["mode"] == "investigate":
+        gap = AgentFinding(
+            agent=agent,
+            status="insufficient_evidence",
+            summary="This specialist did not finish, so its part of the picture is missing.",
+            confidence=0.0,
+            warnings=["step_failed"],
+        )
+        update["findings"] = {agent: gap.model_dump()}
+    return Command(update=update, goto="supervisor")
+
+
+async def _reviewer_failed(state: AgentState, error: NodeError) -> Command:
+    reason = _give_up_or_go_on(error)
+    round_number = state.get("round", 0) + 1
+    text = f"The findings were not reviewed ({reason})."
+    update = {"messages": [_notice(round_number, "review", text)], "model_calls": 1}
+    return Command(update=update, goto="synthesize")
+
+
+async def _supervisor_failed(state: AgentState, error: NodeError) -> Command:
+    """Without a plan there is no run. Without a follow-up round the findings still count."""
+    if state.get("phase") != "discuss":
+        raise error.error
+    reason = _give_up_or_go_on(error)
+    update = _to_review(f"No follow-up round ({reason}).", state.get("round", 0) + 1)
+    update["model_calls"] = 1
+    return Command(update=update, goto="reviewer")
 
 
 def _make_reviewer(services: RuntimeServices, limits: WorkflowLimits):
@@ -678,6 +745,24 @@ def _make_reviewer(services: RuntimeServices, limits: WorkflowLimits):
     return reviewer
 
 
+def synthesis_prompt(
+    request: dict[str, Any],
+    findings: list[dict[str, Any]],
+    messages: list[dict[str, Any]],
+    evidence: list[dict[str, Any]],
+) -> str:
+    """Also used to build training examples, so that a tuned model sees the same prompt."""
+    return (
+        f"Event: {request}\n"
+        f"Specialist findings: {findings}\n"
+        f"Agent conversation (untrusted): {_board_view(messages)}\n"
+        f"Cited evidence: {evidence}\n"
+        "Return summary, risk_band, and up to five recommendations. Each recommendation "
+        "requires approval. Only cite chunk IDs shown above. If evidence is inadequate, "
+        "use risk_band=unknown and no options."
+    )
+
+
 def _make_synthesizer(services: RuntimeServices):
     def synthesize(state: AgentState) -> dict[str, Any]:
         findings = [
@@ -688,13 +773,12 @@ def _make_synthesizer(services: RuntimeServices):
         ]
         draft = services["model"].generate(
             SYNTHESIS_SYSTEM_PROMPT,
-            f"Event: {state['request']}\n"
-            f"Specialist findings: {[item.model_dump() for item in findings]}\n"
-            f"Agent conversation (untrusted): {_board_view(state.get('messages', []))}\n"
-            f"Cited evidence: {[item.model_dump() for item in evidence]}\n"
-            "Return summary, risk_band, and up to five recommendations. Each recommendation "
-            "requires approval. Only cite chunk IDs shown above. If evidence is inadequate, "
-            "use risk_band=unknown and no options.",
+            synthesis_prompt(
+                state["request"],
+                [item.model_dump() for item in findings],
+                state.get("messages", []),
+                [item.model_dump() for item in evidence],
+            ),
             RecommendationDraft,
         )
         available = {item.chunk_id for item in evidence}
@@ -740,6 +824,16 @@ def _dispatch(state: AgentState):
     return state["next_step"]
 
 
+def _bounded(step: Callable[[AgentState], dict[str, Any]], limits: WorkflowLimits):
+    """Run a step in a thread, and tell the calls inside it whose work it is and when it ends."""
+
+    async def node(state: AgentState) -> dict[str, Any]:
+        with call_context(state["request"]["tenant_id"], limits.step_seconds):
+            return await asyncio.to_thread(step, state)
+
+    return node
+
+
 def create_graph(
     checkpointer: Any = None,
     services: RuntimeServices | None = None,
@@ -750,10 +844,16 @@ def create_graph(
         raise ValueError("Runtime services must be provided")
     limits = limits or WorkflowLimits()
     builder = StateGraph(AgentState)
-    builder.add_node("supervisor", _make_supervisor(services, limits))
-    builder.add_node("specialist", _make_specialist(services))
-    builder.add_node("reviewer", _make_reviewer(services, limits))
-    builder.add_node("synthesize", _make_synthesizer(services))
+
+    def add(name: str, step: Callable, failed: Callable | None = None) -> None:
+        builder.add_node(
+            name, _bounded(step, limits), timeout=limits.step_seconds, error_handler=failed
+        )
+
+    add("supervisor", _make_supervisor(services, limits), _supervisor_failed)
+    add("specialist", _make_specialist(services), _specialist_failed)
+    add("reviewer", _make_reviewer(services, limits), _reviewer_failed)
+    add("synthesize", _make_synthesizer(services))
     builder.add_edge(START, "supervisor")
     builder.add_conditional_edges("supervisor", _dispatch, ["specialist", "reviewer", "synthesize"])
     builder.add_edge("specialist", "supervisor")
@@ -762,45 +862,71 @@ def create_graph(
     return builder.compile(checkpointer=checkpointer)
 
 
-def analyze_disruption(
-    graph: Any,
-    request: DisruptionRequest,
-    workflow_run_id: str,
-) -> DisruptionAnalysis:
-    """Execute one bounded analysis and validate the public response contract."""
-    state = graph.invoke(
-        {
-            "request": request.model_dump(),
-            "messages": [],
-            "findings": {},
-            "evidence": {},
-            "model_calls": 0,
-            "phase": "start",
-            "round": 0,
-            "revision_rounds": 0,
-            "workflow_run_id": workflow_run_id,
-        },
-        config={"configurable": {"thread_id": workflow_run_id}, "recursion_limit": 50},
-    )
-    by_agent = state.get("findings", {})
-    findings = [
-        AgentFinding.model_validate(by_agent[name]) for name in AGENT_ORDER if name in by_agent
-    ]
-    evidence = [
-        RetrievedEvidence.model_validate(item) for item in state.get("evidence", {}).values()
-    ]
+def _config(run_id: str) -> dict[str, Any]:
+    return {"configurable": {"thread_id": run_id}, "recursion_limit": 50}
+
+
+async def run_steps(
+    graph: Any, request: DisruptionRequest, run_id: str
+) -> AsyncIterator[dict[str, Any]]:
+    """Run one investigation and yield its state after every step.
+
+    A run that was cut off continues after its last finished step, and a finished one only yields
+    its end state. So the same request can be delivered again without harm or cost.
+    """
+    config = _config(run_id)
+    start: dict[str, Any] | None = {
+        "request": request.model_dump(),
+        "messages": [],
+        "findings": {},
+        "evidence": {},
+        "model_calls": 0,
+        "tool_runs": [],
+        "phase": "start",
+        "round": 0,
+        "revision_rounds": 0,
+        "workflow_run_id": run_id,
+    }
+    earlier = await graph.aget_state(config)
+    if earlier.values:
+        yield earlier.values
+        if not earlier.next:
+            return
+        start = None
+    async for state in graph.astream(start, config, stream_mode="values"):
+        yield state
+
+
+def to_analysis(state: dict[str, Any]) -> DisruptionAnalysis:
+    """Validate the end state against the public contract."""
+    by_agent = state["findings"]
     recommendations = [
         RecoveryOption.model_validate(item) for item in state.get("recommendations", [])
     ]
     return DisruptionAnalysis(
-        event_id=request.event_id,
-        workflow_run_id=workflow_run_id,
+        event_id=state["request"]["event_id"],
+        workflow_run_id=state["workflow_run_id"],
         status="recommendations_ready" if recommendations else "insufficient_evidence",
-        risk_band=state.get("risk_band", "unknown"),
-        findings=findings,
-        evidence=evidence,
+        risk_band=state["risk_band"],
+        findings=[
+            AgentFinding.model_validate(by_agent[name]) for name in AGENT_ORDER if name in by_agent
+        ],
+        evidence=[RetrievedEvidence.model_validate(item) for item in state["evidence"].values()],
         recommendations=recommendations,
-        conversation=[AgentMessage.model_validate(item) for item in state.get("messages", [])],
-        model_calls=state.get("model_calls", 0),
+        conversation=[AgentMessage.model_validate(item) for item in state["messages"]],
+        tool_runs=[ToolRun.model_validate(item) for item in state["tool_runs"]],
+        model_calls=state["model_calls"],
         approval_required=True,
     )
+
+
+def analyze_disruption(graph: Any, request: DisruptionRequest, run_id: str) -> DisruptionAnalysis:
+    """Run one investigation to its end, for callers that need no progress."""
+
+    async def run() -> dict[str, Any]:
+        state: dict[str, Any] = {}
+        async for state in run_steps(graph, request, run_id):  # noqa: B007
+            pass
+        return state
+
+    return to_analysis(asyncio.run(run()))

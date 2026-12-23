@@ -3,16 +3,20 @@
 
 Six ``HistGradientBoostingRegressor`` models (P10/P50/P90 for each target, quantile loss) are
 trained on seeded synthetic rows, like the risk baseline: the figures illustrate the method and
-are not calibrated on real history. Inputs are bounded operational features; the forecaster
-never reads or changes live systems.
+are not calibrated on real history. ``FORECAST_MODEL_URI`` serves a registered model that also
+learned from closed cases (see training/learn.py) instead. Inputs are bounded operational
+features; the forecaster never reads or changes live systems.
 """
 
 from __future__ import annotations
 
+import os
 import threading
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 
 import numpy as np
+from sklearn.base import BaseEstimator
 from sklearn.ensemble import HistGradientBoostingRegressor
 
 FORECAST_FEATURE_NAMES = (
@@ -127,16 +131,48 @@ def _default_models() -> dict[str, dict[float, object]]:
         return _DEFAULT_MODELS
 
 
+class QuantileModels(BaseEstimator):
+    """All six regressors as one estimator, so that they are registered and served together."""
+
+    def __init__(self, models: dict[str, dict[float, object]] | None = None) -> None:
+        self.models = models
+
+    def predict(self, matrix: np.ndarray) -> np.ndarray:
+        """One column per target and quantile, in the order of TARGETS and QUANTILES."""
+        found = Forecaster(self.models).predict_matrix(matrix)
+        return np.column_stack([found[target] for target in TARGETS])
+
+
+def _load_registered(model_uri: str) -> QuantileModels:
+    """Import MLflow only when a registered model is configured."""
+    import mlflow.sklearn
+
+    return mlflow.sklearn.load_model(model_uri)
+
+
 class Forecaster:
     """P10/P50/P90 forecasts of hours until stockout and delivery delay hours."""
 
-    model_name = FORECAST_MODEL_NAME
-
-    def __init__(self, models: dict[str, dict[float, object]] | None = None) -> None:
+    def __init__(
+        self,
+        models: dict[str, dict[float, object]] | None = None,
+        *,
+        model_uri: str = "",
+        loader: Callable[[str], QuantileModels] = _load_registered,
+    ) -> None:
         self._models = models
+        self._model_uri = model_uri
+        self._loader = loader
+        self.model_name = model_uri or FORECAST_MODEL_NAME
+
+    @classmethod
+    def from_environment(cls) -> Forecaster:
+        return cls(model_uri=os.getenv("FORECAST_MODEL_URI", "").strip())
 
     @staticmethod
-    def train(matrix: np.ndarray, targets: np.ndarray) -> dict[str, dict[float, object]]:
+    def train(
+        matrix: np.ndarray, targets: np.ndarray, sample_weight: np.ndarray | None = None
+    ) -> dict[str, dict[float, object]]:
         features = derive_features(matrix)
         models: dict[str, dict[float, object]] = {}
         for column, target in enumerate(TARGETS):
@@ -147,7 +183,7 @@ class Forecaster:
                     max_iter=60,
                     learning_rate=0.15,
                     random_state=7,
-                ).fit(features, targets[:, column])
+                ).fit(features, targets[:, column], sample_weight=sample_weight)
                 for quantile in QUANTILES
             }
         return models
@@ -155,7 +191,9 @@ class Forecaster:
     @property
     def models(self) -> dict[str, dict[float, object]]:
         if self._models is None:
-            self._models = _default_models()
+            self._models = (
+                self._loader(self._model_uri).models if self._model_uri else _default_models()
+            )
         return self._models
 
     def warm_up(self) -> None:
@@ -194,5 +232,5 @@ class Forecaster:
             "stockout_before_inbound": bool(features.inbound_units > 0 and stockout[1] < arrival),
             "horizon_hours": HORIZON_HOURS,
             "model": self.model_name,
-            "synthetic_training": True,
+            "synthetic_training": not self._model_uri,
         }

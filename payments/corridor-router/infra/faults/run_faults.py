@@ -25,6 +25,12 @@ from check_stack import GOOD_ACCOUNT, call, check, partner_ledger, payout, wait_
 
 TOXIPROXY = "http://localhost:8474"
 FINAL = ("COMPLETED", "FAILED", "REJECTED")
+# Why a payment did not leave: no connection, an open breaker, or a full bulkhead.
+NEVER_SENT = (
+    "Partner unavailable: no connection",
+    "Partner paused after repeated failures",
+    "Partner busy: too many payments in flight",
+)
 
 
 def toxiproxy(method, path, body=None):
@@ -146,6 +152,8 @@ class Platform:
 
 
 def silent_partners(p):
+    for _ in range(10):  # open connections, so that payments do leave and only the answers are lost
+        p.pay()
     before = time.time()
     with Broken("partners", silent=True):
         status, first, took = p.pay()
@@ -160,13 +168,17 @@ def silent_partners(p):
             f"{waiting} callers got 202, {refused} a clear refusal",
         )
         time.sleep(12)
-        # Partners before it are fine only when no connection could be opened, so nothing was sent.
-        now = p.read(first["id"])
-        *before_it, last = (x["status"] for x in now["attempts"])
-        check(
-            last != "SOFT_FAILED" and set(before_it) <= {"SOFT_FAILED"},
-            "nobody else was asked while a sent payment had no answer",
-        )
+        payouts = [p.read(body["id"]) for body in (first, *(body for _, body, _ in answers))]
+        # Another partner may only be asked when the payment provably never left.
+        wrong = [
+            (attempt["status"], attempt["reasonText"])
+            for item in payouts
+            for attempt in item["attempts"][:-1]
+            if attempt["reasonText"] not in NEVER_SENT
+        ]
+        check(not wrong, f"nobody else was asked while a sent payment had no answer {wrong or ''}")
+        unclear = sum(item["status"] in ("CHECKING", "HELD") for item in payouts)
+        check(unclear > 0, f"{unclear} payouts wait for their partner's answer")
         p.expect_alert("PartnerBreakerOpen", before, 420)
     p.all_finished()
     check(len(p.read(first["id"])["attempts"]) >= 1, "the partner's own answer settled it")

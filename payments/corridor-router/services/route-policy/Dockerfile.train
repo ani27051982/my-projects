@@ -13,6 +13,8 @@ WORKDIR /app
 COPY requirements.txt requirements-train.txt ./
 RUN pip install --no-cache-dir -r requirements-train.txt \
       --extra-index-url https://download.pytorch.org/whl/cpu \
+    # Ray's Java workers are not used, and their jar carries old libraries.
+    && rm -rf "$(python -c 'import ray; print(ray.__path__[0])')/jars" \
     && useradd --create-home --uid 10001 appuser
 COPY app ./app
 USER 10001

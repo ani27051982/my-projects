@@ -1,13 +1,13 @@
 <!-- Author: Animesh Kumar Dubey -->
 # API and event contracts
 
-Base URLs in the local stack: exam API `http://localhost:8000`, web app `http://localhost:5173` (it proxies `/api/v1/...` to the exam API), AI risk service `http://localhost:8081` (internal, never exposed by the ingress). All JSON uses `snake_case`. Times are ISO 8601 in UTC.
+The API gateway is the only way in. In the local stack it serves the web app at `http://localhost:5173` and the exam API at `http://localhost:5173/api/v1/...`. The exam service and the AI risk service have no port of their own there. The paths below leave out the prefix `/api`. Every answer carries an `X-Trace-Id`, which finds the request in Jaeger and in the logs. All JSON uses `snake_case`. Times are ISO 8601 in UTC.
 
 ## Who is calling
 
 Every call needs a tenant, a user and a role (`student`, `instructor`, `reviewer` or `admin`).
 
-- **`prod` profile:** they come only from a signed token: claims `tenant_id`, `sub` and `role`, audience `exam-api`. Identity headers sent by the client are dropped.
+- **`prod` profile:** they come only from a signed token: claims `tenant_id`, `sub` and `role`, audience `exam-api`. Both the gateway and the exam service check it. Identity headers sent by the client are dropped.
 - **`local` profile:** they come from the headers `X-Tenant-ID`, `X-User-ID` and `X-User-Role`. This is a stand-in for a sign-in on your own computer and must never be exposed.
 
 ## Errors
@@ -17,23 +17,44 @@ Every call needs a tenant, a user and a role (`student`, `instructor`, `reviewer
 | Status | Code | When |
 |---|---|---|
 | 400 | `INVALID_REQUEST` | A field, header or answer is missing or not allowed |
-| 401 | none | No valid token (`prod`) |
+| 401 | `UNAUTHORIZED` | No valid token (`prod`) |
 | 403 | `FORBIDDEN` | The role may not do this, or the attempt belongs to someone else |
 | 404 | `NOT_FOUND` | Nothing with this ID in this tenant |
-| 409 | `CONFLICT` | Stale sequence, time over, already submitted, no attempts left, already decided |
-| 503 | `UNAVAILABLE` | Policy search only, when the AI risk service can't be reached |
+| 409 | `CONFLICT` | Stale sequence, time over, already submitted, no attempts left, not open yet or closed, already decided, a question bank that somebody else changed |
+| 413 | none | The request is larger than 256 KB |
+| 429 | `TOO_MANY_REQUESTS` | One person sends too much. `Retry-After` says when to come back. |
+| 503 | `BUSY` | The exam service has too much to do and refuses this kind of request for now. `Retry-After: 2` |
+| 503 | `UNAVAILABLE` | A service behind the gateway doesn't answer, or the policy search is not available |
+
+A client waits and sends the same request again after 429 and 503. That is safe: a save has a sequence, a start has an idempotency key, a window has a number.
+
+| Lane | Requests | For each person | Let in while fewer are in progress |
+|---|---|---|---|
+| Answers | Start, load the exam, save, submit, consent | 5 a second, 20 at once | 64 |
+| Measurements | Proctoring windows | 1 a second, 10 at once | 48 |
+| Everything else | Lists, editors, marking, reviews, policy search | 5 a second, 30 at once | 32 |
 
 ## Exams
 
 | Method and path | Role | Body or notes |
 |---|---|---|
-| `POST /v1/exams` | instructor, admin | `{"title", "description", "duration_minutes": 1..600, "max_attempts": 1..10 (default 1), "proctored": true, "questions": [{"id", "prompt", "type": "multiple_choice" or "short_text", "options": [], "points": 1.., "correct_option": "B"}]}`. Returns 201 and a draft. `correct_option` is required for multiple choice. |
-| `POST /v1/exams/{exam_id}/publish` | instructor, admin | Safe to repeat |
-| `GET /v1/exams` | any | Staff see every exam in the tenant, students see published ones. Items: `exam_id, title, description, duration_minutes, max_attempts, proctored, question_count, status, version` |
-| `GET /v1/exams/{exam_id}` | any | The exam with `questions`. `correct_option` is present for staff only. |
+| `POST /v1/exams` | instructor, admin | `{"title", "description", "duration_minutes": 1..600, "max_attempts": 1..10 (default 1), "proctored": true, "opens_at": null, "closes_at": null, "shuffle_questions": false, "shuffle_options": false, "draws": [{"bank_id", "count": 1..200}], "questions": [{"id", "prompt", "type": "multiple_choice" or "short_text", "options": [], "points": 1.., "correct_option": "B"}]}`. Returns 201 and a draft. `correct_option` is required for multiple choice. An exam needs a question or a draw. `opens_at` and `closes_at` limit when a student may start; who starts in time gets the whole time. |
+| `POST /v1/exams/{exam_id}/publish` | instructor, admin | Safe to repeat. Copies the questions of the banks it draws from into the exam, so a later change to a bank doesn't reach it. 409 when a bank is gone or too small. |
+| `GET /v1/exams` | any | Staff see every exam in the tenant, students see published ones. Items: `exam_id, title, description, duration_minutes, max_attempts, proctored, question_count, opens_at, closes_at, status, version, server_time`. `question_count` is the length of one student's paper. |
+| `GET /v1/exams/{exam_id}` | any | Staff get the exam with all `questions`, `correct_option` and, for copies, `bank_id`. Students get it without questions: theirs come with the attempt. |
 | `GET /v1/exams/{exam_id}/attempts` | instructor, admin | Up to 500 attempts, newest first, with answers and `"marks": [{"question_id", "points", "marked_by", "comment"}]` |
 | `PUT /v1/exams/{exam_id}/accommodations/{student_id}` | instructor, admin | `{"extra_time_percent": 0..200, "disabled_signals": ["camera", "microphone", "keystrokes"]}`. The reason is never asked for or stored. |
 | `GET /v1/exams/{exam_id}/accommodations` | instructor, admin | List |
+
+## Question banks
+
+| Method and path | Role | Body or notes |
+|---|---|---|
+| `POST /v1/question-banks` | instructor, admin | `{"name", "description", "questions": [1 to 500, as in an exam]}`. 201, version 1 |
+| `GET /v1/question-banks` | instructor, admin | `bank_id, name, description, question_count, points, version, updated_at`. `points` is null when the questions are worth different points. An exam can't draw from such a bank, because the papers would not be worth the same. |
+| `GET /v1/question-banks/{bank_id}` | instructor, admin | With its `questions` |
+| `PUT /v1/question-banks/{bank_id}` | instructor, admin | The same body and the `version` that was loaded. 409 when somebody else saved in between |
+| `DELETE /v1/question-banks/{bank_id}` | instructor, admin | 204. Published exams keep their copies |
 
 ## Attempts
 
@@ -48,7 +69,7 @@ Every call needs a tenant, a user and a role (`student`, `instructor`, `reviewer
 | `GET /v1/attempts/{attempt_id}/result` | student | `{"attempt_id", "status": "in_progress" or "awaiting_marking" or "final", "score", "max_score", "questions": [{"question_id", "points", "max_points", "marked_by": "auto" or "instructor" or null, "comment"}]}`. `score` is null until `final`. |
 | `PUT /v1/attempts/{attempt_id}/marks` | instructor, admin | `{"question_id", "points", "comment"}` for a short text question of a submitted attempt |
 
-Attempt: `{"attempt_id", "exam_id", "exam_version", "attempt_number", "student_id", "status": "in_progress" or "submitted", "submit_reason": "student" or "time_expired" or null, "sequence", "answers": {"q-1": "text"}, "created_at", "expires_at", "submitted_at", "server_time"}`. The browser shows the time left from `expires_at` minus `server_time`, so a wrong clock on the student's computer doesn't matter. The server closes attempts whose time is over.
+Attempt: `{"attempt_id", "exam_id", "exam_version", "attempt_number", "student_id", "status": "in_progress" or "submitted", "submit_reason": "student" or "time_expired" or null, "sequence", "answers": {"q-1": "text"}, "question_ids": ["q-2", "q-1"], "questions": [...], "created_at", "expires_at", "submitted_at", "server_time"}`. `questions` is the student's own paper in its own order, without solutions; a save and a submission leave it out. The browser shows the time left from `expires_at` minus `server_time`, so a wrong clock on the student's computer doesn't matter. The server closes attempts whose time is over.
 
 ## Proctoring
 
@@ -105,7 +126,7 @@ Signal: `{"signal_id", "attempt_id", "model_version", "model_kind": "additive" o
 
 ## Events (Kafka)
 
-Envelope: `{"event_id", "tenant_id", "aggregate_id", "event_type", "schema_version": 1, "occurred_at", "payload"}`. The key is `aggregate_id`. Delivery is at least once, so consumers drop repeats by `event_id`.
+Every message has a `traceparent` header, so one trace goes from the browser's request through Kafka to the model and back. Envelope: `{"event_id", "tenant_id", "aggregate_id", "event_type", "schema_version": 1, "occurred_at", "payload"}`. The key is `aggregate_id`. Delivery is at least once, so consumers drop repeats by `event_id`.
 
 | Topic | From | Payload |
 |---|---|---|

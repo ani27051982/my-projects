@@ -171,9 +171,13 @@ def main() -> None:
     logs = setup_logging("corridor-fx-worker")
     env = dict(os.environ)
     store = connect(env.get("REDIS_URL", "redis://redis:6379"))
+    partners = partner_client(env)
+    feed_url = env.get("FX_FEED_URL", ECB_DAILY)
+    # The local feed is served by the partner simulator, behind the same mutual TLS.
+    feed_client = partners if feed_url.startswith(env["PARTNER_BASE_URL"]) else None
     worker = FxWorker(
-        RateFeed(env.get("FX_FEED_URL", ECB_DAILY), store),
-        PartnerQuotes(partner_urls(env), partner_client(env)),
+        RateFeed(feed_url, store, feed_client),
+        PartnerQuotes(partner_urls(env), partners),
         load_forecaster(Path(env.get("FX_MODEL_PATH", "models/fx_forecaster.joblib"))),
         store,
         kafka.producer(),

@@ -1,0 +1,17 @@
+# Author: Animesh Kumar Dubey
+# Opens the inner services on this machine, for infra/e2e/check_stack.py and the load test only.
+services:
+  postgres:
+    ports: ["127.0.0.1:5434:5432"]
+  payout-api:
+    ports: ["127.0.0.1:8080:8080"]
+  route-policy:
+    ports: ["127.0.0.1:8000:8000"]
+  feature-server:
+    ports: ["127.0.0.1:6566:6566"]
+  clickhouse:
+    ports: ["127.0.0.1:8123:8123"]
+  partner-simulator:
+    ports: ["127.0.0.1:8090:8090"]
+  loki:
+    ports: ["127.0.0.1:3100:3100"]

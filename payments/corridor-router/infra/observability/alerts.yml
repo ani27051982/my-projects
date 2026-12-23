@@ -1,0 +1,72 @@
+# Author: Animesh Kumar Dubey
+# Critical alerts are mailed at once, warnings are grouped for five minutes (alertmanager.yml).
+groups:
+  - name: corridor-router
+    rules:
+      - alert: ServiceDown
+        expr: up == 0
+        for: 15s
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.job }} is not answering"
+          action: "Open payouts continue by themselves after a restart. Check the pod and its last log lines."
+      - alert: PayoutHeld
+        expr: max(corridor_payouts_held) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value }} payouts wait for an operator"
+          action: "Ask the partner whether the money was paid, then resolve each one under /api/v1/admin/payouts/held."
+      - alert: PayoutStuck
+        expr: max(corridor_payouts_stuck) > 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value }} open payouts do not move"
+          action: "Look for errors of the payout saga in the logs."
+      - alert: PartnerBreakerOpen
+        expr: max by (name) (resilience4j_circuitbreaker_state{name=~"partner-.*", state="open"}) == 1
+        labels: {severity: warning}
+        annotations:
+          summary: "Payments to {{ $labels.name }} are paused"
+          action: "Routing uses other partners meanwhile. Check the partner's status page."
+      - alert: PolicyBreakerOpen
+        expr: max(resilience4j_circuitbreaker_state{name="route-policy", state="open"}) == 1
+        labels: {severity: warning}
+        annotations:
+          summary: "The routing model is not used; the cheapest healthy route is"
+          action: "Check the route-policy service."
+      - alert: OutboxNotDraining
+        expr: max by (channel) (corridor_outbox_oldest_seconds) > 60
+        labels: {severity: warning}
+        annotations:
+          summary: "The oldest {{ $labels.channel }} event has waited {{ $value | humanizeDuration }}"
+          action: "Nothing is lost. Check Kafka, or the merchants' receivers."
+      - alert: WebhooksGivenUp
+        expr: increase(corridor_outbox_failed[1h]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "A merchant's receiver never took a webhook"
+          action: "The merchant can still read the result from the API."
+      - alert: RouteHealthNotShared
+        expr: corridor_worker_unpushed_routes > 0
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "Partner health does not reach the feature server"
+          action: "Routing uses older health meanwhile. Check the feature server and Redis."
+      - alert: RateLimitsOff
+        expr: min(gateway_rate_limiter_up) == 0
+        for: 15s
+        labels: {severity: warning}
+        annotations:
+          summary: "The gateway cannot reach Redis, so rate limits are off"
+          action: "Requests still pass. Check Redis."
+      - alert: SlowPayouts
+        expr: >-
+          histogram_quantile(0.95, sum by (le) (rate(
+          http_server_requests_seconds_bucket{job="gateway", uri!~"/actuator.*"}[5m]))) > 1.5
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "One in twenty requests takes longer than {{ $value | humanizeDuration }}"
+          action: "Compare the partner latencies on the dashboard."

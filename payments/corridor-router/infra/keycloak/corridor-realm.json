@@ -14,6 +14,18 @@
       {
         "name": "viewer",
         "description": "Read-only access"
+      },
+      {
+        "name": "merchant",
+        "description": "Send payouts as the merchant in the merchant_id claim"
+      },
+      {
+        "name": "route-caller",
+        "description": "Services that ask the route policy for routes"
+      },
+      {
+        "name": "route-admin",
+        "description": "Services that may use the kill switch and the rollout controls"
       }
     ]
   },
@@ -38,6 +50,110 @@
             "access.token.claim": "true",
             "id.token.claim": "false",
             "userinfo.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "audience corridor-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "corridor-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "corridor-payout-api",
+      "name": "Payout API calling the route policy",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "local-service-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "protocolMappers": [
+        {
+          "name": "realm roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "realm_access.roles",
+            "multivalued": "true",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "audience route-policy",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "route-policy",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "merchant-demo",
+      "name": "A merchant that signs in with its own client instead of an API key",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "local-merchant-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "protocolMappers": [
+        {
+          "name": "realm roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "realm_access.roles",
+            "multivalued": "true",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "audience corridor-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "corridor-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "merchant id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "merchant_id",
+            "claim.value": "merchant-demo",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
             "introspection.token.claim": "true"
           }
         }
@@ -79,6 +195,23 @@
       ],
       "realmRoles": [
         "viewer"
+      ]
+    },
+    {
+      "username": "service-account-corridor-payout-api",
+      "enabled": true,
+      "serviceAccountClientId": "corridor-payout-api",
+      "realmRoles": [
+        "route-caller",
+        "route-admin"
+      ]
+    },
+    {
+      "username": "service-account-merchant-demo",
+      "enabled": true,
+      "serviceAccountClientId": "merchant-demo",
+      "realmRoles": [
+        "merchant"
       ]
     }
   ]

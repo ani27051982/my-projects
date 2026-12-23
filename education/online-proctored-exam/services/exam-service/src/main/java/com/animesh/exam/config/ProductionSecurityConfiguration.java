@@ -21,11 +21,11 @@ import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
-import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -49,7 +49,7 @@ public class ProductionSecurityConfiguration {
                         .requestMatchers(HttpMethod.PUT, "/v1/attempts/*/marks").hasAnyRole("INSTRUCTOR", "ADMIN")
                         .requestMatchers(HttpMethod.POST, "/v1/exams/*/attempts").hasRole("STUDENT")
                         .requestMatchers("/v1/exams/*/attempts/current", "/v1/attempts", "/v1/attempts/**").hasRole("STUDENT")
-                        .requestMatchers("/v1/exams/**").hasAnyRole("INSTRUCTOR", "ADMIN")
+                        .requestMatchers("/v1/exams/**", "/v1/question-banks", "/v1/question-banks/**").hasAnyRole("INSTRUCTOR", "ADMIN")
                         .anyRequest().denyAll())
                 .oauth2ResourceServer(server -> server
                         .jwt(jwt -> jwt.jwtAuthenticationConverter(roleConverter())))
@@ -80,8 +80,8 @@ public class ProductionSecurityConfiguration {
             identity.put(Caller.TENANT_HEADER, "");
             identity.put(Caller.USER_HEADER, "");
             identity.put(Caller.ROLE_HEADER, "");
-            Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-            if (authentication != null && authentication.getPrincipal() instanceof Jwt token) {
+            if (SecurityContextHolder.getContext().getAuthentication() instanceof JwtAuthenticationToken signedIn) {
+                Jwt token = signedIn.getToken();
                 identity.put(Caller.TENANT_HEADER, orEmpty(token.getClaimAsString("tenant_id")));
                 identity.put(Caller.USER_HEADER, orEmpty(token.getSubject()));
                 identity.put(Caller.ROLE_HEADER, orEmpty(token.getClaimAsString("role")));

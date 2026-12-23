@@ -1,7 +1,7 @@
 // Author: Animesh Kumar Dubey
 package com.animesh.exam.config;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
+import tools.jackson.core.JacksonException;
 import org.apache.kafka.common.TopicPartition;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -20,7 +20,7 @@ public class KafkaConfiguration {
         backOff.setMaxElapsedTime(120_000);
         DefaultErrorHandler handler = new DefaultErrorHandler(new DeadLetterPublishingRecoverer(kafka,
                 (message, error) -> new TopicPartition(message.topic() + ".dlq", -1)), backOff);
-        handler.addNotRetryableExceptions(JsonProcessingException.class, IllegalArgumentException.class);
+        handler.addNotRetryableExceptions(JacksonException.class, IllegalArgumentException.class);
         return handler;
     }
 }

@@ -2,8 +2,8 @@
 package com.animesh.exam.review;
 
 import com.animesh.exam.support.TransactionRetry;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
@@ -22,7 +22,7 @@ public class RiskSignalListener {
     }
 
     @KafkaListener(topics = TOPIC, groupId = "exam-api-review-v1")
-    public void onSignal(String message) throws JsonProcessingException {
+    public void onSignal(String message) throws JacksonException {
         Envelope envelope = mapper.readValue(message, Envelope.class);
         if (envelope.tenantId() == null || envelope.payload() == null || envelope.payload().attemptId() == null) {
             throw new IllegalArgumentException("risk signal without a tenant or an attempt");

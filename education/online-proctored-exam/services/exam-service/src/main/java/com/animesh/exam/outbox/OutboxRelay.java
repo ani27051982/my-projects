@@ -4,6 +4,7 @@ package com.animesh.exam.outbox;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -12,6 +13,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Sort;
@@ -101,7 +103,12 @@ public class OutboxRelay {
 
     private CompletableFuture<?> send(OutboxEventDocument event) {
         try {
-            return kafka.send(event.getTopic(), event.getAggregateId(), event.getPayload());
+            ProducerRecord<String, String> message =
+                    new ProducerRecord<>(event.getTopic(), event.getAggregateId(), event.getPayload());
+            if (event.getTraceParent() != null) {
+                message.headers().add("traceparent", event.getTraceParent().getBytes(StandardCharsets.US_ASCII));
+            }
+            return kafka.send(message);
         } catch (RuntimeException error) {
             return CompletableFuture.failedFuture(error);
         }

@@ -3,7 +3,7 @@ package com.animesh.exam;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
@@ -13,11 +13,15 @@ import com.animesh.exam.outbox.OutboxEventDocument;
 import com.animesh.exam.outbox.OutboxRelay;
 import com.animesh.exam.outbox.OutboxService;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.micrometer.tracing.Span;
+import io.micrometer.tracing.Tracer;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.stream.IntStream;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,11 +30,17 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** The relay with a broker that this test controls. The service's own relay sleeps here. */
-@TestPropertySource(properties = {"outbox.poll-delay=86400000", "spring.data.mongodb.database=outbox_test"})
+@TestPropertySource(properties = {"outbox.poll-delay=86400000", "spring.mongodb.database=outbox_test"})
 class OutboxTest extends IntegrationTest {
+    /** 50 batches of 100 events. */
+    private static final int EVENTS_PER_RUN = 5_000;
     @Autowired OutboxService service;
+    @Autowired Tracer tracer;
+    @Autowired PlatformTransactionManager transactions;
     private final ConcurrentLinkedQueue<String> sent = new ConcurrentLinkedQueue<>();
     private final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
     private volatile boolean brokerIsUp = true;
@@ -44,6 +54,30 @@ class OutboxTest extends IntegrationTest {
     }
 
     @Test
+    void theTraceOfTheRequestTravelsWithTheMessage() {
+        TransactionTemplate transaction = new TransactionTemplate(transactions);
+        Span span = tracer.nextSpan().start();
+        try (Tracer.SpanInScope ignored = tracer.withSpan(span)) {
+            transaction.executeWithoutResult(tx -> service.enqueue("topic", "traced", tenant, Map.of()));
+        } finally {
+            span.end();
+        }
+        transaction.executeWithoutResult(tx -> service.enqueue("topic", "alone", tenant, Map.of()));
+        KafkaTemplate<String, String> kafka = kafka();
+        Map<String, ProducerRecord<String, String>> messages = new ConcurrentHashMap<>();
+        when(kafka.send(anyRecord())).thenAnswer(call -> {
+            ProducerRecord<String, String> message = call.getArgument(0);
+            messages.put(message.key(), message);
+            return CompletableFuture.completedFuture(null);
+        });
+        new OutboxRelay(mongo, kafka, clock, metrics).publishDue();
+
+        assertThat(new String(messages.get("traced").headers().lastHeader("traceparent").value()))
+                .isEqualTo("00-" + span.context().traceId() + "-" + span.context().spanId() + "-01");
+        assertThat(messages.get("alone").headers().lastHeader("traceparent")).isNull();
+    }
+
+    @Test
     void twoRelaysAtOnceDontSendTheSameEventTwice() {
         mongo.insertAll(IntStream.range(0, 450).mapToObj(n -> event("e" + n)).toList());
         CompletableFuture.allOf(CompletableFuture.runAsync(relay()::publishDue), CompletableFuture.runAsync(relay()::publishDue)).join();
@@ -52,6 +86,16 @@ class OutboxTest extends IntegrationTest {
         assertThat(sent).hasSize(450).doesNotHaveDuplicates();
         assertThat(mongo.count(Query.query(Criteria.where("status").is("PUBLISHED")), OutboxEventDocument.class)).isEqualTo(450);
         assertThat(metrics.counter("exam.outbox.published").count()).isEqualTo(450);
+    }
+
+    @Test
+    void oneRunStopsAfterItsLastBatchAndTheNextGoesOn() {
+        int waiting = EVENTS_PER_RUN + 1;
+        mongo.insertAll(IntStream.range(0, waiting).mapToObj(n -> event("e" + n)).toList());
+        relay().publishDue();
+        assertThat(sent).hasSize(EVENTS_PER_RUN);
+        relay().publishDue();
+        assertThat(sent).hasSize(waiting);
     }
 
     @Test
@@ -84,9 +128,9 @@ class OutboxTest extends IntegrationTest {
     void anEventWhoseRelayDiedIsSentWhenTheLeaseEnds() throws InterruptedException {
         mongo.insert(event("e1"));
         KafkaTemplate<String, String> hanging = kafka();
-        when(hanging.send(anyString(), anyString(), anyString())).thenReturn(new CompletableFuture<>());
+        when(hanging.send(anyRecord())).thenReturn(new CompletableFuture<>());
         Thread dying = Thread.ofPlatform().start(new OutboxRelay(mongo, hanging, clock, new SimpleMeterRegistry())::publishDue);
-        verify(hanging, timeout(10_000)).send(anyString(), anyString(), anyString());
+        verify(hanging, timeout(10_000)).send(anyRecord());
         dying.interrupt();
         dying.join();
 
@@ -99,18 +143,20 @@ class OutboxTest extends IntegrationTest {
 
     private OutboxRelay relay() {
         KafkaTemplate<String, String> kafka = kafka();
-        when(kafka.send(anyString(), anyString(), anyString())).thenAnswer(call -> {
+        when(kafka.send(anyRecord())).thenAnswer(call -> {
             if (!brokerIsUp) throw new IllegalStateException("broker is down");
-            sent.add(call.getArgument(1));
+            sent.add(call.<ProducerRecord<String, String>>getArgument(0).key());
             return CompletableFuture.completedFuture(null);
         });
         return new OutboxRelay(mongo, kafka, clock, metrics);
     }
 
+    private static ProducerRecord<String, String> anyRecord() { return any(); }
+
     @SuppressWarnings("unchecked")
     private static KafkaTemplate<String, String> kafka() { return mock(KafkaTemplate.class); }
 
-    private OutboxEventDocument event(String id) { return new OutboxEventDocument(id, "topic", id, tenant, "{}", clock.instant()); }
+    private OutboxEventDocument event(String id) { return new OutboxEventDocument(id, "topic", id, tenant, "{}", null, clock.instant()); }
 
     private OutboxEventDocument stored(String id) { return mongo.findById(id, OutboxEventDocument.class); }
 }

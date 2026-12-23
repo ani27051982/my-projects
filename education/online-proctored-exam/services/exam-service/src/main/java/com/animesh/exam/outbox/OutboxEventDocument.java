@@ -22,6 +22,8 @@ public class OutboxEventDocument {
     @Field("aggregate_id") private String aggregateId;
     @Field("tenant_id") private String tenantId;
     private String payload;
+    /** Ties the message to the request it came from, so that a trace goes on in Kafka. */
+    @Field("trace_parent") private String traceParent;
     private String status;
     private int attempts;
     @Field("created_at") private Instant createdAt;
@@ -35,12 +37,14 @@ public class OutboxEventDocument {
 
     protected OutboxEventDocument() { }
 
-    public OutboxEventDocument(String id, String topic, String aggregateId, String tenantId, String payload, Instant now) {
+    public OutboxEventDocument(String id, String topic, String aggregateId, String tenantId, String payload,
+            String traceParent, Instant now) {
         this.id = id;
         this.topic = topic;
         this.aggregateId = aggregateId;
         this.tenantId = tenantId;
         this.payload = payload;
+        this.traceParent = traceParent;
         this.status = PENDING;
         this.createdAt = now;
         this.nextAttemptAt = now;
@@ -50,6 +54,7 @@ public class OutboxEventDocument {
     public String getTopic() { return topic; }
     public String getAggregateId() { return aggregateId; }
     public String getPayload() { return payload; }
+    public String getTraceParent() { return traceParent; }
     public String getStatus() { return status; }
     public int getAttempts() { return attempts; }
 }

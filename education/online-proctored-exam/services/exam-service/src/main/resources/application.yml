@@ -9,10 +9,14 @@ spring:
     timeout-per-shutdown-phase: 20s
   jackson:
     property-naming-strategy: SNAKE_CASE
+    deserialization:
+      # A count that a browser leaves out is 0; the checks on every request say which ones are required.
+      fail-on-null-for-primitives: false
   data:
     mongodb:
       auto-index-creation: true
-      uri: ${MONGODB_URI:mongodb://localhost:27017/exam_platform?replicaSet=rs0}
+  mongodb:
+    uri: ${MONGODB_URI:mongodb://localhost:27017/exam_platform?replicaSet=rs0}
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:19092}
     consumer:
@@ -22,6 +26,8 @@ spring:
       properties:
         # Finds a topic that is created after this service has started.
         metadata.max.age.ms: 15000
+    listener:
+      observation-enabled: true # goes on with the trace in the message
     producer:
       acks: all
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
@@ -35,6 +41,12 @@ spring:
 exam:
   ai-service:
     url: ${AI_RISK_URL:http://localhost:8081}
+    pause-for: 30s
+  # Requests in progress at which each lane is refused: answers last, lists and searches first.
+  guard:
+    answers: ${GUARD_ANSWERS:64}
+    measurements: ${GUARD_MEASUREMENTS:48}
+    other: ${GUARD_OTHER:32}
   attempt:
     save-grace: 5s
     expiry-poll-delay: 5000
@@ -55,6 +67,31 @@ management:
       group:
         readiness:
           include: readinessState,mongo
+  # Traces and logs go to an OpenTelemetry collector, metrics are read by Prometheus.
+  tracing:
+    sampling:
+      probability: ${TRACE_SAMPLING:1.0}
+    export:
+      enabled: ${OTEL_ENABLED:false}
+  logging:
+    export:
+      otlp:
+        enabled: ${OTEL_LOGS_ENABLED:false}
+  otlp:
+    metrics:
+      export:
+        enabled: false
+  opentelemetry:
+    resource-attributes:
+      service.name: exam-service
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/traces
+    logging:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/logs
   metrics:
     distribution:
       slo:

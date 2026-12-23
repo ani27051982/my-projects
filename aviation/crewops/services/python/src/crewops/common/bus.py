@@ -1,0 +1,89 @@
+"""A small event bus: Kafka in production, an in-memory bus in tests and local runs."""
+# Author: Animesh Kumar Dubey
+from __future__ import annotations
+
+import json
+import uuid
+from collections import defaultdict
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any, Protocol
+
+from crewops.common import contracts
+
+Handler = Callable[[dict[str, Any]], None]
+
+
+def envelope(payload: dict[str, Any]) -> dict[str, Any]:
+    """Add event_id and occurred_at when missing."""
+    out = {"event_id": str(uuid.uuid4()), "occurred_at": datetime.now(UTC).isoformat()}
+    out.update(payload)
+    return out
+
+
+class Bus(Protocol):
+    def publish(self, topic: str, key: str, payload: dict[str, Any]) -> dict[str, Any]: ...
+
+
+class MemoryBus:
+    """Delivers synchronously to subscribers and keeps every message for inspection."""
+
+    def __init__(self, validate: bool = True) -> None:
+        self.messages: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        self.handlers: dict[str, list[Handler]] = defaultdict(list)
+        self.validate = validate
+
+    def subscribe(self, topic: str, handler: Handler) -> None:
+        self.handlers[topic].append(handler)
+
+    def publish(self, topic: str, key: str, payload: dict[str, Any]) -> dict[str, Any]:
+        event = envelope(payload)
+        if self.validate:
+            contracts.validate(topic, event)
+        self.messages[topic].append(event)
+        for handler in list(self.handlers[topic]):
+            handler(event)
+        return event
+
+
+class KafkaBus:  # pragma: no cover - exercised against a real broker in the integration tests
+    """confluent-kafka producer with idempotence on; every payload is checked against its contract."""
+
+    def __init__(self, bootstrap: str) -> None:
+        from confluent_kafka import Producer
+
+        self.producer = Producer({"bootstrap.servers": bootstrap, "enable.idempotence": True, "acks": "all"})
+
+    def publish(self, topic: str, key: str, payload: dict[str, Any]) -> dict[str, Any]:
+        event = envelope(payload)
+        contracts.validate(topic, event)
+        self.producer.produce(topic, key=key.encode(), value=json.dumps(event).encode())
+        self.producer.poll(0)
+        return event
+
+    def flush(self) -> None:
+        self.producer.flush(10)
+
+
+def consume_forever(bootstrap: str, group: str, topics: list[str], handle: Callable[[str, dict[str, Any]], None],
+                    dlq: Bus | None = None, stop: Callable[[], bool] = lambda: False) -> None:  # pragma: no cover
+    """Consume with manual commits; a message that fails goes to <topic>.dlq with the error."""
+    from confluent_kafka import Consumer
+
+    consumer = Consumer({"bootstrap.servers": bootstrap, "group.id": group, "enable.auto.commit": False,
+                         "auto.offset.reset": "earliest"})
+    consumer.subscribe(topics)
+    try:
+        while not stop():
+            msg = consumer.poll(1.0)
+            if msg is None or msg.error():
+                continue
+            try:
+                handle(msg.topic(), json.loads(msg.value()))
+            except Exception as exc:  # noqa: BLE001 - a poison message must not stop the consumer
+                if dlq is not None:
+                    dlq_payload = {"error": str(exc), "topic": msg.topic(), "value": msg.value().decode()}
+                    getattr(dlq, "producer").produce(f"{msg.topic()}.dlq", value=json.dumps(dlq_payload).encode())
+            consumer.commit(msg)
+    finally:
+        consumer.close()

@@ -1,60 +1,34 @@
 # Author: Animesh Kumar Dubey
-# Values for installing the chart in a throwaway kind cluster in CI.
-# Images are built locally and loaded with `kind load docker-image`; nothing is pulled.
+# Installs the whole chart in a throwaway kind cluster, with the scripted stand-in model.
+# Images are built locally and loaded with `kind load docker-image`.
 # All secret values here are fake and for CI only.
 
 secrets:
   create: true
   values:
-    DATABASE_PASSWORD: ci-only-not-a-secret   # matches deploy/kind/postgres.yaml
-    SERVICE_TOKEN: ci-only-fake-service-token-0000000000
-    OPENAI_API_KEY: ""                        # CI has no model key
+    DATABASE_PASSWORD: ci-only-not-a-secret            # matches neighbours.yaml
+    SERVICE_CLIENT_SECRET: local-service-secret        # matches infra/keycloak/commerce-realm.json
 
 config:
-  database:
-    host: postgres
-    port: 5432
-    name: commerce
-    user: commerce
-  # Not deployed in CI. The API connects lazily, so startup does not need them.
-  redisUrl: redis://redis:6379/0
-  kafkaBootstrapServers: kafka:9092
   oidc:
     issuerUri: http://localhost:8081/realms/commerce
-    # The API fetches keys only when a request with a token arrives, so it starts without Keycloak.
     jwkSetUri: http://keycloak:8080/realms/commerce/protocol/openid-connect/certs
+    tokenUri: http://keycloak:8080/realms/commerce/protocol/openid-connect/token
 
-apiJava:
-  image:
-    repository: commerce-api
-    tag: ci
-    pullPolicy: Never
-  eventsEnabled: false
-  corsAllowedOrigins: http://localhost:3000
-  resources:
-    requests:
-      cpu: 100m
-      memory: 384Mi
-    limits:
-      cpu: "1"
-      memory: 768Mi
-
-# The agent service cannot start without a real model key, which CI does not have.
-agentService:
-  enabled: false
-  image:
-    repository: commerce-agent
-    tag: ci
-    pullPolicy: Never
-
-frontend:
-  image:
-    repository: commerce-console
-    tag: ci
-    pullPolicy: Never
-
-networkPolicy:
+referenceModel:
   enabled: true
 
-ingress:
-  enabled: false
+gateway:
+  image: {tag: ci, pullPolicy: Never}
+  resources:
+    requests: {cpu: 50m, memory: 256Mi}
+apiJava:
+  image: {tag: ci, pullPolicy: Never}
+  resources:
+    requests: {cpu: 50m, memory: 384Mi}
+agentService:
+  image: {tag: ci, pullPolicy: Never}
+  seedSampleKnowledge: true
+  seedTenant: demo-retail
+frontend:
+  image: {tag: ci, pullPolicy: Never}

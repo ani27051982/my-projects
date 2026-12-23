@@ -1,0 +1,26 @@
+{{/* Author: Animesh Kumar Dubey */}}
+{{- $image := .Values.agentService.image }}
+{{- $account := include "commerce-platform.agentsAccount" $ }}
+# Triage, scoring, simulation and the knowledge index. Only the API may call it.
+{{ include "commerce-platform.workload" (dict "root" $ "component" "agent-service" "spec" .Values.agentService "account" $account
+  "cache" true "env" (include "commerce-platform.agentServiceEnv" $)
+  "ports" (list (dict "name" "http" "port" 8000))) }}
+---
+# Runs investigations from Kafka. A pod that goes away hands its work to another one.
+{{ include "commerce-platform.workload" (dict "root" $ "component" "investigation-worker" "spec" .Values.investigationWorker "image" $image "account" $account
+  "cache" true "env" (include "commerce-platform.workerEnv" $) "grace" 40
+  "command" (list "python" "-m" "app.investigation_worker")) }}
+{{- if .Values.driftMonitor.enabled }}
+---
+{{ include "commerce-platform.workload" (dict "root" $ "component" "drift-monitor" "spec" .Values.driftMonitor "image" $image "account" $account
+  "env" (include "commerce-platform.driftEnv" $)
+  "command" (list "python" "-m" "app.drift_monitor")) }}
+{{- end }}
+{{- if .Values.referenceModel.enabled }}
+---
+# The scripted stand-in model, for trying the platform without a key. Never for real cases.
+{{ include "commerce-platform.workload" (dict "root" $ "component" "reference-model" "spec" .Values.referenceModel "image" $image
+  "env" (printf "- {name: EMBEDDING_DIMENSION, value: %q}" (toString .Values.ai.embedding.dimension))
+  "command" (list "python" "-m" "app.reference_server")
+  "ports" (list (dict "name" "http" "port" 8000))) }}
+{{- end }}

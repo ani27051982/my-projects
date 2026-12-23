@@ -1,13 +1,45 @@
 # Author: Animesh Kumar Dubey
+# The whole platform on one machine. People come in through the gateway only: the console and the API
+# share http://localhost:3000. The tools below are bound to this machine, and services inside have no
+# published ports: docker-compose.test.yml opens some for the end-to-end check, and
+# docker-compose.faults.yml puts Toxiproxy between services for the failure tests.
+# It runs without any key, with a scripted stand-in for the language model. For real models set
+# MODEL_ROUTES=openai and the keys in .env. Profile "ml" adds MLflow and the learning job.
+x-otel: &otel
+  OTEL_ENABLED: "true"
+  OTEL_LOGS_ENABLED: "true"
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+
+x-python: &python
+  build:
+    context: ./services/agents
+    # INSTALL_ML=true adds torch (CPU), sentence-transformers, transformers and MLflow for the
+    # Hugging Face models and for models from the registry. The default image stays small.
+    args:
+      INSTALL_ML: ${INSTALL_ML:-false}
+  image: commerce-agents:local
+
+x-knowledge: &knowledge
+  QDRANT_URL: http://qdrant:6333
+  # Vectors of different providers must not mix, so each has its own collection.
+  QDRANT_COLLECTION: commerce_knowledge_${MODEL_ROUTES:-reference}
+  EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-openai}
+  EMBEDDING_BASE_URL: http://ai-gateway:1975/v1
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL_NAME:-agent-embeddings}
+  EMBEDDING_DIMENSION: ${EMBEDDING_DIMENSION:-1536}
+  RERANKER: ${RERANKER:-lexical}
+  RISK_MODEL_URI: ${RISK_MODEL_URI:-}
+  FORECAST_MODEL_URI: ${FORECAST_MODEL_URI:-}
+  MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-}
+  MLFLOW_DISABLE_TELEMETRY: "true"
+
 services:
-  # Author: Animesh Kumar Dubey
   postgres:
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: commerce
       POSTGRES_USER: commerce
       POSTGRES_PASSWORD: commerce-local-only
-    ports: ["5433:5432"]
     volumes: ["postgres-data:/var/lib/postgresql/data"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U commerce -d commerce"]
@@ -15,11 +47,9 @@ services:
       timeout: 3s
       retries: 10
 
-  # Author: Animesh Kumar Dubey
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     command: ["redis-server", "--appendonly", "yes"]
-    ports: ["6379:6379"]
     volumes: ["redis-data:/data"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -27,7 +57,6 @@ services:
       timeout: 3s
       retries: 10
 
-  # Author: Animesh Kumar Dubey
   kafka:
     image: redpandadata/redpanda:v24.3.8
     command:
@@ -43,11 +72,12 @@ services:
       - --node-id
       - "0"
       - --check=false
+      # "faulty" is only used by the failure tests: it sends clients back through Toxiproxy.
       - --kafka-addr
-      - internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - internal://0.0.0.0:9092,faulty://0.0.0.0:9093
       - --advertise-kafka-addr
-      - internal://kafka:9092,external://localhost:19092
-    ports: ["19092:19092", "9644:9644"]
+      - internal://kafka:9092,faulty://toxiproxy:9093
+    volumes: ["kafka-data:/var/lib/redpanda/data"]
     healthcheck:
       # rpk pads its columns, so match any spacing after "Healthy:".
       test: ["CMD-SHELL", "rpk cluster health | grep -Eq 'Healthy:[[:space:]]+true'"]
@@ -55,55 +85,121 @@ services:
       timeout: 5s
       retries: 12
 
-  # Author: Animesh Kumar Dubey
   qdrant:
     image: qdrant/qdrant:v1.20.4
-    ports: ["6333:6333", "6334:6334"]
     volumes: ["qdrant-data:/qdrant/storage"]
 
-  # Author: Animesh Kumar Dubey
-  agent-service:
-    build:
-      context: ./services/agents
-      # INSTALL_ML=true adds torch (CPU), sentence-transformers, transformers, shap and mlflow for the
-      # Hugging Face embeddings and zero-shot triage. The default image stays small.
-      args:
-        INSTALL_ML: ${INSTALL_ML:-false}
-    env_file: .env
-    ports: ["8001:8000"]
+  # Decides which provider and model answers the agents, and holds the providers' keys.
+  ai-gateway:
+    image: envoyproxy/ai-gateway-cli:v1.3.0
+    command: ["run", "/models.yaml"]
+    volumes: ["./deploy/helm/commerce-platform/files/models-${MODEL_ROUTES:-reference}.yaml:/models.yaml:ro"]
+    environment:
+      PRIMARY_HOST: ${PRIMARY_HOST:-api.openai.com}
+      PRIMARY_MODEL: ${PRIMARY_MODEL:-gpt-4o-mini}
+      PRIMARY_API_KEY: ${OPENAI_API_KEY:-none}
+      BACKUP_HOST: ${BACKUP_HOST:-api.openai.com}
+      BACKUP_MODEL: ${BACKUP_MODEL:-gpt-4.1-mini}
+      BACKUP_API_KEY: ${BACKUP_API_KEY:-${OPENAI_API_KEY:-none}}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+    restart: unless-stopped
     depends_on:
-      postgres:
+      reference-model:
         condition: service_healthy
+
+  # A scripted stand-in for a model provider: follows the rules, understands nothing, costs nothing.
+  reference-model:
+    <<: *python
+    command: ["python", "-m", "app.reference_server"]
+    environment:
+      EMBEDDING_DIMENSION: "1536"
+      REFERENCE_DELAY_SECONDS: ${REFERENCE_DELAY_SECONDS:-0.4}
+
+  # Event triage, scoring, simulation and the knowledge index. Called by the API only.
+  agent-service:
+    <<: *python
+    environment:
+      <<: [*otel, *knowledge]
+      OIDC_ISSUER_URI: http://localhost:8081/realms/commerce
+      OIDC_JWK_SET_URI: http://keycloak:8080/realms/commerce/protocol/openid-connect/certs
+      TRIAGE_PROVIDER: ${TRIAGE_PROVIDER:-keyword}
+      SEED_SAMPLE_KNOWLEDGE: "true"
+      SEED_TENANT: demo-retail
+    depends_on:
       qdrant:
         condition: service_started
-      redis:
-        condition: service_healthy
+      ai-gateway:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready')"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  # Runs the agents' investigations from Kafka, two at a time.
+  investigation-worker:
+    <<: *python
+    command: ["python", "-m", "app.investigation_worker"]
+    environment: &worker-environment
+      <<: [*otel, *knowledge]
+      DATABASE_URL: postgresql://commerce:commerce-local-only@postgres:5432/commerce
+      REDIS_URL: redis://redis:6379/0
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai}
+      LLM_BASE_URL: http://ai-gateway:1975/v1
+      LLM_MODEL: ${LLM_MODEL_NAME:-agent-primary}
+      LLM_BACKUP_MODEL: ${LLM_BACKUP_MODEL_NAME-agent-backup}
+      LLM_BACKUP_PROVIDER: openai
+      VLLM_BASE_URL: ${VLLM_BASE_URL:-}
+      VLLM_API_KEY: ${VLLM_API_KEY:-}
+      MAX_AGENT_CALLS: ${MAX_AGENT_CALLS:-24}
+      AGENT_STEP_SECONDS: ${AGENT_STEP_SECONDS:-60}
+      TOKENS_PER_TENANT_HOUR: ${TOKENS_PER_TENANT_HOUR:-200000}
+      INVESTIGATIONS_AT_ONCE: ${INVESTIGATIONS_AT_ONCE:-2}
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+    stop_grace_period: 40s
+    depends_on:
       kafka:
         condition: service_healthy
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/live')"]
-      interval: 10s
-      timeout: 3s
-      retries: 5
+      # The API creates the topics, and the agent service the collection.
+      api-java:
+        condition: service_healthy
+      agent-service:
+        condition: service_healthy
 
-  # Author: Animesh Kumar Dubey
+  # Compares recent events, model inputs and forecasts with what the models were built for.
+  drift-monitor:
+    <<: *python
+    command: ["python", "-m", "app.drift_monitor"]
+    environment:
+      <<: *otel
+      DATABASE_URL: postgresql://commerce:commerce-local-only@postgres:5432/commerce
+      DRIFT_CHECK_SECONDS: ${DRIFT_CHECK_SECONDS:-300}
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+    depends_on:
+      api-java:
+        condition: service_healthy
+
   api-java:
     build: ./services/api-java
     environment:
+      <<: *otel
       JDBC_DATABASE_URL: jdbc:postgresql://postgres:5432/commerce
       DATABASE_USER: commerce
       DATABASE_PASSWORD: commerce-local-only
       OIDC_ISSUER_URI: http://localhost:8081/realms/commerce
       OIDC_JWK_SET_URI: http://keycloak:8080/realms/commerce/protocol/openid-connect/certs
+      OIDC_TOKEN_URI: http://keycloak:8080/realms/commerce/protocol/openid-connect/token
       AGENT_SERVICE_URL: http://agent-service:8000
-      AGENT_SERVICE_TOKEN: ${SERVICE_TOKEN:-replace-with-a-long-random-local-token}
+      SERVICE_CLIENT_SECRET: ${SERVICE_CLIENT_SECRET:-local-service-secret}
       REDIS_URL: redis://redis:6379/0
-      CORS_ALLOWED_ORIGINS: http://localhost:3000
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       COMMERCE_EVENTS_ENABLED: "true"
-      OTEL_ENABLED: "true"
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
-    ports: ["8080:8080"]
+    restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
@@ -119,84 +215,128 @@ services:
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8080 && printf 'GET /actuator/health/liveness HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
       interval: 10s
       timeout: 5s
-      retries: 12
-      start_period: 30s
+      retries: 30
+      start_period: 20s
 
-  # Author: Animesh Kumar Dubey
+  console:
+    build: ./frontend
+    environment:
+      OIDC_URL: http://localhost:8081
+      OIDC_REALM: commerce
+      OIDC_CLIENT_ID: commerce-console
+
+  gateway:
+    build: ./services/gateway-java
+    environment:
+      <<: *otel
+      API_URL: http://api-java:8080
+      CONSOLE_URL: http://console:8080
+      REDIS_URL: redis://redis:6379/0
+      OIDC_ISSUER_URI: http://localhost:8081/realms/commerce
+      OIDC_JWK_SET_URI: http://keycloak:8080/realms/commerce/protocol/openid-connect/certs
+      LIMIT_INVESTIGATIONS_COST: ${LIMIT_INVESTIGATIONS_COST:-12}
+    ports: ["3000:8088"]
+    depends_on:
+      redis:
+        condition: service_healthy
+      api-java:
+        condition: service_healthy
+      console:
+        condition: service_started
+      keycloak:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/9080 && printf 'GET /actuator/health/readiness HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
   keycloak:
-    image: quay.io/keycloak/keycloak:26.1
+    image: keycloak/keycloak:26.8.4
     # Browsers reach Keycloak on localhost: Keycloak's sign-in cookies are marked Secure, and
     # browsers only accept Secure cookies over plain HTTP from localhost.
     command: ["start-dev", "--http-port=8080", "--hostname=http://localhost:8081", "--import-realm"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin-local-only
-    ports: ["8081:8080"]
+    ports: ["127.0.0.1:8081:8080"]
     volumes: ["./infra/keycloak/commerce-realm.json:/opt/keycloak/data/import/commerce-realm.json:ro"]
 
-  # Author: Animesh Kumar Dubey
-  frontend:
-    build:
-      context: ./frontend
-      args:
-        VITE_API_URL: http://localhost:8080
-        VITE_OIDC_URL: http://localhost:8081
-        VITE_OIDC_REALM: commerce
-        VITE_OIDC_CLIENT_ID: commerce-console
-    ports: ["3000:80"]
-    depends_on:
-      api-java:
-        condition: service_healthy
-      keycloak:
-        condition: service_started
-
-  # Author: Animesh Kumar Dubey
-  # Optional MLflow tracking server and model registry; starts only with `--profile ml`, e.g.
-  # docker compose --profile ml up -d mlflow, then train with
-  # python -m app.training.train_risk --tracking-uri http://localhost:5050 --register
+  # MLflow model registry and the learning job. Start the server with `--profile ml up -d mlflow`,
+  # and learn from closed cases with `--profile ml run --rm learn`.
   mlflow:
-    image: ghcr.io/mlflow/mlflow:v3.18.2
     profiles: ["ml"]
-    command:
-      - mlflow
-      - server
-      - --host
-      - 0.0.0.0
-      - --port
-      - "5000"
-      - --backend-store-uri
-      - sqlite:////mlflow/mlflow.db
-      - --artifacts-destination
-      - /mlflow/artifacts
-      - --serve-artifacts
-      - --allowed-hosts
-      - mlflow,mlflow:*,localhost,localhost:*,127.0.0.1:*
+    # The same image as the job, so the server and its clients have the same version.
+    build:
+      context: ./services/agents
+      args:
+        INSTALL_ML: "true"
+    image: commerce-agents-ml:local
+    user: root
+    command: ["mlflow", "server", "--host", "0.0.0.0", "--port", "5000",
+              "--backend-store-uri", "sqlite:////mlflow/mlflow.db", "--artifacts-destination", "/mlflow/artifacts",
+              "--allowed-hosts", "mlflow,mlflow:*,localhost,localhost:*,127.0.0.1:*"]
     environment:
       MLFLOW_DISABLE_TELEMETRY: "true"
-    ports: ["5050:5000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    ports: ["127.0.0.1:5050:5000"]
     volumes: ["mlflow-data:/mlflow"]
 
-  # Author: Animesh Kumar Dubey
+  learn:
+    profiles: ["ml"]
+    image: commerce-agents-ml:local
+    command: ["python", "-m", "app.training.learn"]
+    environment:
+      DATABASE_URL: postgresql://commerce:commerce-local-only@postgres:5432/commerce
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_DISABLE_TELEMETRY: "true"
+    healthcheck:
+      disable: true
+    depends_on:
+      mlflow:
+        condition: service_healthy
+
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.167.0
     command: ["--config=/etc/otelcol/config.yaml"]
     volumes: ["./infra/observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro"]
-    ports: ["4318:4318"]
-    depends_on: [jaeger]
+    depends_on: [jaeger, loki]
 
-  # Author: Animesh Kumar Dubey
   jaeger:
     image: jaegertracing/jaeger:2.23.0
-    ports: ["16686:16686"]
+    ports: ["127.0.0.1:16686:16686"]
 
-  # Author: Animesh Kumar Dubey
+  loki:
+    image: grafana/loki:3.7.11
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ./infra/observability/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki-data:/loki
+
   prometheus:
     image: prom/prometheus:v3.17.0
-    volumes: ["./infra/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
-    ports: ["9090:9090"]
-    depends_on: [otel-collector]
+    volumes:
+      - ./infra/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/helm/commerce-platform/files/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports: ["127.0.0.1:9090:9090"]
 
-  # Author: Animesh Kumar Dubey
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml"]
+    volumes: ["./infra/observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro"]
+    ports: ["127.0.0.1:9093:9093"]
+    depends_on: [mailpit]
+
+  # A mailbox for alerts that never sends anything out.
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    ports: ["127.0.0.1:8025:8025"]
+
   grafana:
     image: grafana/grafana:13.3.3
     environment:
@@ -206,11 +346,13 @@ services:
     volumes:
       - ./infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
-    ports: ["3001:3000"]
-    depends_on: [prometheus, jaeger]
+    ports: ["127.0.0.1:3001:3000"]
+    depends_on: [prometheus, jaeger, loki]
 
 volumes:
   postgres-data:
-  qdrant-data:
   redis-data:
+  kafka-data:
+  qdrant-data:
+  loki-data:
   mlflow-data:

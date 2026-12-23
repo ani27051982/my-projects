@@ -1,0 +1,5 @@
+[
+  {"name": "agents", "listen": "0.0.0.0:8000", "upstream": "agent-service:8000", "enabled": true},
+  {"name": "kafka", "listen": "0.0.0.0:9093", "upstream": "kafka:9093", "enabled": true},
+  {"name": "qdrant", "listen": "0.0.0.0:6333", "upstream": "qdrant:6333", "enabled": true}
+]

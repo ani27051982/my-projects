@@ -1,10 +1,10 @@
 # Author: Animesh Kumar Dubey
 apiVersion: v2
 name: commerce-platform
-description: Commerce Disruption Platform - API (Spring Boot), agent service (FastAPI) and operator console (nginx).
+description: Commerce Disruption Platform - API gateway, API (Spring Boot), agents (Python), AI gateway and operator console.
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.2.0
+appVersion: "0.2.0"
 keywords:
   - commerce
   - spring-boot

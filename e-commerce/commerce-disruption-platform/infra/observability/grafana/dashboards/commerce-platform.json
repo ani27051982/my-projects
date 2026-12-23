@@ -2,8 +2,8 @@
   "title": "Commerce Disruption Platform",
   "uid": "commerce-platform",
   "schemaVersion": 39,
-  "version": 1,
-  "description": "Author: Animesh Kumar Dubey. Requests, latency and agent analyses from OpenTelemetry.",
+  "version": 2,
+  "description": "Author: Animesh Kumar Dubey. Gateway, investigations, models, breakers, messages, quality and logs.",
   "time": {
     "from": "now-1h",
     "to": "now"
@@ -16,14 +16,14 @@
     {
       "id": 1,
       "type": "timeseries",
-      "title": "HTTP requests per second by service",
+      "title": "Requests per second at the gateway, by status",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
+        "w": 8,
         "x": 0,
         "y": 0
       },
@@ -36,23 +36,56 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (job) (rate({__name__=~\"http_server_request.*_count\"}[5m]))",
-          "legendFormat": "{{job}}"
+          "expr": "sum by (status) (rate(http_server_requests_milliseconds_count{job=\"commerce-gateway\"}[1m]))",
+          "legendFormat": "{{status}}"
         }
       ]
     },
     {
       "id": 2,
       "type": "timeseries",
-      "title": "HTTP requests per second by status code",
+      "title": "Gateway answers, p50 and p95",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 12,
+        "w": 8,
+        "x": 8,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(http_server_requests_milliseconds_bucket{job=\"commerce-gateway\", uri!~\".*stream.*\"}[5m])))",
+          "legendFormat": "p50"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_requests_milliseconds_bucket{job=\"commerce-gateway\", uri!~\".*stream.*\"}[5m])))",
+          "legendFormat": "p95"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Requests the gateway refused",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
         "y": 0
       },
       "fieldConfig": {
@@ -64,35 +97,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (job, status, http_response_status_code) (rate({__name__=~\"http_server_request.*_count\"}[5m]))",
-          "legendFormat": "{{job}} {{status}}{{http_response_status_code}}"
-        }
-      ]
-    },
-    {
-      "id": 3,
-      "type": "timeseries",
-      "title": "Agent analyses by result (last hour)",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum by (status) (increase({__name__=~\"commerce_analyses.*\"}[1h]))",
+          "expr": "sum by (status) (rate(http_server_requests_milliseconds_count{job=\"commerce-gateway\", status=~\"401|403|413|429|503|504\"}[1m]))",
           "legendFormat": "{{status}}"
         }
       ]
@@ -100,15 +105,15 @@
     {
       "id": 4,
       "type": "timeseries",
-      "title": "AI calls per analysis (p90)",
+      "title": "Investigations by result, last hour",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 12,
+        "w": 8,
+        "x": 0,
         "y": 8
       },
       "fieldConfig": {
@@ -120,8 +125,282 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.9, sum by (le) (rate({__name__=~\"commerce_analysis_model_calls.*_bucket\"}[1h])))",
+          "expr": "sum by (status) (increase(commerce_investigations_total[1h]))",
+          "legendFormat": "{{status}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Investigation time, p50 and p95",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(commerce_investigation_seconds_bucket[15m])))",
+          "legendFormat": "p50"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(commerce_investigation_seconds_bucket[15m])))",
+          "legendFormat": "p95"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Model calls per investigation, p90",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.9, sum by (le) (rate(commerce_investigation_model_calls_bucket[1h])))",
           "legendFormat": "p90"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Model calls by route and result",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (route, result) (rate(commerce_model_calls_total[5m]))",
+          "legendFormat": "{{route}} {{result}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Calls the second model took over, and tokens per minute",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(commerce_model_failovers_total[5m]))",
+          "legendFormat": "taken over in 5 min"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(commerce_model_tokens_total[5m])) * 60",
+          "legendFormat": "tokens per minute"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Open circuit breakers",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (job, name) (resilience4j_circuitbreaker_state{state=\"open\"})",
+          "legendFormat": "{{job}} {{name}}"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (route) (commerce_model_breaker_open)",
+          "legendFormat": "model {{route}}"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Oldest unsent message and unfinished document",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(commerce_outbox_oldest_seconds)",
+          "legendFormat": "message for Kafka"
+        },
+        {
+          "refId": "B",
+          "expr": "max(commerce_knowledge_oldest_unfinished_seconds)",
+          "legendFormat": "knowledge document"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Quality score of the agents",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min(commerce_evaluation_score)",
+          "legendFormat": "score"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Drift of events and model inputs",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (feature) (commerce_event_drift)",
+          "legendFormat": "events {{feature}}"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (model, feature) (commerce_model_input_drift)",
+          "legendFormat": "{{model}} {{feature}}"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "logs",
+      "title": "Warnings and errors, all services",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 32
+      },
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service_name=~\"commerce-.+\"} | severity_text=~\"WARN|WARNING|ERROR\""
         }
       ]
     }

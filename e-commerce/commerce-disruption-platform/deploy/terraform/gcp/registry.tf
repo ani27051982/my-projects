@@ -1,6 +1,6 @@
 # Author: Animesh Kumar Dubey
 # One Artifact Registry Docker repository; images are <region>-docker.pkg.dev/<project>/<repo>/
-# api-java, agent-service, frontend and mlflow.
+# gateway, api, agents, console and mlflow.
 
 resource "google_artifact_registry_repository" "this" {
   repository_id = var.project_name

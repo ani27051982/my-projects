@@ -1,0 +1,61 @@
+{{/* Author: Animesh Kumar Dubey */}}
+{{- if .Values.publicRoute.enabled }}
+{{- with .Values.publicRoute }}
+# Kubernetes Gateway API, which replaces the Ingress of chart 0.1.
+{{- if .createGateway }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ include "commerce-platform.fullname" $ }}
+  labels:
+    {{- include "commerce-platform.labels" $ | nindent 4 }}
+  {{- with .annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  gatewayClassName: {{ required "publicRoute.gatewayClassName is required" .gatewayClassName }}
+  {{- with .addresses }}
+  addresses:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  listeners:
+    {{- if .tls.enabled }}
+    - name: https
+      hostname: {{ .host | quote }}
+      port: 443
+      protocol: HTTPS
+      tls:
+        mode: Terminate
+        certificateRefs: [{kind: Secret, name: {{ .tls.secretName }}}]
+    {{- else }}
+    - {name: http, hostname: {{ .host | quote }}, port: 80, protocol: HTTP}
+    {{- end }}
+---
+{{- end }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "commerce-platform.fullname" $ }}
+  labels:
+    {{- include "commerce-platform.labels" $ | nindent 4 }}
+spec:
+  hostnames: [{{ .host | quote }}]
+  parentRefs:
+    - name: {{ default (include "commerce-platform.fullname" $) .existingGateway.name }}
+      {{- with .existingGateway.namespace }}
+      namespace: {{ . }}
+      {{- end }}
+  rules:
+    {{- $backend := printf "{name: %s, port: 8088}" (include "commerce-platform.componentName" (dict "root" $ "component" "gateway")) }}
+    # The live progress of an investigation stays open for as long as the investigation runs.
+    - matches:
+        - path: {type: RegularExpression, value: "/api/v1/cases/[^/]+/investigations/[^/]+/stream"}
+      backendRefs: [{{ $backend }}]
+      timeouts: {request: 0s}
+    - matches:
+        - path: {type: PathPrefix, value: /}
+      backendRefs: [{{ $backend }}]
+      timeouts: {request: 30s}
+{{- end }}
+{{- end }}

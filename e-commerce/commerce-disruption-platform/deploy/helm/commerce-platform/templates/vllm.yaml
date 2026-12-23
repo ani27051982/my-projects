@@ -4,7 +4,7 @@
 {{- $ctx := dict "root" $ "component" $component }}
 {{- with .Values.vllm }}
 # vLLM serves an open model through an OpenAI-compatible API on a GPU node. Private: only the
-# agent service may reach it (NetworkPolicy).
+# investigation worker and the evaluation may reach it (NetworkPolicy).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -36,6 +36,24 @@ spec:
       securityContext:
         seccompProfile:
           type: RuntimeDefault
+      {{- if .lora.enabled }}
+      initContainers:
+        - name: adapter
+          image: {{ include "commerce-platform.image" (dict "root" $ "image" $.Values.agentService.image) | quote }}
+          imagePullPolicy: {{ $.Values.agentService.image.pullPolicy }}
+          command: ["mlflow", "artifacts", "download", "--artifact-uri", {{ required "vllm.lora.artifactUri is required" .lora.artifactUri | quote }}, "--dst-path", "/adapter"]
+          env:
+            - {name: MLFLOW_TRACKING_URI, value: {{ default (include "commerce-platform.mlflowTrackingUri" $) $.Values.ai.mlflowTrackingUri | quote }}}
+            - {name: MLFLOW_DISABLE_TELEMETRY, value: "true"}
+            - {name: HOME, value: /tmp}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - {name: adapter, mountPath: /adapter}
+            - {name: init-tmp, mountPath: /tmp}
+      {{- end }}
       containers:
         - name: {{ $component }}
           image: {{ printf "%s:%s" .image.repository (.image.tag | toString) | quote }}
@@ -47,6 +65,10 @@ spec:
             - --port=8000
             - --max-model-len={{ .maxModelLen }}
             - --gpu-memory-utilization={{ .gpuMemoryUtilization }}
+            {{- if .lora.enabled }}
+            - --enable-lora
+            - --lora-modules={{ .lora.name }}=/adapter/adapter
+            {{- end }}
             {{- range .extraArgs }}
             - {{ . | quote }}
             {{- end }}
@@ -81,7 +103,14 @@ spec:
               mountPath: /models
             - name: shm
               mountPath: /dev/shm
+            {{- if .lora.enabled }}
+            - {name: adapter, mountPath: /adapter, readOnly: true}
+            {{- end }}
       volumes:
+        {{- if .lora.enabled }}
+        - {name: adapter, emptyDir: {sizeLimit: 2Gi}}
+        - {name: init-tmp, emptyDir: {sizeLimit: 2Gi}}
+        {{- end }}
         - name: model-cache
           emptyDir:
             sizeLimit: {{ .cacheSizeLimit }}

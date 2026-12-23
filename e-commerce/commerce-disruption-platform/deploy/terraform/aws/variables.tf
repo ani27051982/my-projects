@@ -208,7 +208,7 @@ variable "valkey_max_storage_gb" {
 variable "image_repositories" {
   description = "ECR repositories to create, one per image. Each becomes <project_name>/<name>."
   type        = list(string)
-  default     = ["api-java", "agent-service", "frontend", "mlflow"]
+  default     = ["gateway", "api", "agents", "console", "mlflow"]
 
   validation {
     condition     = length(var.image_repositories) > 0

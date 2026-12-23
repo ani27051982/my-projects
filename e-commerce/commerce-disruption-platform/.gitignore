@@ -14,7 +14,7 @@ qdrant_storage/
 node_modules/
 frontend/dist/
 frontend/*.tsbuildinfo
-services/api-java/target/
+services/*/target/
 frontend/coverage/
 .coverage-badges/
 coverage.xml

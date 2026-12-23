@@ -116,57 +116,97 @@ password, e.g. Azure Managed Redis), otherwise the plain config.redisUrl value.
 {{- end }}
 {{- end }}
 
-{{/*
-Optional AI/ML settings of the agent service. Each variable is set only when its value (or the
-in-release vLLM / MLflow it defaults to) is configured, so the service's own defaults apply
-otherwise.
-*/}}
-{{- define "commerce-platform.agentAiEnv" -}}
-{{- $ai := .Values.agentService.ai | default dict }}
-{{- with $ai.llmProvider }}
-- name: LLM_PROVIDER
-  value: {{ . | quote }}
+{{- define "commerce-platform.tokenUri" -}}
+{{- default (printf "%s/protocol/openid-connect/token" (trimSuffix "/" .Values.config.oidc.issuerUri)) .Values.config.oidc.tokenUri }}
 {{- end }}
-{{- $vllmBaseUrl := $ai.vllmBaseUrl }}
-{{- if and (not $vllmBaseUrl) (eq ($ai.llmProvider | default "") "vllm") .Values.vllm.enabled }}
-{{- $vllmBaseUrl = include "commerce-platform.vllmBaseUrl" . }}
+
+{{/* Address of a component inside the release. Call with (dict "root" $ "component" "x" "port" 8000). */}}
+{{- define "commerce-platform.url" -}}
+{{- printf "http://%s:%v" (include "commerce-platform.componentName" (dict "root" .root "component" .component)) .port }}
 {{- end }}
-{{- with $vllmBaseUrl }}
-- name: VLLM_BASE_URL
-  value: {{ . | quote }}
+
+{{/* One variable from the release's Secret. Call with (dict "root" $ "name" "X" "optional" false). */}}
+{{- define "commerce-platform.secretEnv" -}}
+- name: {{ .name }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "commerce-platform.secretName" .root }}
+      key: {{ .key | default .name }}
+      {{- if .optional }}
+      optional: true
+      {{- end }}
 {{- end }}
-{{- with $ai.embeddingProvider }}
-- name: EMBEDDING_PROVIDER
-  value: {{ . | quote }}
+
+{{/* Traces, metrics and logs go to one collector. Nothing scrapes the pods. */}}
+{{- define "commerce-platform.otelEnv" -}}
+{{- with .Values.config.otelExporterOtlpEndpoint }}
+- {name: OTEL_ENABLED, value: "true"}
+- {name: OTEL_LOGS_ENABLED, value: "true"}
+- {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ . | quote }}}
 {{- end }}
-{{- with $ai.embeddingDevice }}
-- name: EMBEDDING_DEVICE
-  value: {{ . | quote }}
 {{- end }}
-{{- with $ai.triageProvider }}
-- name: TRIAGE_PROVIDER
-  value: {{ . | quote }}
+
+{{- define "commerce-platform.oidcEnv" -}}
+- {name: OIDC_ISSUER_URI, value: {{ .Values.config.oidc.issuerUri | quote }}}
+- {name: OIDC_JWK_SET_URI, value: {{ include "commerce-platform.jwkSetUri" . | quote }}}
 {{- end }}
-{{- with $ai.triageModel }}
-- name: TRIAGE_MODEL
-  value: {{ . | quote }}
+
+{{/* DATABASE_URL for the Python parts. Kubernetes expands $(VAR), so the password stays in the
+     Secret; one with URL-reserved characters must be stored URL-encoded. */}}
+{{- define "commerce-platform.databaseUrlEnv" -}}
+{{- $db := .Values.config.database }}
+- {name: DATABASE_USER, value: {{ $db.user | quote }}}
+{{ include "commerce-platform.secretEnv" (dict "root" . "name" "DATABASE_PASSWORD") }}
+- name: DATABASE_URL
+  value: {{ printf "postgresql://$(DATABASE_USER):$(DATABASE_PASSWORD)@%s:%v/%s%s" $db.host $db.port $db.name (ternary (printf "?sslmode=%s" $db.sslMode) "" (ne $db.sslMode "")) | quote }}
 {{- end }}
-{{- $mlflowUri := $ai.mlflowTrackingUri }}
-{{- if and (not $mlflowUri) .Values.mlflow.enabled }}
-{{- $mlflowUri = include "commerce-platform.mlflowTrackingUri" . }}
+
+{{/* The AI gateway, which holds the providers' keys and decides which model answers. */}}
+{{- define "commerce-platform.aiGatewayUrl" -}}
+{{- if eq .Values.aiGateway.mode "controller" }}
+{{- printf "http://%s.%s/v1" (include "commerce-platform.componentName" (dict "root" . "component" "ai-gateway")) .Values.aiGateway.controller.envoyNamespace }}
+{{- else }}
+{{- printf "%s/v1" (include "commerce-platform.url" (dict "root" . "component" "ai-gateway" "port" 1975)) }}
 {{- end }}
-{{- with $mlflowUri }}
-- name: MLFLOW_TRACKING_URI
-  value: {{ . | quote }}
-- name: MLFLOW_DISABLE_TELEMETRY
-  value: "true"
 {{- end }}
-{{- with $ai.riskModelUri }}
-- name: RISK_MODEL_URI
-  value: {{ . | quote }}
+
+{{/* What the agent service, the workers and the evaluation need to search and to score. */}}
+{{- define "commerce-platform.knowledgeEnv" -}}
+{{- $ai := .Values.ai }}
+- {name: QDRANT_URL, value: {{ .Values.config.qdrantUrl | quote }}}
+- {name: QDRANT_COLLECTION, value: {{ $ai.collection | quote }}}
+- {name: EMBEDDING_PROVIDER, value: {{ $ai.embedding.provider | quote }}}
+- {name: EMBEDDING_BASE_URL, value: {{ include "commerce-platform.aiGatewayUrl" . | quote }}}
+- {name: EMBEDDING_MODEL, value: {{ $ai.embedding.model | quote }}}
+- {name: EMBEDDING_DIMENSION, value: {{ $ai.embedding.dimension | quote }}}
+- {name: EMBEDDING_DEVICE, value: {{ $ai.embedding.device | quote }}}
+- {name: RERANKER, value: {{ $ai.reranker | quote }}}
+- {name: RISK_MODEL_URI, value: {{ $ai.riskModelUri | quote }}}
+- {name: FORECAST_MODEL_URI, value: {{ $ai.forecastModelUri | quote }}}
+- {name: REQUEST_TIMEOUT_SECONDS, value: {{ $ai.requestTimeoutSeconds | quote }}}
+{{- with (default (ternary (include "commerce-platform.mlflowTrackingUri" .) "" .Values.mlflow.enabled) $ai.mlflowTrackingUri) }}
+- {name: MLFLOW_TRACKING_URI, value: {{ . | quote }}}
+- {name: MLFLOW_DISABLE_TELEMETRY, value: "true"}
 {{- end }}
-{{- if (.Values.agentService.modelCache).enabled }}
-- name: HF_HOME
-  value: {{ .Values.agentService.modelCache.mountPath | quote }}
+{{- if $ai.modelCache.enabled }}
+- {name: HF_HOME, value: {{ $ai.modelCache.mountPath | quote }}}
 {{- end }}
+{{- end }}
+
+{{/* The language models of the agents. */}}
+{{- define "commerce-platform.modelEnv" -}}
+{{- $llm := .Values.ai.llm }}
+- {name: LLM_PROVIDER, value: {{ $llm.provider | quote }}}
+- {name: LLM_BASE_URL, value: {{ include "commerce-platform.aiGatewayUrl" . | quote }}}
+- {name: LLM_MODEL, value: {{ $llm.model | quote }}}
+- {name: LLM_BACKUP_MODEL, value: {{ $llm.backupModel | quote }}}
+- {name: LLM_BACKUP_PROVIDER, value: "openai"}
+{{- if eq $llm.provider "vllm" }}
+- {name: VLLM_BASE_URL, value: {{ default (include "commerce-platform.vllmBaseUrl" .) $llm.vllmBaseUrl | quote }}}
+{{- end }}
+{{- end }}
+
+{{/* Service account of the Python parts, shared because they use the same data. */}}
+{{- define "commerce-platform.agentsAccount" -}}
+{{- include "commerce-platform.serviceAccountName" (dict "root" . "component" "agent-service" "sa" .Values.agentService.serviceAccount) }}
 {{- end }}

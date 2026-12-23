@@ -117,14 +117,16 @@ resource "azurerm_eventhub_namespace" "this" {
 }
 
 resource "azurerm_eventhub" "topics" {
-  for_each = {
-    "commerce.operational-events"     = 4
-    "commerce.operational-events.dlt" = 1
-  }
+  # Every topic the services use. A dead-letter topic needs as many partitions as its topic.
+  for_each = toset(flatten([
+    for name in ["operational-events", "case-events", "investigation-requests",
+      "investigation-progress", "investigation-results"
+    ] : ["commerce.${name}", "commerce.${name}.dlt"]
+  ]))
 
   name              = each.key
   namespace_id      = azurerm_eventhub_namespace.this.id
-  partition_count   = each.value
+  partition_count   = 3
   message_retention = 7
 }
 

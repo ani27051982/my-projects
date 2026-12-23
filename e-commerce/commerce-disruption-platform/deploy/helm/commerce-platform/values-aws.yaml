@@ -32,8 +32,8 @@ externalSecrets:
   data:
     - secretKey: DATABASE_PASSWORD
       remoteKey: commerce/dev/database-password
-    - secretKey: SERVICE_TOKEN
-      remoteKey: commerce/dev/service-token
+    - secretKey: SERVICE_CLIENT_SECRET
+      remoteKey: commerce/dev/service-client-secret
     - secretKey: OPENAI_API_KEY
       remoteKey: commerce/dev/openai-api-key
 
@@ -45,7 +45,11 @@ config:
     user: commerce
   # ElastiCache Serverless for Valkey always uses TLS (rediss://).
   redisUrl: <redis_url>                                  # terraform output redis_url (rediss://...:6379)
-  kafkaBootstrapServers: <kafka_bootstrap_servers>       # terraform output kafka_bootstrap_servers
+  kafka:
+    bootstrapServers: <kafka_bootstrap_servers>          # terraform output kafka_bootstrap_servers
+    topicReplicas: 3
+    securityProtocol: SASL_SSL
+    saslMechanism: AWS_MSK_IAM                           # signs in with the pod's IAM role
   # Official Qdrant Helm chart in namespace "qdrant", or a Qdrant Cloud URL.
   qdrantUrl: http://qdrant.qdrant.svc.cluster.local:6333
   oidc:
@@ -59,17 +63,12 @@ config:
 apiJava:
   replicaCount: 2
   image:
-    repository: <registry_url>/commerce/api-java         # terraform output registry_url
-    tag: "0.1.0"
-  corsAllowedOrigins: https://commerce.example.com
-  # The API image carries the MSK IAM auth library, so event intake works with the settings below.
+    repository: <registry_url>/commerce/api         # terraform output registry_url
+    tag: "0.2.0"
   eventsEnabled: true
   serviceAccount:
     create: true
     name: commerce-api                                   # bound to the api-java IAM role
-  service:
-    annotations:
-      alb.ingress.kubernetes.io/healthcheck-path: /actuator/health/readiness
   # MSK Serverless accepts only IAM authentication, through the
   # software.amazon.msk:aws-msk-iam-auth library that the API image includes.
   extraEnv:
@@ -88,50 +87,64 @@ apiJava:
   pdb:
     enabled: true
 
+# Managed models by default, with the key in the cloud's secret store. For an open model of your own
+# set ai.llm.provider=vllm, ai.llm.model=Qwen/Qwen2.5-7B-Instruct, vllm.enabled=true and
+# enable_gpu_pool=true in Terraform.
+ai:
+  # Open embeddings (sentence-transformers, 384 dimensions) run inside the pods.
+  embedding:
+    provider: huggingface
+    model: sentence-transformers/all-MiniLM-L6-v2
+    dimension: 384
+  collection: commerce_knowledge_minilm
+  reranker: cross-encoder
+  triageProvider: huggingface
+  # Set by the learning job (jobs.learning). Leave them out until it has run once.
+  # riskModelUri: models:/commerce-risk-model@champion
+  # forecastModelUri: models:/commerce-forecast-model@champion
+  modelCache:
+    enabled: true
+
+gateway:
+  replicaCount: 2
+  image: {repository: <registry_url>/commerce/gateway, tag: "0.2.0"}
+  autoscaling: {enabled: true}
+  pdb: {enabled: true}
+
 agentService:
   image:
-    repository: <registry_url>/commerce/agent-service    # built with --build-arg INSTALL_ML=true
-    tag: "0.1.0"
+    repository: <registry_url>/commerce/agents            # built with --build-arg INSTALL_ML=true
+    tag: "0.2.0"
   serviceAccount:
     create: true
     name: commerce-agent                                 # bound to the agent-service IAM role
   seedSampleKnowledge: true
   seedTenant: demo-retail
-  # Managed LLM by default (OpenAI key in Secrets Manager). Self-hosted option: set
-  # ai.llmProvider=vllm, llmModel=Qwen/Qwen2.5-7B-Instruct, vllm.enabled=true and
-  # enable_gpu_pool=true in Terraform.
-  llmModel: gpt-4o-mini
-  # Open embeddings (sentence-transformers, 384 dimensions) run inside the pod.
-  embeddingModel: sentence-transformers/all-MiniLM-L6-v2
-  embeddingDimension: 384
-  ai:
-    llmProvider: openai
-    embeddingProvider: huggingface
-    triageProvider: huggingface
-    riskModelUri: models:/commerce-risk-model/1
-  modelCache:
-    enabled: true
-  resources:
-    requests:
-      cpu: 500m
-      memory: 2Gi
-    limits:
-      cpu: "2"
-      memory: 4Gi
-  autoscaling:
-    enabled: true
-    minReplicas: 1
-    maxReplicas: 3
+  resources: &ml-resources
+    requests: {cpu: 500m, memory: 2Gi}
+    limits: {cpu: "2", memory: 4Gi}
+  autoscaling: {enabled: true, minReplicas: 1, maxReplicas: 3}
+
+investigationWorker:
+  replicaCount: 2
+  resources: *ml-resources
+  pdb: {enabled: true}
+
+aiGateway:
+  # Install the Envoy AI Gateway controller first (docs/07-cloud-deployment.md).
+  mode: controller
+  replicaCount: 2
+
+jobs:
+  evaluation: {enabled: true}
+  learning: {enabled: true}
 
 frontend:
   replicaCount: 2
+  oidcUrl: https://sso.example.com
   image:
-    # Built with VITE_API_URL=https://commerce.example.com and VITE_OIDC_URL=https://sso.example.com
-    repository: <registry_url>/commerce/frontend
-    tag: "0.1.0"
-  service:
-    annotations:
-      alb.ingress.kubernetes.io/healthcheck-path: /
+    repository: <registry_url>/commerce/console
+    tag: "0.2.0"
   pdb:
     enabled: true
 
@@ -145,7 +158,7 @@ mlflow:
   enabled: true
   image:
     repository: <registry_url>/commerce/mlflow           # built from deploy/mlflow/Dockerfile
-    tag: "3.18.0"
+    tag: "3.19.0"
   artifactsDestination: s3://<mlflow_bucket>/artifacts   # terraform output mlflow_bucket
   serviceAccount:
     create: true
@@ -154,20 +167,13 @@ mlflow:
     - name: AWS_DEFAULT_REGION
       value: eu-west-1
 
-# AWS Load Balancer Controller: an internet-facing ALB that sends traffic straight to pod IPs.
-# The controller finds the ACM certificate whose name matches the TLS host.
-ingress:
+# The public address leads to the API gateway, through the Kubernetes Gateway API.
+publicRoute:
   enabled: true
-  className: alb
-  host: commerce.example.com
-  annotations:
-    alb.ingress.kubernetes.io/scheme: internet-facing
-    alb.ingress.kubernetes.io/target-type: ip
-    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
-    alb.ingress.kubernetes.io/ssl-redirect: "443"
-    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
-    # Optional: attach an AWS WAF web ACL.
-    # alb.ingress.kubernetes.io/wafv2-acl-arn: arn:aws:wafv2:<region>:<account>:regional/webacl/<name>/<id>
-  tls:
-    - hosts:
-        - commerce.example.com
+  host: commerce.example.com       # your own domain
+  gatewayClassName: aws-alb        # AWS Load Balancer Controller with Gateway API support
+  annotations: {}                  # certificate and WAF go in a LoadBalancerConfiguration resource
+  tls: {enabled: true, secretName: commerce-tls}
+
+monitoring:
+  enabled: true

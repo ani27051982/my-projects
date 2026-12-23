@@ -1,0 +1,93 @@
+{{/* Author: Animesh Kumar Dubey */}}
+{{- $jobs := list
+  (dict "name" "evaluation" "spec" .Values.jobs.evaluation "models" true
+    "command" (list "python" "-m" "app.evaluation" "--model" .Values.ai.llm.provider "--min-score" (toString .Values.jobs.evaluation.minScore)))
+  (dict "name" "learning" "spec" .Values.jobs.learning "database" true
+    "command" (list "python" "-m" "app.training.learn")) }}
+{{- range $job := $jobs }}
+{{- if $job.spec.enabled }}
+{{- $ctx := dict "root" $ "component" $job.name }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "commerce-platform.componentName" $ctx }}
+  labels:
+    {{- include "commerce-platform.componentLabels" $ctx | nindent 4 }}
+spec:
+  schedule: {{ $job.spec.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            {{- include "commerce-platform.componentLabels" $ctx | nindent 12 }}
+        spec:
+          {{- $pod := dict "root" $ "component" $job.name "spec" $job.spec "cache" true "account" (include "commerce-platform.agentsAccount" $) }}
+          {{- include "commerce-platform.podSpec" $pod | nindent 10 }}
+          restartPolicy: Never
+          containers:
+            - name: {{ $job.name }}
+              image: {{ include "commerce-platform.image" (dict "root" $ "image" $.Values.agentService.image) | quote }}
+              imagePullPolicy: {{ $.Values.agentService.image.pullPolicy }}
+              command: {{ toJson $job.command }}
+              env:
+                {{- if $job.database }}
+                {{- include "commerce-platform.databaseUrlEnv" $ | nindent 16 }}
+                {{- end }}
+                {{- if $job.models }}
+                {{- include "commerce-platform.modelEnv" $ | nindent 16 }}
+                {{- end }}
+                {{- include "commerce-platform.knowledgeEnv" $ | nindent 16 }}
+                {{- include "commerce-platform.otelEnv" $ | trim | nindent 16 }}
+              resources:
+                {{- toYaml $job.spec.resources | nindent 16 }}
+              securityContext:
+                {{- toYaml $.Values.containerSecurityContext | nindent 16 }}
+              volumeMounts:
+                {{- include "commerce-platform.mounts" $pod | nindent 16 }}
+{{- end }}
+{{- end }}
+{{- if .Values.jobs.knowledgeUpgrade.enabled }}
+{{- $ctx := dict "root" $ "component" "knowledge-upgrade" }}
+{{- $pod := dict "root" $ "component" "knowledge-upgrade" "spec" .Values.jobs.knowledgeUpgrade "account" (include "commerce-platform.agentsAccount" $) }}
+---
+# Once, after an upgrade from chart 0.1: gives the documents in the index their versions.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "commerce-platform.componentName" $ctx }}
+  labels:
+    {{- include "commerce-platform.componentLabels" $ctx | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  # The API runs the database migration first, so early tries may fail.
+  backoffLimit: 10
+  template:
+    metadata:
+      labels:
+        {{- include "commerce-platform.componentLabels" $ctx | nindent 8 }}
+    spec:
+      {{- include "commerce-platform.podSpec" $pod | nindent 6 }}
+      restartPolicy: Never
+      containers:
+        - name: knowledge-upgrade
+          image: {{ include "commerce-platform.image" (dict "root" $ "image" .Values.agentService.image) | quote }}
+          imagePullPolicy: {{ .Values.agentService.image.pullPolicy }}
+          command: ["python", "-m", "app.knowledge_upgrade"]
+          env:
+            {{- include "commerce-platform.databaseUrlEnv" $ | nindent 12 }}
+            {{- include "commerce-platform.knowledgeEnv" $ | nindent 12 }}
+          resources:
+            {{- toYaml .Values.jobs.knowledgeUpgrade.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            {{- include "commerce-platform.mounts" $pod | nindent 12 }}
+{{- end }}

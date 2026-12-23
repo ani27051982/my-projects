@@ -86,7 +86,7 @@ resource "google_network_connectivity_service_connection_policy" "memorystore" {
   depends_on = [google_project_service.this]
 }
 
-# Static IP for the GKE Ingress (annotation kubernetes.io/ingress.global-static-ip-name).
-resource "google_compute_global_address" "ingress" {
-  name = "${local.name}-ingress"
+# Static IP for the public Gateway (spec.addresses with type NamedAddress).
+resource "google_compute_global_address" "public" {
+  name = "${local.name}-public"
 }

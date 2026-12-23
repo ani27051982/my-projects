@@ -114,14 +114,16 @@ resource "google_managed_kafka_cluster" "this" {
 }
 
 resource "google_managed_kafka_topic" "this" {
-  for_each = {
-    "commerce.operational-events"     = 4
-    "commerce.operational-events.dlt" = 1
-  }
+  # Every topic the services use. A dead-letter topic needs as many partitions as its topic.
+  for_each = toset(flatten([
+    for name in ["operational-events", "case-events", "investigation-requests",
+      "investigation-progress", "investigation-results"
+    ] : ["commerce.${name}", "commerce.${name}.dlt"]
+  ]))
 
   topic_id           = each.key
   cluster            = google_managed_kafka_cluster.this.cluster_id
   location           = var.region
-  partition_count    = each.value
+  partition_count    = 3
   replication_factor = 3
 }

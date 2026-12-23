@@ -1,0 +1,106 @@
+# Author: Animesh Kumar Dubey
+# Critical alerts are mailed at once, warnings are grouped for five minutes (alertmanager.yml).
+# A breaker tries again every few seconds, so "open in the last minute" keeps its alert from flickering.
+# absent() can only watch a name it is given, so a new service needs its own line in ServiceDown. The alert
+# is itself a series with the job's name, so ALERTS is left out, or it would end the alert at once.
+groups:
+  - name: commerce-services
+    rules:
+      - alert: ServiceDown
+        expr: >-
+          absent({job="commerce-gateway", __name__!~"ALERTS.*"})
+          or absent({job="commerce-api", __name__!~"ALERTS.*"})
+          or absent({job="commerce-agent-service", __name__!~"ALERTS.*"})
+          or absent({job="commerce-investigation-worker", __name__!~"ALERTS.*"})
+          or absent({job="commerce-drift-monitor", __name__!~"ALERTS.*"})
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.job }} has stopped sending metrics"
+          action: "Started investigations and documents continue by themselves after a restart. Check the pod and its last log lines."
+      - alert: TriageBreakerOpen
+        expr: max(max_over_time(resilience4j_circuitbreaker_state{name="triage", state="open"}[1m])) == 1
+        labels: {severity: warning}
+        annotations:
+          summary: "New events are stored without urgency and category"
+          action: "Cases still open from every event. Check the agent service."
+      - alert: KnowledgeBreakerOpen
+        expr: max(max_over_time(resilience4j_circuitbreaker_state{name="knowledge", state="open"}[1m])) == 1
+        labels: {severity: warning}
+        annotations:
+          summary: "Calls to the knowledge index are paused"
+          action: "Uploaded documents wait and are tried again. Check Qdrant and the embedding model."
+      - alert: KnowledgeSagaStuck
+        expr: max(commerce_knowledge_oldest_unfinished_seconds) > 60
+        labels: {severity: warning}
+        annotations:
+          summary: "A document has waited {{ $value | humanizeDuration }} to come into use"
+          action: "The old version stays in use meanwhile. The reason is on the document in the console."
+      - alert: OutboxNotDraining
+        expr: max(commerce_outbox_oldest_seconds) > 60
+        labels: {severity: warning}
+        annotations:
+          summary: "The oldest message has waited {{ $value | humanizeDuration }} for Kafka"
+          action: "Nothing is lost. Check Kafka."
+      - alert: RateLimitsOff
+        expr: min(gateway_rate_limiter_up) == 0
+        for: 15s
+        labels: {severity: warning}
+        annotations:
+          summary: "The gateway cannot reach Redis, so rate limits are off"
+          action: "Requests still pass. Check Redis."
+      - alert: SlowApi
+        expr: >-
+          histogram_quantile(0.95, sum by (le) (rate(
+          http_server_requests_milliseconds_bucket{job="commerce-gateway", uri!~".*stream.*"}[5m]))) > 1500
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "One in twenty requests takes longer than {{ $value | humanize }} ms"
+          action: "Compare the services on the dashboard, then open a slow trace."
+  - name: commerce-agents
+    rules:
+      - alert: ModelFailover
+        expr: sum(increase(commerce_model_failovers_total[5m])) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "The second model answers in place of the first"
+          action: "Investigations go on. Check the first model's provider."
+      - alert: InvestigationsFailing
+        expr: >-
+          sum(increase(commerce_investigations_total{status="FAILED"}[15m]))
+          / sum(increase(commerce_investigations_total[15m])) > 0.2
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the investigations failed"
+          action: "The reason is on each investigation. Check the models and the token budget."
+      - alert: AnswerQualityDropped
+        expr: min(commerce_evaluation_score) < 0.8 or max(commerce_evaluation_safety_failures) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "The agents no longer pass their evaluation"
+          action: "Read the report of the evaluation job before trusting new recommendations."
+  - name: commerce-models
+    rules:
+      - alert: EventsChanged
+        expr: max by (feature) (commerce_event_drift) > 0.25
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "Recent events differ clearly from the two weeks before in {{ $labels.feature }}"
+          action: "Look for a new source or a real change in the business."
+      - alert: ModelInputsChanged
+        expr: max by (model, feature) (commerce_model_input_drift) > 0.25
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.model }} is asked about figures it was not trained for ({{ $labels.feature }})"
+          action: "Run the learning job once enough cases are closed."
+      - alert: ForecastsOff
+        expr: max by (target) (commerce_forecast_error_hours) > 24
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "Forecasts of {{ $labels.target }} miss by {{ $value | humanize }} hours on average"
+          action: "Run the learning job, which only replaces the model by a better one."

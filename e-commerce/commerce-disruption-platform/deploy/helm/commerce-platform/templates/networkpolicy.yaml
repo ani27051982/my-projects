@@ -1,6 +1,6 @@
 {{/* Author: Animesh Kumar Dubey */}}
 {{- if .Values.networkPolicy.enabled }}
-# Deny all ingress to this release's pods unless another policy below allows it.
+# Nothing may reach this release's pods, except what the policies below allow.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -11,12 +11,22 @@ spec:
   podSelector:
     matchLabels:
       {{- include "commerce-platform.releaseSelectorLabels" . | nindent 6 }}
-  policyTypes:
-    - Ingress
-{{- if .Values.apiJava.enabled }}
-{{- $ctx := dict "root" $ "component" "api-java" }}
+  policyTypes: [Ingress]
+{{- /* Who may call whom: component, port, callers inside the release. */}}
+{{- $agents := list "agent-service" "investigation-worker" "evaluation" }}
+{{- $doors := list
+  (dict "to" "gateway" "port" 8088 "public" true)
+  (dict "to" "api-java" "port" 8080 "from" (list "gateway"))
+  (dict "to" "frontend" "port" 8080 "from" (list "gateway"))
+  (dict "to" "agent-service" "port" 8000 "from" (list "api-java"))
+  (dict "to" "ai-gateway" "port" 1975 "from" $agents "off" (ne .Values.aiGateway.mode "standalone"))
+  (dict "to" "reference-model" "port" 8000 "from" (list "ai-gateway") "off" (not .Values.referenceModel.enabled))
+  (dict "to" "vllm" "port" 8000 "from" (list "investigation-worker" "evaluation") "off" (not .Values.vllm.enabled))
+  (dict "to" "mlflow" "port" 5000 "from" (concat $agents (list "learning" "vllm")) "off" (not .Values.mlflow.enabled)) }}
+{{- range $door := $doors }}
+{{- if not $door.off }}
+{{- $ctx := dict "root" $ "component" $door.to }}
 ---
-# api-java is the public API: port 8080 is open to any source.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -27,108 +37,19 @@ spec:
   podSelector:
     matchLabels:
       {{- include "commerce-platform.selectorLabels" $ctx | nindent 6 }}
-  policyTypes:
-    - Ingress
-  ingress:
-    - ports:
-        - protocol: TCP
-          port: 8080
-{{- end }}
-{{- if .Values.agentService.enabled }}
-{{- $ctx := dict "root" $ "component" "agent-service" }}
----
-# agent-service is private: only api-java pods of this release may reach port 8000.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ include "commerce-platform.componentName" $ctx }}
-  labels:
-    {{- include "commerce-platform.componentLabels" $ctx | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels:
-      {{- include "commerce-platform.selectorLabels" $ctx | nindent 6 }}
-  policyTypes:
-    - Ingress
+  policyTypes: [Ingress]
   ingress:
     - from:
+        {{- if $door.public }}
+        {{- toYaml $.Values.networkPolicy.ingressFrom | nindent 8 }}
+        {{- end }}
+        {{- range $caller := $door.from }}
         - podSelector:
             matchLabels:
-              {{- include "commerce-platform.selectorLabels" (dict "root" $ "component" "api-java") | nindent 14 }}
+              {{- include "commerce-platform.selectorLabels" (dict "root" $ "component" $caller) | nindent 14 }}
+        {{- end }}
       ports:
-        - protocol: TCP
-          port: 8000
+        - {protocol: TCP, port: {{ $door.port }}}
 {{- end }}
-{{- if .Values.vllm.enabled }}
-{{- $ctx := dict "root" $ "component" "vllm" }}
----
-# vLLM is private: only agent-service pods of this release may reach port 8000.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ include "commerce-platform.componentName" $ctx }}
-  labels:
-    {{- include "commerce-platform.componentLabels" $ctx | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels:
-      {{- include "commerce-platform.selectorLabels" $ctx | nindent 6 }}
-  policyTypes:
-    - Ingress
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              {{- include "commerce-platform.selectorLabels" (dict "root" $ "component" "agent-service") | nindent 14 }}
-      ports:
-        - protocol: TCP
-          port: 8000
-{{- end }}
-{{- if .Values.mlflow.enabled }}
-{{- $ctx := dict "root" $ "component" "mlflow" }}
----
-# MLflow is private: only agent-service pods of this release may reach port 5000. Use
-# kubectl port-forward for the UI and for logging models from your machine.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ include "commerce-platform.componentName" $ctx }}
-  labels:
-    {{- include "commerce-platform.componentLabels" $ctx | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels:
-      {{- include "commerce-platform.selectorLabels" $ctx | nindent 6 }}
-  policyTypes:
-    - Ingress
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              {{- include "commerce-platform.selectorLabels" (dict "root" $ "component" "agent-service") | nindent 14 }}
-      ports:
-        - protocol: TCP
-          port: 5000
-{{- end }}
-{{- if .Values.frontend.enabled }}
-{{- $ctx := dict "root" $ "component" "frontend" }}
----
-# The console's static files on port 80 are open to any source.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ include "commerce-platform.componentName" $ctx }}
-  labels:
-    {{- include "commerce-platform.componentLabels" $ctx | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels:
-      {{- include "commerce-platform.selectorLabels" $ctx | nindent 6 }}
-  policyTypes:
-    - Ingress
-  ingress:
-    - ports:
-        - protocol: TCP
-          port: 80
 {{- end }}
 {{- end }}

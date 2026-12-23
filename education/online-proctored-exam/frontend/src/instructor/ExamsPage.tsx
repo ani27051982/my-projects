@@ -1,7 +1,7 @@
 // Author: Animesh Kumar Dubey
 import type { ExamSummary } from '../api/types';
 import { LoadState, Message } from '../components/Message';
-import { plural } from '../lib/format';
+import { plural, windowText } from '../lib/format';
 import { goTo } from '../lib/useHashRoute';
 import { useAction } from '../lib/useAction';
 import { useLoad } from '../lib/useLoad';
@@ -17,7 +17,10 @@ export function ExamsPage() {
           <h1>Exams</h1>
           <p className="lead">Write a draft, check it, then publish it for your students.</p>
         </div>
-        <button type="button" className="button button-primary" onClick={() => goTo('new')}>New exam</button>
+        <div className="button-row">
+          <button type="button" className="button" onClick={() => goTo('banks')}>Question banks</button>
+          <button type="button" className="button button-primary" onClick={() => goTo('new')}>New exam</button>
+        </div>
       </header>
       <LoadState loading={exams.loading && !exams.data} error={exams.error} onRetry={() => void exams.reload()} />
       {exams.data?.length === 0 && <p className="card empty">There are no exams yet.</p>}
@@ -32,6 +35,7 @@ function ExamRow({ exam, onChanged }: { exam: ExamSummary; onChanged: () => Prom
   const api = useApi();
   const { busy, error, run } = useAction();
   const published = exam.status === 'published';
+  const dates = windowText(exam.opens_at, exam.closes_at);
   const publish = () => run(async () => {
     await api.publishExam(exam.exam_id);
     await onChanged();
@@ -46,6 +50,7 @@ function ExamRow({ exam, onChanged }: { exam: ExamSummary; onChanged: () => Prom
           <span>{plural(exam.max_attempts, 'attempt')}</span>
           <span>{exam.proctored ? 'Proctored' : 'Not proctored'}</span>
         </p>
+        {dates && <p className="muted">{dates}</p>}
         <Message tone="error">{error}</Message>
       </div>
       <div className="button-row">

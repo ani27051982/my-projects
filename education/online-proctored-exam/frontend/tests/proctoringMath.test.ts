@@ -31,6 +31,10 @@ describe('face geometry', () => {
     expect(direction.vertical).toBeCloseTo(-14.9, 0);
   });
 
+  it('takes an empty matrix as looking straight ahead', () => {
+    expect(headDirection([])).toEqual({ horizontal: 0, vertical: 0 });
+  });
+
   it('adds the eyes, so a turned head with eyes on the screen is not away', () => {
     const eyesLeft = { eyeLookOutLeft: 0.8, eyeLookInRight: 0.8 };
     const eyesRight = { eyeLookOutRight: 0.8, eyeLookInLeft: 0.8 };
@@ -172,6 +176,14 @@ describe('typing rhythm', () => {
     expect(rhythm.shift()).toBe(10);
   });
 
+  it('says nothing about a change until enough new presses are in', () => {
+    const rhythm = new TypingRhythm();
+    const at = type(rhythm, 160, 180, 90, 0);
+    type(rhythm, 25, 1_500, 900, at);
+    expect(rhythm.learning).toBe(false);
+    expect(rhythm.shift()).toBe(0);
+  });
+
   it('counts active typing but not pauses, and forgets releases lost in a pause', () => {
     const rhythm = new TypingRhythm();
     expect([0, 200, 400, 9_000, 9_100].map((at) => rhythm.press(at))).toEqual([0, 0.2, 0.2, 0, 0.1]);
@@ -213,6 +225,15 @@ describe('window aggregator', () => {
     windows.returnToPage(18_000);
     expect(windows.close(30_000)[0]).toMatchObject({ focus_loss_count: 0, focus_away_seconds: 3 });
     expect(windows.close(45_000)[0]).toMatchObject({ focus_away_seconds: 0 });
+  });
+
+  it('ignores a return without a leave', () => {
+    const windows = start();
+    windows.returnToPage(5_000);
+    windows.leavePage(10_000);
+    windows.returnToPage(12_000);
+    windows.returnToPage(14_000);
+    expect(windows.close(15_000)[0]).toMatchObject({ focus_loss_count: 1, focus_away_seconds: 2 });
   });
 
   it('reports a long sleep in pieces of at most a minute, and not for ever', () => {

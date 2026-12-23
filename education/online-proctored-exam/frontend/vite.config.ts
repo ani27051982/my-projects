@@ -24,15 +24,15 @@ function runtimeConfig(): Plugin {
 
 const apiProxy = {
   '/api/v1/': {
-    target: process.env.EXAM_API_UPSTREAM ?? 'http://localhost:8000',
+    // The gateway of the running platform.
+    target: process.env.GATEWAY_URL ?? 'http://localhost:5173',
     changeOrigin: true,
-    rewrite: (path: string) => path.replace(/^\/api/, ''),
   },
 };
 
 export default defineConfig({
   plugins: [react(), runtimeConfig()],
-  server: { port: 5173, proxy: apiProxy },
+  server: { port: 5174, proxy: apiProxy },
   preview: { port: 4173, proxy: apiProxy },
   worker: { format: 'es' },
   // The content security policy allows fonts and scripts from files only, never from data: URLs.
@@ -47,8 +47,8 @@ export default defineConfig({
       provider: 'v8',
       include: ['src/**/*.{ts,tsx}'],
       exclude: ['src/main.tsx', 'src/vite-env.d.ts', 'src/api/types.ts'],
-      reporter: ['text', 'json-summary', 'html'],
-      thresholds: { lines: 90 },
+      reporter: ['text', 'json-summary', 'json', 'html'],
+      thresholds: { lines: 99, branches: 99, statements: 99, functions: 99 },
     },
   },
 });

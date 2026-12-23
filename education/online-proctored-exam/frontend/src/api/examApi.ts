@@ -2,7 +2,7 @@
 import { orNull, type Http } from './http';
 import type {
   Accommodation, AppealOutcome, Attempt, AttemptForMarking, CaseStatus, ConsentChoices, Exam, ExamSummary,
-  NewExam, NewMark, Outcome, PolicyPassage, ProctoringNotice, ProctorSession, ProctorWindow, Result, ReviewCase,
+  NewExam, NewMark, NewQuestionBank, Outcome, PolicyPassage, ProctoringNotice, ProctorSession, ProctorWindow, QuestionBank, QuestionBankSummary, Result, ReviewCase,
   ReviewCaseDetail, StudentReview,
 } from './types';
 
@@ -21,6 +21,14 @@ export function createExamApi(http: Http) {
     listAccommodations: (examId: string) => http<Accommodation[]>(`/v1/exams/${id(examId)}/accommodations`),
     saveAccommodation: (examId: string, { student_id, ...settings }: Accommodation) =>
       http<Accommodation>(`/v1/exams/${id(examId)}/accommodations/${id(student_id)}`, { method: 'PUT', body: settings }),
+
+    listBanks: () => http<QuestionBankSummary[]>('/v1/question-banks'),
+    getBank: (bankId: string) => http<QuestionBank>(`/v1/question-banks/${id(bankId)}`),
+    createBank: (bank: NewQuestionBank) => http<QuestionBank>('/v1/question-banks', { method: 'POST', body: bank }),
+    /** Refused with 409 when someone else saved the bank after this version was loaded. */
+    replaceBank: (bankId: string, version: number, bank: NewQuestionBank) =>
+      http<QuestionBank>(`/v1/question-banks/${id(bankId)}`, { method: 'PUT', body: { version, ...bank } }),
+    deleteBank: (bankId: string) => http<void>(`/v1/question-banks/${id(bankId)}`, { method: 'DELETE' }),
 
     startAttempt: (examId: string, idempotencyKey: string) =>
       http<Attempt>(`/v1/exams/${id(examId)}/attempts`, {

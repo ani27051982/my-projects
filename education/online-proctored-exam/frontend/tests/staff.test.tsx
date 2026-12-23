@@ -1,5 +1,5 @@
 // Author: Animesh Kumar Dubey
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import type { ProctorWindow, ReviewCaseDetail } from '../src/api/types';
@@ -17,16 +17,16 @@ describe('exam draft', () => {
     const draft = emptyDraft();
     const [question] = draft.questions;
     const key = question!.key;
-    expect(checkDraft({ ...draft, duration: '0', attempts: '11', questions: [{ ...question!, points: 'x' }] })).toMatchObject({
+    expect(checkDraft({ ...draft, duration: '0', attempts: '11', questions: [{ ...question!, points: 'x' }] }, [])).toMatchObject({
       title: expect.any(String), duration: expect.any(String), attempts: expect.any(String),
       [`${key}.prompt`]: expect.any(String), [`${key}.points`]: expect.any(String), [`${key}.options`]: expect.stringContaining('at least two'),
     });
     const options = (texts: string[], correct: number | null) =>
-      checkDraft({ ...draft, title: 'T', questions: [{ ...question!, prompt: 'P', options: texts, correct }] })[`${key}.options`];
+      checkDraft({ ...draft, title: 'T', questions: [{ ...question!, prompt: 'P', options: texts, correct }] }, [])[`${key}.options`];
     expect(options(['A', 'A '], 0)).toContain('the same');
     expect(options(['A', 'B'], null)).toContain('Choose');
     expect(options(['A', 'B'], 1)).toBeUndefined();
-    expect(checkDraft({ ...draft, title: 'T', questions: [] }).questions).toBeDefined();
+    expect(checkDraft({ ...draft, title: 'T', questions: [] }, []).questions).toBeDefined();
   });
 
   it('turns a copied exam back into the contract shape', () => {
@@ -37,7 +37,146 @@ describe('exam draft', () => {
         { id: 'q-1', prompt: 'Pick one', type: 'multiple_choice', options: ['Red', 'Blue'], correct_option: 'Blue', points: 1 },
         { id: 'q-2', prompt: 'Explain why', type: 'short_text', options: [], points: 3 },
       ],
+      draws: [], shuffle_questions: false, shuffle_options: false, opens_at: null, closes_at: null,
     });
+  });
+
+  it('never picks a correct option on its own', () => {
+    const [question] = toNewExam({ ...emptyDraft(), title: 'T' }).questions;
+    expect(question).toMatchObject({ type: 'multiple_choice', options: ['', ''] });
+    expect(question?.correct_option).toBeUndefined();
+  });
+
+  it('copies which banks an exam drew from, and not the questions it got from them', () => {
+    const drawn = { ...exam.questions[0]!, id: 'b-1_q-1', bank_id: 'b-1' };
+    const copy = toNewExam(draftFrom({ ...exam, questions: [exam.questions[1]!, drawn], draws: [{ bank_id: 'b-1', count: 3 }], shuffle_options: true, description: null }));
+    expect(copy.questions.map(({ prompt }) => prompt)).toEqual(['Explain why']);
+    expect(copy).toMatchObject({ draws: [{ bank_id: 'b-1', count: 3 }], shuffle_options: true, description: '' });
+  });
+
+  it('checks dates and selections from question banks', () => {
+    const banks = [bank, { ...bank, bank_id: 'b-2', points: null }];
+    const errorsOf = (draws: [string, string][], dates = {}) => {
+      const list = draws.map(([bankId, count], index) => ({ key: `d${index}`, bankId, count }));
+      return checkDraft({ ...emptyDraft(), title: 'T', questions: [], draws: list, ...dates }, banks);
+    };
+    expect(errorsOf([['b-1', '4']])).toEqual({});
+    expect(errorsOf([['', '201']])).toEqual({ 'd0.bank': 'Choose a question bank.', 'd0.count': 'Use a whole number from 1 to 200.' });
+    expect(errorsOf([['b-1', '5']])['d0.count']).toBe('Use a whole number from 1 to 4.');
+    expect(errorsOf([['b-1', '1'], ['b-1', '1']])['d1.bank']).toContain('used once');
+    expect(errorsOf([['b-2', '1']])['d0.bank']).toContain('same points');
+    expect(errorsOf([['b-1', '1']], { opens: '2026-12-24T10:00', closes: '2026-12-24T09:00' }).closes).toBeDefined();
+    expect(errorsOf([['b-1', '1']], { opens: '2026-12-24T10:00', closes: '2026-12-24T11:00' })).toEqual({});
+  });
+});
+
+const bank = {
+  bank_id: 'b-1', name: 'Networks pool', description: 'Layers', question_count: 4, points: 2, version: 3, updated_at: '2026-12-20T10:00:00Z',
+};
+
+describe('question banks', () => {
+  it('writes one, changes it and deletes it after a question', async () => {
+    const banks: object[] = [];
+    const server = fakeServer({
+      'GET /v1/question-banks': () => banks,
+      'POST /v1/question-banks': ({ body }: Call) => { banks.push({ ...bank, name: body.name }); return new Answer(201, body); },
+      'GET /v1/question-banks/b-1': { ...bank, description: null, questions: [{ ...exam.questions[0]!, correct_option: 'Red' }, exam.questions[1]!] },
+      'PUT /v1/question-banks/b-1': ({ body }: Call) => body,
+      'DELETE /v1/question-banks/b-1': () => { banks.length = 0; return new Answer(204); },
+      'GET /v1/exams': [],
+    });
+    renderAs('instructor-1', <InstructorWorkspace />);
+    await user.click(await screen.findByRole('button', { name: 'Question banks' }));
+    expect(await screen.findByText('There are no question banks yet.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'New question bank' }));
+    await user.click(await screen.findByRole('button', { name: 'Remove question 1' }));
+    await user.click(screen.getByRole('button', { name: 'Save question bank' }));
+    expect(screen.getByLabelText('Name')).toHaveFocus();
+    expect(screen.getByText('Add at least one question.')).toBeInTheDocument();
+    await user.type(screen.getByLabelText('Name'), 'Networks pool');
+    await user.type(screen.getByLabelText('Description'), 'Layers');
+    await user.click(screen.getByRole('button', { name: 'Add short text question' }));
+    await user.type(screen.getByLabelText('Question'), 'Why?');
+    await user.click(screen.getByRole('button', { name: 'Save question bank' }));
+
+    expect(await screen.findByText('2 points each')).toBeInTheDocument();
+    expect(server.sent('POST /v1/question-banks')[0]?.body).toEqual({
+      name: 'Networks pool', description: 'Layers', questions: [{ id: 'q-1', prompt: 'Why?', type: 'short_text', options: [], points: 1 }],
+    });
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    expect(await screen.findByLabelText('Option 1 is correct')).toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Save question bank' }));
+    await screen.findByText('2 points each');
+    expect(server.sent('PUT /v1/question-banks/b-1')[0]?.body).toMatchObject({ version: 3, name: 'Networks pool', description: '' });
+
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await user.click(screen.getByRole('button', { name: 'Keep it' }));
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await user.keyboard('{Escape}');
+    screen.queryByRole('dialog')?.dispatchEvent(new Event('cancel', { cancelable: true }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await user.click(screen.getByRole('button', { name: 'Delete question bank' }));
+    expect(await screen.findByText('There are no question banks yet.')).toBeInTheDocument();
+  });
+
+  it('says when a bank has different points, and lets a failed load be tried again', async () => {
+    let up = false;
+    fakeServer({ 'GET /v1/question-banks': () => (up ? [{ ...bank, points: null, description: null }] : refuse(503, 'BUSY', 'busy')), 'GET /v1/question-banks/b-1': () => refuse(404, 'NOT_FOUND', 'question bank not found') });
+    window.location.hash = '/banks';
+    renderAs('instructor-1', <InstructorWorkspace />);
+    await user.click(await screen.findByRole('button', { name: 'Try again' }));
+    up = true;
+    await user.click(await screen.findByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText(/can't draw from it/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    expect(await screen.findByText('Question bank not found.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Question bank not found.')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Name')).not.toBeInTheDocument();
+  });
+
+  it('lets an exam draw from a bank, mix the order and open for a while', async () => {
+    const server = fakeServer({ 'GET /v1/question-banks': [bank, { ...bank, bank_id: 'b-2', name: 'Other' }], 'POST /v1/exams': ({ body }: Call) => body, 'GET /v1/exams': [] });
+    window.location.hash = '/new';
+    renderAs('instructor-1', <InstructorWorkspace />);
+    await user.type(await screen.findByLabelText('Title'), 'Drawn');
+    await user.click(screen.getByRole('button', { name: 'Remove question 1' }));
+    await user.click(screen.getByRole('button', { name: 'Draw from a question bank' }));
+    await user.click(screen.getByRole('button', { name: 'Draw from a question bank' }));
+    expect(screen.queryByRole('button', { name: 'Draw from a question bank' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Remove selection 2' }));
+    await user.click(screen.getByRole('button', { name: 'Save draft' }));
+    expect(screen.getByLabelText('Question bank')).toHaveAccessibleDescription('Choose a question bank.');
+    await user.selectOptions(screen.getByLabelText('Question bank'), 'b-1');
+    await user.clear(screen.getByLabelText('Questions per student'));
+    await user.type(screen.getByLabelText('Questions per student'), '3');
+    await user.click(screen.getByRole('switch', { name: /Mix the questions/ }));
+    await user.click(screen.getByRole('switch', { name: /Mix the options/ }));
+    fireEvent.change(screen.getByLabelText('Can be started from'), { target: { value: '2027-01-10T09:00' } });
+    fireEvent.change(screen.getByLabelText('Last moment to start'), { target: { value: '2027-01-10T10:30' } });
+    await user.click(screen.getByRole('button', { name: 'Save draft' }));
+    await screen.findByText('There are no exams yet.');
+    expect(server.sent('POST /v1/exams')[0]?.body).toMatchObject({
+      questions: [], draws: [{ bank_id: 'b-1', count: 3 }], shuffle_questions: true, shuffle_options: true,
+      opens_at: new Date('2027-01-10T09:00').toISOString(), closes_at: new Date('2027-01-10T10:30').toISOString(),
+    });
+  });
+
+  it('changes one selection and leaves the others alone', async () => {
+    fakeServer({ 'GET /v1/question-banks': [bank, { ...bank, bank_id: 'b-2', name: 'Other' }] });
+    window.location.hash = '/new';
+    renderAs('instructor-1', <InstructorWorkspace />);
+    await user.click(await screen.findByRole('button', { name: 'Draw from a question bank' }));
+    await user.click(screen.getByRole('button', { name: 'Draw from a question bank' }));
+    const [first, second] = [1, 2].map((number) => within(screen.getByRole('group', { name: `Selection ${number}` })));
+    await user.selectOptions(first!.getByLabelText('Question bank'), 'b-1');
+    await user.selectOptions(second!.getByLabelText('Question bank'), 'b-2');
+    await user.clear(second!.getByLabelText('Questions per student'));
+    await user.type(second!.getByLabelText('Questions per student'), '2');
+    expect(first!.getByLabelText('Question bank')).toHaveValue('b-1');
+    expect(first!.getByLabelText('Questions per student')).toHaveValue('5');
+    expect(second!.getByLabelText('Question bank')).toHaveValue('b-2');
   });
 });
 
@@ -46,6 +185,7 @@ describe('instructor', () => {
     const exams: object[] = [];
     const server = fakeServer({
       'GET /v1/exams': () => exams,
+      'GET /v1/question-banks': [],
       'POST /v1/exams': ({ body }: Call) => { exams.push({ ...summary, ...body, status: 'draft' }); return new Answer(201, body); },
       'POST /v1/exams/e-1/publish': () => { Object.assign(exams[0]!, { status: 'published' }); return exams[0]; },
     });
@@ -89,7 +229,67 @@ describe('instructor', () => {
         { id: 'q-1', prompt: 'Which layer?', type: 'multiple_choice', options: ['Two', 'Three'], correct_option: 'Three', points: 1 },
         { id: 'q-2', prompt: 'Why?', type: 'short_text', options: [], points: 4 },
       ],
+      draws: [], shuffle_questions: false, shuffle_options: false, opens_at: null, closes_at: null,
     });
+  });
+
+  it('keeps the correct option marked while others go, and forgets it when it goes itself', async () => {
+    fakeServer({ 'GET /v1/question-banks': [] });
+    window.location.hash = '/new';
+    renderAs('instructor-1', <InstructorWorkspace />);
+    await user.click(await screen.findByRole('button', { name: 'Add option' }));
+    await user.click(screen.getByRole('button', { name: 'Add option' }));
+    for (const [index, text] of ['A', 'B', 'C', 'D'].entries()) await user.type(screen.getByLabelText(`Option ${index + 1}`), text);
+    await user.click(screen.getByLabelText('Option 2 is correct'));
+    await user.click(screen.getByRole('button', { name: 'Remove option 4' }));
+    expect(screen.getByLabelText('Option 2 is correct')).toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Remove option 2' }));
+    expect(screen.getByLabelText('Option 2')).toHaveValue('C');
+    for (const radio of screen.getAllByRole('radio')) expect(radio).not.toBeChecked();
+  });
+
+  it('leads from an exam to its marking and its accommodations', async () => {
+    fakeServer({
+      'GET /v1/exams': [summary], 'GET /v1/exams/e-1': exam, 'GET /v1/exams/e-1/attempts': [], 'GET /v1/exams/e-1/accommodations': [],
+    });
+    renderAs('instructor-1', <InstructorWorkspace />);
+    await user.click(await screen.findByRole('button', { name: 'Mark answers' }));
+    expect(await screen.findByRole('heading', { name: 'Mark Safe saving' })).toBeInTheDocument();
+    expect(screen.getByText('No attempt has been submitted yet.')).toBeInTheDocument();
+    await user.click(screen.getByRole('link', { name: 'All exams' }));
+    await user.click(await screen.findByRole('button', { name: 'Accommodations' }));
+    expect(await screen.findByRole('heading', { name: 'Accommodations for Safe saving' })).toBeInTheDocument();
+    expect(screen.getByText('None yet.')).toBeInTheDocument();
+  });
+
+  it('asks for marks only on the questions each student had', async () => {
+    const written = ['q-2', 'q-3'].map((id) => ({ ...exam.questions[1]!, id, prompt: `Essay ${id}` }));
+    const paper = (student_id: string, question_ids: string[]) =>
+      ({ ...attemptWith({ attempt_id: `of-${student_id}`, student_id, question_ids, status: 'submitted' }), marks: [] });
+    fakeServer({
+      'GET /v1/exams/e-1': { ...exam, questions: [exam.questions[0]!, ...written] },
+      'GET /v1/exams/e-1/attempts': [paper('ana', ['q-1', 'q-2']), paper('ben', ['q-3']), paper('from-before-banks', [])],
+    });
+    window.location.hash = '/marking/e-1';
+    renderAs('instructor-1', <InstructorWorkspace />);
+    const toMark = async (student: string) => {
+      const paperOf = within(await screen.findByRole('region', { name: `${student}, attempt 1` }));
+      return paperOf.getAllByRole('heading', { level: 3 }).map(({ textContent }) => textContent);
+    };
+    expect(await toMark('ana')).toEqual(['Essay q-2']);
+    expect(await toMark('ben')).toEqual(['Essay q-3']);
+    expect(await toMark('from-before-banks')).toEqual(['Essay q-2', 'Essay q-3']);
+  });
+
+  it('says when an exam has nothing to mark by hand', async () => {
+    fakeServer({
+      'GET /v1/exams/e-1': { ...exam, questions: [exam.questions[0]!] },
+      'GET /v1/exams/e-1/attempts': [{ ...attemptWith({ status: 'submitted' }), marks: [] }],
+    });
+    window.location.hash = '/marking/e-1';
+    renderAs('instructor-1', <InstructorWorkspace />);
+    expect(await screen.findByText('This exam has no short text questions.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save mark' })).toBeNull();
   });
 
   it('marks short answers and refuses too many points', async () => {
@@ -145,8 +345,24 @@ describe('instructor', () => {
     expect(server.sent('PUT /v1/exams/e-1/accommodations/student-2')[0]?.body).toEqual({ extra_time_percent: 50, disabled_signals: ['camera'] });
   });
 
+  it('refuses more extra time than the server takes, and names a student with nothing switched off', async () => {
+    const server = fakeServer({
+      'GET /v1/exams/e-1': exam,
+      'GET /v1/exams/e-1/accommodations': [{ student_id: 'student-1', extra_time_percent: 25, disabled_signals: [] }],
+    });
+    window.location.hash = '/accommodations/e-1';
+    renderAs('instructor-1', <InstructorWorkspace />);
+    expect(await screen.findByRole('row', { name: 'student-1 25% Nothing switched off' })).toBeInTheDocument();
+    await user.type(screen.getByLabelText('Student ID'), 'student-2');
+    await user.clear(screen.getByLabelText('Extra time in percent'));
+    await user.type(screen.getByLabelText('Extra time in percent'), '201');
+    await user.click(screen.getByRole('button', { name: 'Save accommodation' }));
+    expect(screen.getByLabelText('Extra time in percent')).toHaveAccessibleDescription('Use a whole number from 0 to 200.');
+    expect(server.calls.filter(({ method }) => method === 'PUT')).toHaveLength(0);
+  });
+
   it('copies an exam into a new draft', async () => {
-    fakeServer({ 'GET /v1/exams/e-1': exam });
+    fakeServer({ 'GET /v1/question-banks': [], 'GET /v1/exams/e-1': exam });
     window.location.hash = '/new/e-1';
     renderAs('instructor-1', <InstructorWorkspace />);
     expect(await screen.findByDisplayValue('Safe saving (copy)')).toBeInTheDocument();
@@ -197,6 +413,8 @@ describe('timeline model', () => {
     expect(cell('Voice heard')).toEqual({ level: null, text: 'No reading' });
     expect(cell('Several faces')?.level).toBe(0);
     expect(cell('Typing rhythm change')).toEqual({ level: 0, text: '0.5' });
+    const [silent] = toColumns([windowAt(0, { typing_seconds: 0 })]);
+    expect(silent?.cells.at(-1)).toEqual({ level: null, text: 'No reading' });
     expect([0, 0.01, 0.5, 1, 3].map(levelOf)).toEqual([0, 1, 2, 4, 4]);
   });
 });
@@ -258,6 +476,18 @@ describe('reviewer', () => {
     expect(document.body.textContent).not.toMatch(/cheat/i);
   });
 
+  it('says when the signals alone would not have asked for a review', async () => {
+    const low = reviewCase('1');
+    const risk = { ...low.risk!, score: 0.2, requires_human_review: false, reasons: [] };
+    fakeServer({ 'GET /v1/reviews/1': { ...low, source: 'manual', risk } });
+    window.location.hash = '/case/1';
+    renderAs('reviewer-1', <ReviewerWorkspace />);
+    expect(await screen.findByText(
+      'The score is 0.20 of 1, below the review line of 0.60. The signals alone would not have asked for a review.',
+    )).toBeInTheDocument();
+    expect(screen.getByText('Nothing.')).toBeInTheDocument();
+  });
+
   it('keeps a separate unfinished decision for every case', async () => {
     fakeServer({
       'GET /v1/reviews?status=open': [reviewCase('1'), reviewCase('2')],
@@ -287,6 +517,10 @@ describe('reviewer', () => {
     await user.click(screen.getByRole('radio', { name: /An exam rule was broken/ }));
     await user.click(screen.getByRole('button', { name: 'Record decision' }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Go back' }));
+    expect(server.sent('PUT /v1/reviews/1/decision')).toHaveLength(0);
+    await user.click(screen.getByRole('button', { name: 'Record decision' }));
+    fireEvent(screen.getByRole('dialog'), new Event('cancel', { cancelable: true }));
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(server.sent('PUT /v1/reviews/1/decision')).toHaveLength(0);
     await user.click(screen.getByRole('button', { name: 'Record decision' }));
     await user.click(screen.getByRole('button', { name: 'Yes, record it' }));

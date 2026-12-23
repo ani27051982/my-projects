@@ -48,7 +48,8 @@ export function renderAs(userId: string, ui: ReactNode) {
 
 export const exam: Exam = {
   exam_id: 'e-1', title: 'Safe saving', description: 'Two questions', duration_minutes: 30, max_attempts: 1,
-  proctored: false, status: 'published', version: 1, published_at: '2026-12-01T09:00:00Z',
+  proctored: false, status: 'published', version: 1, published_at: '2026-12-01T09:00:00Z', question_count: 2,
+  opens_at: null, closes_at: null, draws: [], shuffle_questions: false, shuffle_options: false,
   questions: [
     { id: 'q-1', prompt: 'Pick one', type: 'multiple_choice', options: ['Red', 'Blue'], points: 1 },
     { id: 'q-2', prompt: 'Explain why', type: 'short_text', options: [], points: 3 },
@@ -56,13 +57,15 @@ export const exam: Exam = {
 };
 export const summary: ExamSummary = {
   exam_id: 'e-1', title: 'Safe saving', description: 'Two questions', duration_minutes: 30, max_attempts: 1,
-  proctored: false, question_count: 2, status: 'published', version: 1,
+  proctored: false, question_count: 2, opens_at: null, closes_at: null, status: 'published', version: 1,
+  server_time: '2026-12-22T10:00:00Z',
 };
 
 export function attemptWith(changes: Partial<Attempt> = {}): Attempt {
   return {
     attempt_id: 'a-1', exam_id: 'e-1', exam_version: 1, attempt_number: 1, student_id: 'student-1',
     status: 'in_progress', submit_reason: null, sequence: 0, answers: {},
+    question_ids: ['q-1', 'q-2'], questions: exam.questions,
     created_at: '2026-12-22T10:00:00Z', expires_at: '2026-12-22T10:30:00Z', submitted_at: null,
     server_time: '2026-12-22T10:00:00Z', ...changes,
   };

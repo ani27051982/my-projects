@@ -31,6 +31,15 @@ it('switches the workspace with the demo user and remembers the choice', async (
   expect(audit.violations).toEqual([]);
 });
 
+it('says so when the server refuses the demo user', async () => {
+  const refused = JSON.stringify({ error: { code: 'UNAUTHENTICATED', message: 'sign in first' } });
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => (
+    url === '/config.json' ? new Response(JSON.stringify({ auth_mode: 'local' })) : new Response(refused, { status: 401 }))));
+  render(<App />);
+  expect(await screen.findByRole('alert')).toHaveTextContent('Sign in first.');
+  expect(screen.getByLabelText('Demo user')).toHaveValue('student-1');
+});
+
 it('stops with a clear message when the settings cannot be read', async () => {
   serve(null);
   render(<App />);

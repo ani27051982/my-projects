@@ -156,4 +156,45 @@ describe('answer saver', () => {
     expect(onAttempt).not.toHaveBeenCalled();
     expect(drafts.read()).toEqual({ 'q-2': 'unmounting' });
   });
+
+  it('does not retry a save that fails after it was closed', async () => {
+    const { saver, save, states, drafts } = setUp();
+    let fail: (error: Error) => void = () => undefined;
+    save.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    saver.edit('q-2', 'leaving');
+    const flushed = saver.flush();
+    saver.close();
+    await expect(flushed).resolves.toBe(false);
+    const before = states.length;
+    fail(new NetworkError());
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(states).toHaveLength(before);
+    expect(drafts.read()).toEqual({ 'q-2': 'leaving' });
+  });
+
+  it('sends newer text although the older one was refused', async () => {
+    const { saver, save, states, phase } = setUp();
+    let refuse: (error: Error) => void = () => undefined;
+    save.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
+    saver.edit('q-2', 'too long');
+    await vi.advanceTimersByTimeAsync(800);
+    saver.edit('q-2', 'short');
+    refuse(new ApiError(400, 'INVALID_REQUEST', 'answer is too long'));
+    await vi.advanceTimersByTimeAsync(800);
+    expect(save).toHaveBeenLastCalledWith('q-2', 'short', 2);
+    expect(phase()).toBe('saved');
+    expect(states.every(({ rejected }) => Object.keys(rejected).length === 0)).toBe(true);
+  });
+
+  it('keeps refused text in the drafts while other answers are saved', async () => {
+    const { saver, save, drafts } = setUp();
+    save.mockRejectedValueOnce(new ApiError(400, 'INVALID_REQUEST', 'answer is too long'));
+    saver.edit('q-2', 'too long');
+    await saver.flush();
+    saver.edit('q-1', 'Red');
+    expect(drafts.read()).toEqual({ 'q-2': 'too long', 'q-1': 'Red' });
+    await expect(saver.flush()).resolves.toBe(false);
+    expect(drafts.read()).toEqual({ 'q-2': 'too long' });
+  });
 });

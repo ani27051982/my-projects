@@ -49,6 +49,11 @@ describe('http', () => {
   });
 });
 
+it('treats an answer that breaks off as a lost connection', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, text: async () => { throw new TypeError('terminated'); } })));
+  await expect(createHttp(auth([]))('/v1/x')).rejects.toBeInstanceOf(NetworkError);
+});
+
 describe('config', () => {
   it('reads both modes and refuses an incomplete one', async () => {
     const answer = (body: unknown, ok = true) => vi.stubGlobal('fetch', vi.fn(async () => ({ ok, json: async () => body })));
@@ -112,6 +117,17 @@ describe('hooks', () => {
     await act(async () => { pending.b?.('new'); });
     expect(result.current.data).toBe('new');
   });
+
+  it('ignores a failure that arrives after the key changed', async () => {
+    const pending: Record<string, { resolve: (value: string) => void; reject: (error: Error) => void }> = {};
+    const load = (id: string) => new Promise<string>((resolve, reject) => { pending[id] = { resolve, reject }; });
+    const { result, rerender } = renderHook(({ id }) => useLoad(() => load(id), id), { initialProps: { id: 'a' } });
+    rerender({ id: 'b' });
+    await act(async () => { pending.a?.reject(new Error('too late')); });
+    expect(result.current).toMatchObject({ error: '', loading: true });
+    await act(async () => { pending.b?.resolve('new'); });
+    expect(result.current).toMatchObject({ data: 'new', error: '', loading: false });
+  });
 });
 
 describe('dialog', () => {
@@ -133,6 +149,8 @@ describe('dialog', () => {
     expect(screen.getByRole('button', { name: 'First' })).toHaveFocus();
     await user.tab({ shift: true });
     expect(screen.getByRole('button', { name: 'Last' })).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(screen.getByRole('button', { name: 'First' })).toHaveFocus();
     screen.getByRole('dialog', { name: 'Sure?' }).dispatchEvent(new Event('cancel', { cancelable: true }));
     expect(onClose).toHaveBeenCalledOnce();
     rerender(ui(false));

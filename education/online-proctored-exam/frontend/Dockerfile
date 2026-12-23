@@ -7,9 +7,12 @@ COPY . .
 # Also copies the MediaPipe runtime and downloads the face model, checked against a pinned SHA-256.
 RUN npm run build
 
-FROM nginxinc/nginx-unprivileged:1.27-alpine
-ENV EXAM_API_UPSTREAM=http://exam-api:8080 \
-    AUTH_MODE=local \
+# The slim image has nginx and little else, so there is less in it that can have a weakness.
+FROM nginxinc/nginx-unprivileged:1.31-alpine-slim
+USER root
+RUN apk upgrade --no-cache
+USER 101
+ENV AUTH_MODE=local \
     OIDC_AUTHORITY= \
     OIDC_CLIENT_ID=
 COPY nginx.conf.template /etc/nginx/templates/default.conf.template

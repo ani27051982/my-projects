@@ -1,4 +1,5 @@
 # Author: Animesh Kumar Dubey
+import ssl
 from pathlib import Path
 
 import pytest
@@ -43,6 +44,26 @@ def test_everything_can_be_set_from_the_environment():
         "http://qdrant:6333",
         "mini",
     )
+
+
+def test_kafka_is_open_locally_and_has_tls_and_a_login_elsewhere():
+    assert Settings().kafka_connection() == {
+        "bootstrap_servers": "localhost:9092",
+        "security_protocol": "PLAINTEXT",
+    }
+    settings = Settings.from_env(
+        {
+            "KAFKA_SECURITY_PROTOCOL": "SASL_SSL",
+            "KAFKA_SASL_USERNAME": "exam-ai",
+            "KAFKA_SASL_PASSWORD": "not-in-the-log",
+        }
+    )
+    connection = settings.kafka_connection()
+    assert connection["ssl_context"].verify_mode == ssl.CERT_REQUIRED
+    assert connection["sasl_mechanism"] == "SCRAM-SHA-512"
+    assert connection["sasl_plain_username"] == "exam-ai"
+    assert connection["sasl_plain_password"] == "not-in-the-log"
+    assert "not-in-the-log" not in repr(settings)
 
 
 def test_signals_cannot_be_kept_for_no_time_at_all():

@@ -48,7 +48,9 @@ def features_event(event_id="event-1", **changes) -> dict:
 
 def record(value, offset=0):
     raw = json.dumps(value).encode() if isinstance(value, dict) else value
-    return SimpleNamespace(topic=INPUT_TOPIC, partition=0, offset=offset, key=b"k", value=raw)
+    return SimpleNamespace(
+        topic=INPUT_TOPIC, partition=0, offset=offset, key=b"k", value=raw, headers=()
+    )
 
 
 class FakeCollection:
@@ -163,7 +165,7 @@ class FakeProducer:
     async def stop(self):
         pass
 
-    async def send_and_wait(self, topic, value, key):
+    async def send_and_wait(self, topic, value, key, headers):
         if self.broker.publish_failures:
             self.broker.publish_failures -= 1
             raise KafkaConnectionError("not sent")

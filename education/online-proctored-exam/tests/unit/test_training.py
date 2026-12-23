@@ -10,7 +10,7 @@ from ai_risk import evaluation as ev
 from ai_risk import train as training
 from ai_risk.evaluation import Dataset, Scored
 from ai_risk.model import AdditiveModel, load_model
-from ai_risk.model_card import render_model_card
+from ai_risk.model_card import _percent, render_model_card
 from ai_risk.synthetic import simulate
 from tests.conftest import ROOT
 
@@ -205,3 +205,8 @@ def test_small_groups_are_shown_but_not_judged():
     assert gaps["size"] == 0
     assert math.isnan(gaps["other"])  # not judged, so the gate will not pass it
     assert "one" not in gaps
+
+
+def test_the_model_card_says_so_when_a_group_has_no_sessions():
+    assert _percent(None) == "no data"
+    assert _percent({"value": 0.5, "low": 0.4, "high": 0.6}) == "50.0% (40.0% to 60.0%)"

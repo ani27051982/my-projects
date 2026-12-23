@@ -11,7 +11,7 @@ from typing import Annotated, Any
 from fastapi import FastAPI, HTTPException, Query, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
-from ai_risk import metrics
+from ai_risk import metrics, telemetry
 from ai_risk.config import Settings
 from ai_risk.consumer import SignalRequest, SignalWorker, count_signal
 from ai_risk.model import build_signal, load_model, model_info
@@ -38,8 +38,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 task.cancel()
                 with suppress(asyncio.CancelledError):
                     await task
+            telemetry.shut_down()
 
-    app = FastAPI(title="Exam risk signal service", version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title="Exam risk signal service", version="0.3.0", lifespan=lifespan)
 
     @app.get("/health/live")
     def live() -> dict[str, str]:
@@ -86,6 +87,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail=str(error)) from error
         return {"passages": [asdict(passage) for passage in passages]}
 
+    telemetry.configure(app)
     return app
 
 

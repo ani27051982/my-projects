@@ -22,7 +22,7 @@ from pymongo import MongoClient, ReturnDocument
 from pymongo.collection import Collection
 from pymongo.errors import OperationFailure, PyMongoError
 
-from ai_risk import metrics
+from ai_risk import metrics, telemetry
 from ai_risk.config import Settings
 from ai_risk.features import Session, SignalName
 from ai_risk.model import RiskModel, build_signal
@@ -182,10 +182,10 @@ class SignalWorker:
             await asyncio.sleep(backoff(self._failures))
 
     async def _consume(self) -> None:
-        bootstrap = self.settings.kafka_bootstrap
+        connection = self.settings.kafka_connection()
         consumer = AIOKafkaConsumer(
             INPUT_TOPIC,
-            bootstrap_servers=bootstrap,
+            **connection,
             group_id=GROUP_ID,
             enable_auto_commit=False,
             auto_offset_reset="earliest",
@@ -193,7 +193,7 @@ class SignalWorker:
             retry_backoff_ms=KAFKA_RETRY_MS,
         )
         producer = AIOKafkaProducer(
-            bootstrap_servers=bootstrap,
+            **connection,
             enable_idempotence=True,
             retry_backoff_ms=KAFKA_RETRY_MS,
         )
@@ -219,7 +219,8 @@ class SignalWorker:
                 try:
                     for partition, messages in batches.items():
                         for message in messages:
-                            await self.handle(message, store, producer)
+                            with telemetry.message_span(message.topic, message.headers):
+                                await self.handle(message, store, producer)
                             await consumer.commit({partition: message.offset + 1})
                 except (CommitFailedError, IllegalStateError):
                     # The partition moved to another replica, which starts at the last commit.
@@ -255,7 +256,12 @@ class SignalWorker:
 
 
 async def publish(producer: AIOKafkaProducer, event: dict[str, Any], key: bytes | None) -> None:
-    await producer.send_and_wait(event["event_type"], json.dumps(event).encode(), key=key)
+    await producer.send_and_wait(
+        event["event_type"],
+        json.dumps(event).encode(),
+        key=key,
+        headers=telemetry.outgoing_headers(),
+    )
 
 
 def self_cancelled() -> bool:

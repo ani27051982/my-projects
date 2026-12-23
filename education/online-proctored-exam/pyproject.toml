@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "online-proctored-exam"
-version = "0.2.0"
+version = "0.3.0"
 description = "AI risk service of the online proctored examination platform"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -18,15 +18,19 @@ dependencies = [
   "numpy>=2.1,<3",
   "qdrant-client>=1.13,<2",
   "prometheus-client>=0.21,<1",
+  "opentelemetry-sdk>=1.46,<2",
+  "opentelemetry-exporter-otlp-proto-http>=1.46,<2",
+  "opentelemetry-instrumentation-fastapi>=0.67b0,<1",
+  "opentelemetry-instrumentation-logging>=0.67b0,<1",
 ]
 
 [project.optional-dependencies]
 ml = ["torch>=2.6,<3", "scikit-learn>=1.6,<2"]
 mlops = ["mlflow>=2.20,<4"]
 vector = ["sentence-transformers>=3.4,<6"]
-# The tests train a small model, so they need the ml extra too.
+# The tests train a small model and log it, so they need these extras too.
 test = [
-  "online-proctored-exam[ml]",
+  "online-proctored-exam[ml,mlops]",
   "pytest>=8.3,<9",
   "pytest-asyncio>=0.25,<1",
   "httpx>=0.28,<1",
@@ -54,10 +58,10 @@ markers = [
 
 [tool.coverage.run]
 branch = true
-source = ["ai_risk"]
+source = ["ai_risk", "lakehouse_logic"]
 
 [tool.coverage.report]
-fail_under = 90
+fail_under = 99
 show_missing = true
 exclude_also = ["if TYPE_CHECKING:", "if __name__ == .__main__.:"]
 

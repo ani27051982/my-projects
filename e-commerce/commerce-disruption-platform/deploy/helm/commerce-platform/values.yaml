@@ -1,7 +1,7 @@
 # Author: Animesh Kumar Dubey
 # Default values for the commerce-platform chart.
-# This file never holds real secrets. Datastores (Postgres, Redis, Qdrant, Kafka) and the
-# OIDC provider (Keycloak) are external to this chart: point the URLs below at them.
+# This file never holds real secrets. Datastores (Postgres, Redis, Qdrant, Kafka), the OIDC
+# provider (Keycloak) and the OpenTelemetry Collector are external: point the addresses at them.
 
 nameOverride: ""
 fullnameOverride: ""
@@ -10,11 +10,11 @@ fullnameOverride: ""
 imagePullSecrets: []
 
 # --- Secrets -------------------------------------------------------------------------------
-# Every pod reads its secret values from one Kubernetes Secret with these keys:
-#   DATABASE_PASSWORD  - Postgres password (api-java and agent-service)
-#   SERVICE_TOKEN      - shared token between api-java and agent-service
-#   OPENAI_API_KEY     - model provider key (agent-service; needed unless llmProvider=vllm and
-#                        embeddingProvider=huggingface)
+# One Kubernetes Secret with these keys:
+#   DATABASE_PASSWORD      - Postgres password
+#   SERVICE_CLIENT_SECRET  - the API's own account in Keycloak (client commerce-api)
+#   OPENAI_API_KEY         - read by the AI gateway only; the agents never hold it
+#   KAFKA_SASL_USERNAME, KAFKA_SASL_PASSWORD, REDIS_URL - only where the values below say so
 secrets:
   # Name of an existing Secret. When empty, "<release fullname>-secrets" is used.
   existingSecret: ""
@@ -23,7 +23,7 @@ secrets:
   create: false
   values:
     DATABASE_PASSWORD: ""
-    SERVICE_TOKEN: ""
+    SERVICE_CLIENT_SECRET: ""
     OPENAI_API_KEY: ""
 
 # --- Shared, non-secret configuration -------------------------------------------------------
@@ -33,284 +33,290 @@ config:
     port: 5432
     name: commerce
     user: commerce
+    sslMode: ""            # e.g. require, for the Python parts
   # Overrides the JDBC URL built from config.database (api-java).
   jdbcUrl: ""
   redisUrl: redis://redis:6379/0
   # Key in the Secret holding the whole Redis URL (for URLs with a password, e.g. Azure Managed
   # Redis). When set, REDIS_URL comes from the Secret and redisUrl is ignored.
   redisUrlSecretKey: ""
-  kafkaBootstrapServers: kafka:9092
-  qdrantUrl: http://qdrant:6333
+  kafka:
+    bootstrapServers: kafka:9092
+    # For the investigation worker. The API takes the same through apiJava.extraEnv.
+    securityProtocol: PLAINTEXT      # or SASL_SSL
+    saslMechanism: PLAIN             # or SCRAM-SHA-512, AWS_MSK_IAM, GCP_IAM
+    topicReplicas: 1                 # copies of each topic the API creates; 3 on several brokers
+    saslFromSecret: false            # KAFKA_SASL_USERNAME and KAFKA_SASL_PASSWORD from the Secret
   oidc:
     # Must equal the "iss" claim of the tokens browsers obtain.
     issuerUri: http://localhost:8081/realms/commerce
-    # In-cluster address for the signing keys. Empty means <issuerUri>/protocol/openid-connect/certs.
+    # In-cluster addresses. Empty means the standard Keycloak paths below issuerUri.
     jwkSetUri: ""
-  # OTLP endpoint, e.g. http://otel-collector:4318. Empty leaves tracing export unset.
+    tokenUri: ""
+  # OTLP endpoint for traces, metrics and logs, e.g. http://otel-collector:4318. Empty: none.
   otelExporterOtlpEndpoint: ""
 
-# --- api-java (Spring Boot public API) ------------------------------------------------------
-apiJava:
-  enabled: true
-  replicaCount: 1
-  image:
-    repository: commerce-api
-    tag: ""            # defaults to the chart appVersion
-    pullPolicy: IfNotPresent
-  service:
-    type: ClusterIP
-    port: 8080
-    annotations: {}
-  corsAllowedOrigins: http://localhost:3000
-  eventsEnabled: false
-  # Empty means the in-release agent service: http://<fullname>-agent-service:8000
-  agentServiceUrl: ""
-  javaToolOptions: ""
-  extraEnv: []
-  # Service account for the pods. With create=false and an empty name the namespace's default
-  # account is used. Cloud values set annotations for workload identity (IRSA, AKS, GKE).
-  serviceAccount:
-    create: false
-    name: ""
-    annotations: {}
-  # Extra pod labels, e.g. azure.workload.identity/use: "true" on AKS.
-  podLabels: {}
-  # HorizontalPodAutoscaler (needs metrics-server). When enabled, replicaCount is not rendered.
-  autoscaling:
-    enabled: false
-    minReplicas: 2
-    maxReplicas: 5
-    targetCPUUtilizationPercentage: 70
-  # PodDisruptionBudget, useful with 2+ replicas.
-  pdb:
-    enabled: false
-    minAvailable: 1
-  resources:
-    requests:
-      cpu: 250m
-      memory: 512Mi
-    limits:
-      cpu: "1"
-      memory: 1Gi
-  podSecurityContext:
-    runAsNonRoot: true
-    runAsUser: 10001
-    runAsGroup: 10001
-    fsGroup: 10001
-    seccompProfile:
-      type: RuntimeDefault
-  securityContext:
-    allowPrivilegeEscalation: false
-    readOnlyRootFilesystem: true
-    capabilities:
-      drop: ["ALL"]
-  startupProbe:
-    httpGet:
-      path: /actuator/health/liveness
-      port: http
-    periodSeconds: 5
-    failureThreshold: 36
-  livenessProbe:
-    httpGet:
-      path: /actuator/health/liveness
-      port: http
-    periodSeconds: 10
-    timeoutSeconds: 3
-    failureThreshold: 3
-  readinessProbe:
-    httpGet:
-      path: /actuator/health/readiness
-      port: http
-    periodSeconds: 10
-    timeoutSeconds: 3
-    failureThreshold: 3
-  podAnnotations: {}
-  nodeSelector: {}
-  tolerations: []
-  affinity: {}
-
-# --- agent-service (FastAPI, private) -------------------------------------------------------
-agentService:
-  enabled: true
-  replicaCount: 1
-  image:
-    repository: commerce-agent
-    tag: ""
-    pullPolicy: IfNotPresent
-  service:
-    type: ClusterIP
-    port: 8000
-    annotations: {}
-  qdrantCollection: commerce_knowledge
-  llmModel: gpt-4o-mini
-  embeddingModel: text-embedding-3-small
-  embeddingDimension: 1536
+# --- Models ---------------------------------------------------------------------------------
+ai:
+  llm:
+    provider: openai                 # openai (through the AI gateway) | vllm
+    model: agent-primary             # a route of the AI gateway, or the model vLLM serves
+    backupModel: agent-backup        # asked when the first fails; empty for none
+    vllmBaseUrl: ""                  # empty with provider=vllm: the in-release vLLM
+  embedding:
+    provider: openai                 # openai (through the AI gateway) | huggingface (in the pod)
+    model: agent-embeddings
+    dimension: 1536
+    device: cpu
+  # Vectors of different models must not mix, so change the collection with the model.
+  collection: commerce_knowledge
+  reranker: lexical                  # none | lexical | cross-encoder
+  triageProvider: keyword            # keyword | huggingface (zero-shot model)
   requestTimeoutSeconds: 30
-  maxAgentCalls: 24
-  seedSampleKnowledge: false
-  seedTenant: ""
-  # Optional AI/ML settings. Empty values are not rendered, so the service's own defaults apply.
-  ai:
-    llmProvider: ""          # openai (service default) | vllm
-    # Empty with llmProvider=vllm and vllm.enabled: the in-release vLLM, http://<release>-vllm:8000/v1
-    vllmBaseUrl: ""
-    embeddingProvider: ""    # openai (service default) | huggingface (set embeddingDimension: 384)
-    embeddingDevice: ""      # cpu (service default) | cuda
-    triageProvider: ""       # keyword (service default) | huggingface (zero-shot NLI model)
-    triageModel: ""
-    # Empty with mlflow.enabled: the in-release MLflow, http://<release>-mlflow:5000
-    mlflowTrackingUri: ""
-    riskModelUri: ""         # e.g. models:/commerce-risk-model/1
-  # Writable cache for Hugging Face models (sets HF_HOME). Needed with a huggingface provider,
-  # because the root filesystem is read-only.
+  riskModelUri: ""                   # e.g. models:/commerce-risk-model@champion
+  forecastModelUri: ""               # e.g. models:/commerce-forecast-model@champion
+  mlflowTrackingUri: ""              # empty with mlflow.enabled: the in-release MLflow
+  # Writable cache for Hugging Face models, because the root file system is read-only.
   modelCache:
     enabled: false
     mountPath: /models
     sizeLimit: 8Gi
-  # Mark OPENAI_API_KEY optional in the pod, for LLM_PROVIDER=vllm with huggingface embeddings.
-  openaiApiKeyOptional: false
-  extraEnv: []
-  # Service account for the pods. With create=false and an empty name the namespace's default
-  # account is used. Cloud values set annotations for workload identity (IRSA, AKS, GKE).
-  serviceAccount:
-    create: false
-    name: ""
-    annotations: {}
-  # Extra pod labels, e.g. azure.workload.identity/use: "true" on AKS.
-  podLabels: {}
-  # HorizontalPodAutoscaler (needs metrics-server). When enabled, replicaCount is not rendered.
-  autoscaling:
-    enabled: false
-    minReplicas: 2
-    maxReplicas: 5
-    targetCPUUtilizationPercentage: 70
-  # PodDisruptionBudget, useful with 2+ replicas.
-  pdb:
-    enabled: false
-    minAvailable: 1
-  resources:
-    requests:
-      cpu: 100m
-      memory: 256Mi
-    limits:
-      cpu: "1"
-      memory: 768Mi
-  podSecurityContext:
-    runAsNonRoot: true
-    runAsUser: 10001
-    runAsGroup: 10001
-    fsGroup: 10001
-    seccompProfile:
-      type: RuntimeDefault
-  securityContext:
-    allowPrivilegeEscalation: false
-    readOnlyRootFilesystem: true
-    capabilities:
-      drop: ["ALL"]
-  livenessProbe:
-    httpGet:
-      path: /health/live
-      port: http
-    initialDelaySeconds: 10
-    periodSeconds: 10
-    timeoutSeconds: 3
-    failureThreshold: 3
-  readinessProbe:
-    httpGet:
-      path: /health/ready
-      port: http
-    initialDelaySeconds: 5
-    periodSeconds: 10
-    timeoutSeconds: 3
-    failureThreshold: 3
-  podAnnotations: {}
-  nodeSelector: {}
-  tolerations: []
-  affinity: {}
 
-# --- frontend (nginx serving the built console) ---------------------------------------------
-# The console's API and OIDC URLs are baked in at image build time (VITE_* build args).
-frontend:
+# --- Security defaults of every pod -----------------------------------------------------------
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+# --- API gateway ------------------------------------------------------------------------------
+gateway:
   enabled: true
   replicaCount: 1
-  image:
-    repository: commerce-console
-    tag: ""
-    pullPolicy: IfNotPresent
-  service:
-    type: ClusterIP
-    port: 80
-    annotations: {}
+  image: {repository: commerce-gateway, tag: "", pullPolicy: IfNotPresent}   # tag: chart appVersion
+  limits:
+    # Every company gets 60 points a minute; one investigation costs 12 of them.
+    investigations: {cost: 12}
+    user: {rate: 20, burst: 40}
+    address: {rate: 500, burst: 1000}
+  # Regular expression of the proxies whose X-Forwarded-For header is believed.
+  trustedProxies: "10\\..*"
+  javaToolOptions: "-XX:MaxRAMPercentage=75 -Djava.io.tmpdir=/tmp"
+  extraEnv: []
+  autoscaling: {enabled: false, minReplicas: 2, maxReplicas: 5, targetCPUUtilizationPercentage: 70}
+  pdb: {enabled: false, minAvailable: 1}
   resources:
-    requests:
-      cpu: 50m
-      memory: 64Mi
-    limits:
-      cpu: 250m
-      memory: 128Mi
-  # The stock nginx image starts as root, binds port 80 and switches its workers to the
-  # "nginx" user, so it cannot run as non-root. All capabilities are dropped except the
-  # few that this needs.
-  podSecurityContext:
-    seccompProfile:
-      type: RuntimeDefault
-  securityContext:
-    allowPrivilegeEscalation: false
-    readOnlyRootFilesystem: false
-    capabilities:
-      drop: ["ALL"]
-      add: ["CHOWN", "SETUID", "SETGID", "NET_BIND_SERVICE"]
+    requests: {cpu: 200m, memory: 384Mi}
+    limits: {cpu: "1", memory: 768Mi}
+  startupProbe:
+    httpGet: {path: /actuator/health/liveness, port: management}
+    periodSeconds: 5
+    failureThreshold: 60
   livenessProbe:
-    httpGet:
-      path: /
-      port: http
-    periodSeconds: 15
-    timeoutSeconds: 3
-  readinessProbe:
-    httpGet:
-      path: /
-      port: http
+    httpGet: {path: /actuator/health/liveness, port: management}
     periodSeconds: 10
     timeoutSeconds: 3
-  podLabels: {}
-  # HorizontalPodAutoscaler (needs metrics-server). When enabled, replicaCount is not rendered.
-  autoscaling:
-    enabled: false
-    minReplicas: 2
-    maxReplicas: 5
-    targetCPUUtilizationPercentage: 70
-  # PodDisruptionBudget, useful with 2+ replicas.
-  pdb:
-    enabled: false
-    minAvailable: 1
-  podAnnotations: {}
-  nodeSelector: {}
-  tolerations: []
-  affinity: {}
+  readinessProbe:
+    httpGet: {path: /actuator/health/readiness, port: management}
+    periodSeconds: 5
+    timeoutSeconds: 3
 
-# --- NetworkPolicies --------------------------------------------------------------------------
-# Default-deny ingress for this release's pods; api-java (8080) and frontend (80) are open,
-# agent-service (8000) accepts traffic only from api-java pods. Egress is not restricted.
+# --- api-java (cases, approvals, outbox, knowledge saga) ----------------------------------------
+apiJava:
+  replicaCount: 1
+  image: {repository: commerce-api, tag: "", pullPolicy: IfNotPresent}
+  # Kafka: event intake, investigations and case events. Without it the API still serves cases.
+  eventsEnabled: true
+  javaToolOptions: "-XX:MaxRAMPercentage=75 -Djava.io.tmpdir=/tmp"
+  extraEnv: []
+  # With create=false and an empty name the namespace's default account is used. Cloud values set
+  # annotations for workload identity (IRSA, AKS, GKE).
+  serviceAccount: {create: false, name: "", annotations: {}}
+  podLabels: {}
+  autoscaling: {enabled: false, minReplicas: 2, maxReplicas: 5, targetCPUUtilizationPercentage: 70}
+  pdb: {enabled: false, minAvailable: 1}
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {cpu: "1", memory: 1Gi}
+  startupProbe:
+    httpGet: {path: /actuator/health/liveness, port: http}
+    periodSeconds: 5
+    failureThreshold: 60
+  livenessProbe:
+    httpGet: {path: /actuator/health/liveness, port: http}
+    periodSeconds: 10
+    timeoutSeconds: 3
+  readinessProbe:
+    httpGet: {path: /actuator/health/readiness, port: http}
+    periodSeconds: 10
+    timeoutSeconds: 3
+
+# --- agent-service (triage, scoring, simulation, knowledge index) -------------------------------
+agentService:
+  replicaCount: 1
+  # The same image also runs the worker, the drift monitor and the jobs. Build it with
+  # INSTALL_ML=true for Hugging Face models and models from MLflow.
+  image: {repository: commerce-agents, tag: "", pullPolicy: IfNotPresent}
+  seedSampleKnowledge: false
+  seedTenant: ""
+  extraEnv: []
+  serviceAccount: {create: false, name: "", annotations: {}}
+  podLabels: {}
+  autoscaling: {enabled: false, minReplicas: 2, maxReplicas: 5, targetCPUUtilizationPercentage: 70}
+  pdb: {enabled: false, minAvailable: 1}
+  resources:
+    requests: {cpu: 100m, memory: 384Mi}
+    limits: {cpu: "1", memory: 1Gi}
+  startupProbe:
+    httpGet: {path: /health/ready, port: http}
+    periodSeconds: 5
+    failureThreshold: 60
+  livenessProbe:
+    httpGet: {path: /health/live, port: http}
+    periodSeconds: 10
+    timeoutSeconds: 3
+  readinessProbe:
+    httpGet: {path: /health/ready, port: http}
+    periodSeconds: 10
+    timeoutSeconds: 3
+
+# --- investigation-worker (the agents' investigations, from Kafka) ------------------------------
+investigationWorker:
+  # More pods than Kafka partitions (3) add nothing.
+  replicaCount: 1
+  investigationsAtOnce: 2
+  tokensPerTenantHour: 200000
+  maxAgentCalls: 24
+  agentStepSeconds: 60
+  extraEnv: []
+  podLabels: {}
+  # Investigations mostly wait for the model, so scale on CPU only as a rough guide.
+  autoscaling: {enabled: false, minReplicas: 1, maxReplicas: 3, targetCPUUtilizationPercentage: 60}
+  pdb: {enabled: false, minAvailable: 1}
+  resources:
+    requests: {cpu: 100m, memory: 512Mi}
+    limits: {cpu: "1", memory: 1536Mi}
+
+# --- drift-monitor ------------------------------------------------------------------------------
+driftMonitor:
+  enabled: true
+  checkSeconds: 300
+  resources:
+    requests: {cpu: 50m, memory: 256Mi}
+    limits: {cpu: 500m, memory: 768Mi}
+
+# --- frontend (nginx serving the console) -------------------------------------------------------
+frontend:
+  replicaCount: 1
+  image: {repository: commerce-console, tag: "", pullPolicy: IfNotPresent}
+  # Where browsers sign in: the public address of Keycloak.
+  oidcUrl: http://localhost:8081
+  oidcRealm: commerce
+  oidcClientId: commerce-console
+  autoscaling: {enabled: false, minReplicas: 2, maxReplicas: 5, targetCPUUtilizationPercentage: 70}
+  pdb: {enabled: false, minAvailable: 1}
+  resources:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {cpu: 250m, memory: 128Mi}
+  livenessProbe: &console-probe
+    httpGet: {path: /health, port: http}
+    periodSeconds: 10
+    timeoutSeconds: 3
+  readinessProbe: *console-probe
+
+# --- AI gateway (Envoy AI Gateway) --------------------------------------------------------------
+# Decides which provider and model answers "agent-primary", "agent-backup" and "agent-embeddings",
+# and holds the providers' keys.
+aiGateway:
+  # standalone: one pod with everything inside, for small clusters and tests.
+  # controller: resources for the Envoy AI Gateway controller, for clusters that run it.
+  mode: standalone
+  replicaCount: 1
+  primary:
+    host: api.openai.com
+    model: gpt-4o-mini
+    secretKey: OPENAI_API_KEY         # standalone: key in the release's Secret
+    controllerSecret: openai-api-key  # controller: name of a Secret with the key "apiKey"
+  # Another provider with an OpenAI-compatible address, or another model of the same one.
+  backup:
+    host: api.openai.com
+    model: gpt-4.1-mini
+    secretKey: OPENAI_API_KEY
+    controllerSecret: openai-api-key
+  embeddingModel: text-embedding-3-small
+  controller:
+    gatewayClassName: envoy-ai-gateway
+    envoyNamespace: envoy-gateway-system
+  standalone:
+    image: {repository: envoyproxy/ai-gateway-cli, tag: v1.3.0, pullPolicy: IfNotPresent}
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 512Mi}
+  readinessProbe:
+    tcpSocket: {port: http}
+    periodSeconds: 5
+
+# The scripted stand-in model, for trying the platform without a key. Needs mode: standalone.
+referenceModel:
+  enabled: false
+  resources:
+    requests: {cpu: 50m, memory: 256Mi}
+    limits: {cpu: 500m, memory: 512Mi}
+  readinessProbe:
+    httpGet: {path: /health/live, port: http}
+    periodSeconds: 5
+
+# --- Jobs -----------------------------------------------------------------------------------------
+jobs:
+  # Runs the fixed cases against the real model every night. Alert: AnswerQualityDropped.
+  evaluation:
+    enabled: false
+    schedule: "0 2 * * *"
+    minScore: 0.9
+    resources: &job-resources
+      requests: {cpu: 200m, memory: 512Mi}
+      limits: {cpu: "1", memory: 2Gi}
+  # Learns from closed cases, and promotes a model only when it beats the one in use. Needs MLflow.
+  learning:
+    enabled: false
+    schedule: "0 3 * * 0"
+    resources: *job-resources
+  # Turn on for the one upgrade from chart 0.1 (docs/05-delivery-and-deployment.md).
+  knowledgeUpgrade:
+    enabled: false
+    resources: *job-resources
+
+# --- Public address -------------------------------------------------------------------------------
+# A Gateway and an HTTPRoute (Kubernetes Gateway API) that lead to the API gateway.
+publicRoute:
+  enabled: false
+  host: commerce.example.com
+  createGateway: true
+  gatewayClassName: ""            # for example eg (Envoy Gateway) or the cloud's own class
+  existingGateway: {name: "", namespace: ""}
+  annotations: {}
+  addresses: []                   # e.g. [{type: NamedAddress, value: my-static-ip}]
+  tls: {enabled: true, secretName: commerce-tls}
+
+# Alert rules for the Prometheus Operator. Its Prometheus must read the collector's metrics.
+monitoring:
+  enabled: false
+  labels: {}
+
 networkPolicy:
   enabled: true
-
-# --- Ingress ----------------------------------------------------------------------------------
-# Routes "/" to the frontend and "/api" to api-java. Actuator endpoints are not routed.
-ingress:
-  enabled: false
-  className: ""
-  annotations: {}
-  host: ""            # empty matches any host
-  tls: []
-  #  - secretName: commerce-tls
-  #    hosts: [commerce.example.com]
-  # GKE only: a Google-managed certificate for ingress.host, attached to the Ingress, and an
-  # HTTP-to-HTTPS redirect. Both resources are GKE custom resources.
-  gke:
-    managedCertificate:
-      enabled: false
-    httpsRedirect:
-      enabled: false
+  # Pods allowed to reach the API gateway, such as the namespace of the public load balancer's proxy.
+  ingressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: envoy-gateway-system
 
 # --- External Secrets Operator ----------------------------------------------------------------
 # Renders an ExternalSecret that fills the Secret above from a cloud secret store (AWS Secrets
@@ -335,8 +341,8 @@ externalSecrets:
   #    remoteKey: commerce/dev/database-password
 
 # --- vLLM (optional open LLM on a GPU node) ---------------------------------------------------
-# OpenAI-compatible server. Point the agent service at it with agentService.ai.llmProvider=vllm
-# and agentService.llmModel set to vllm.servedModelName (or vllm.model).
+# OpenAI-compatible server. Point the agents at it with ai.llm.provider=vllm and ai.llm.model set
+# to vllm.servedModelName (or vllm.model). ai.llm.backupModel still answers when it is down.
 vllm:
   enabled: false
   image:
@@ -353,6 +359,13 @@ vllm:
   maxModelLen: 8192
   gpuMemoryUtilization: 0.90
   extraArgs: []
+  # An adapter trained on closed cases (app/training/lora.py), served beside the base model. An
+  # init container copies it from MLflow. Use it with ai.llm.model=<name>, after the evaluation
+  # showed that it is no worse than the base model.
+  lora:
+    enabled: false
+    name: commerce
+    artifactUri: ""        # e.g. runs:/<run id>/adapter
   # Optional Secret key with a Hugging Face token (gated models), read from the release Secret.
   hfTokenSecretKey: ""
   resources:
@@ -405,7 +418,7 @@ mlflow:
   enabled: false
   image:
     repository: ghcr.io/mlflow/mlflow
-    tag: v3.18.0
+    tag: v3.19.0
     pullPolicy: IfNotPresent
   service:
     type: ClusterIP

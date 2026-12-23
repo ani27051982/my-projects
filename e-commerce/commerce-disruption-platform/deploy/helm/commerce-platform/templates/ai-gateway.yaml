@@ -1,0 +1,140 @@
+{{/* Author: Animesh Kumar Dubey */}}
+{{- $v := .Values.aiGateway }}
+{{- $name := include "commerce-platform.componentName" (dict "root" $ "component" "ai-gateway") }}
+{{- $labels := include "commerce-platform.componentLabels" (dict "root" $ "component" "ai-gateway") }}
+{{- if eq $v.mode "standalone" }}
+{{- $routes := .Files.Get (printf "files/models-%s.yaml" (ternary "reference" "openai" .Values.referenceModel.enabled)) }}
+{{- $routes = replace "hostname: \"reference-model\"" (printf "hostname: %q" (printf "%s.%s.svc.cluster.local" (include "commerce-platform.componentName" (dict "root" $ "component" "reference-model")) .Release.Namespace)) $routes }}
+# One pod with the whole gateway inside, configured by a file as in Docker Compose.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+data:
+  models.yaml: |
+    {{- $routes | nindent 4 }}
+---
+{{ include "commerce-platform.workload" (dict "root" $ "component" "ai-gateway" "spec" $v "image" $v.standalone.image
+  "env" (include "commerce-platform.aiGatewayEnv" $) "args" (list "run" "/config/models.yaml")
+  "annotations" (dict "checksum/models" (sha256sum $routes))
+  "podSecurityContext" (dict "runAsNonRoot" true "runAsUser" 65532 "runAsGroup" 65532 "fsGroup" 65532 "seccompProfile" (dict "type" "RuntimeDefault"))
+  "securityContext" (dict "allowPrivilegeEscalation" false "capabilities" (dict "drop" (list "ALL")))
+  "volumes" (list (dict "name" "config" "configMap" (dict "name" $name)))
+  "mounts" (list (dict "name" "config" "mountPath" "/config" "readOnly" true))
+  "ports" (list (dict "name" "http" "port" 1975) (dict "name" "metrics" "port" 1064))) }}
+{{- else }}
+# Resources for the Envoy AI Gateway controller, which must be installed in the cluster.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment: {replicas: {{ $v.replicaCount }}}
+      # A fixed name, so the agents know where to call.
+      envoyService: {name: {{ $name }}, type: ClusterIP}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  gatewayClassName: {{ $v.controller.gatewayClassName }}
+  listeners:
+    - {name: http, protocol: HTTP, port: 80}
+  infrastructure:
+    parametersRef: {group: gateway.envoyproxy.io, kind: EnvoyProxy, name: {{ $name }}}
+---
+apiVersion: aigateway.envoyproxy.io/v1beta1
+kind: AIGatewayRoute
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  parentRefs:
+    - {name: {{ $name }}, kind: Gateway, group: gateway.networking.k8s.io}
+  rules:
+    {{- range list (list "agent-primary" "primary" $v.primary.model) (list "agent-backup" "backup" $v.backup.model) (list "agent-embeddings" "primary" $v.embeddingModel) }}
+    - matches:
+        - headers: [{type: Exact, name: x-ai-eg-model, value: {{ index . 0 }}}]
+      timeouts: {request: 60s}
+      backendRefs:
+        - {name: {{ $name }}-{{ index . 1 }}, modelNameOverride: {{ index . 2 | quote }}}
+    {{- end }}
+{{- $seen := dict }}
+{{- range $side, $provider := dict "primary" $v.primary "backup" $v.backup }}
+{{- if and $.Values.externalSecrets.enabled (not (hasKey $seen $provider.controllerSecret)) }}
+{{- $_ := set $seen $provider.controllerSecret true }}
+{{- range $.Values.externalSecrets.data }}
+{{- if eq .secretKey $provider.secretKey }}
+---
+# The controller reads the key "apiKey" of a Secret of its own.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $provider.controllerSecret }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  refreshInterval: {{ $.Values.externalSecrets.refreshInterval | quote }}
+  secretStoreRef:
+    kind: {{ $.Values.externalSecrets.secretStoreRef.kind }}
+    name: {{ $.Values.externalSecrets.secretStoreRef.name }}
+  target: {name: {{ $provider.controllerSecret }}, creationPolicy: Owner}
+  data:
+    - secretKey: apiKey
+      remoteRef: {key: {{ .remoteKey | quote }}}
+{{- end }}
+{{- end }}
+{{- end }}
+---
+apiVersion: aigateway.envoyproxy.io/v1beta1
+kind: AIServiceBackend
+metadata:
+  name: {{ $name }}-{{ $side }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  schema: {name: OpenAI, prefix: /v1}
+  backendRef: {name: {{ $name }}-{{ $side }}, kind: Backend, group: gateway.envoyproxy.io}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata:
+  name: {{ $name }}-{{ $side }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  endpoints: [{fqdn: {hostname: {{ $provider.host | quote }}, port: 443}}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: {{ $name }}-{{ $side }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  targetRefs: [{group: gateway.envoyproxy.io, kind: Backend, name: {{ $name }}-{{ $side }}}]
+  validation: {wellKnownCACertificates: System, hostname: {{ $provider.host | quote }}}
+---
+apiVersion: aigateway.envoyproxy.io/v1beta1
+kind: BackendSecurityPolicy
+metadata:
+  name: {{ $name }}-{{ $side }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  targetRefs: [{group: aigateway.envoyproxy.io, kind: AIServiceBackend, name: {{ $name }}-{{ $side }}}]
+  type: APIKey
+  apiKey: {secretRef: {name: {{ $provider.controllerSecret }}, namespace: {{ $.Release.Namespace }}}}
+{{- end }}
+{{- end }}

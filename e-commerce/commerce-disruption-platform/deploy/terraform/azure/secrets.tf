@@ -3,7 +3,7 @@
 # with a placeholder that the owner replaces later (Terraform then ignores its value).
 # External Secrets Operator copies the secrets into the Kubernetes Secret the chart reads.
 
-resource "random_password" "service_token" {
+resource "random_password" "service_client" {
   length  = 48
   special = false
 }
@@ -37,9 +37,12 @@ resource "azurerm_role_assignment" "key_vault_terraform" {
 locals {
   generated_secrets = {
     "database-password"       = random_password.db.result
-    "service-token"           = random_password.service_token.result
+    "service-client-secret"   = random_password.service_client.result
     "keycloak-admin-password" = random_password.keycloak_admin.result
     "redis-url"               = "rediss://:${azurerm_managed_redis.this.default_database[0].primary_access_key}@${azurerm_managed_redis.this.hostname}:${azurerm_managed_redis.this.default_database[0].port}"
+    # The investigation worker takes the user name and the password one by one.
+    "kafka-sasl-username" = "$ConnectionString"
+    "kafka-sasl-password" = azurerm_eventhub_namespace_authorization_rule.app.primary_connection_string
     # Spring Kafka reads this as spring.kafka.properties.sasl.jaas.config.
     "kafka-sasl-jaas-config" = "org.apache.kafka.common.security.plain.PlainLoginModule required username=\"$ConnectionString\" password=\"${azurerm_eventhub_namespace_authorization_rule.app.primary_connection_string}\";"
   }

@@ -36,8 +36,8 @@ externalSecrets:
   data:
     - secretKey: DATABASE_PASSWORD
       remoteKey: database-password
-    - secretKey: SERVICE_TOKEN
-      remoteKey: service-token
+    - secretKey: SERVICE_CLIENT_SECRET
+      remoteKey: service-client-secret
     - secretKey: OPENAI_API_KEY
       remoteKey: openai-api-key
     # Azure Managed Redis URL with its access key, and the Event Hubs Kafka credentials.
@@ -45,6 +45,10 @@ externalSecrets:
       remoteKey: redis-url
     - secretKey: KAFKA_SASL_JAAS_CONFIG
       remoteKey: kafka-sasl-jaas-config
+    - secretKey: KAFKA_SASL_USERNAME
+      remoteKey: kafka-sasl-username
+    - secretKey: KAFKA_SASL_PASSWORD
+      remoteKey: kafka-sasl-password
 
 config:
   database:
@@ -54,7 +58,13 @@ config:
     user: commerce
   # REDIS_URL comes from the Secret (rediss://:<key>@<host>:10000).
   redisUrlSecretKey: REDIS_URL
-  kafkaBootstrapServers: <kafka_bootstrap_servers>       # <namespace>.servicebus.windows.net:9093
+  kafka:
+    bootstrapServers: <kafka_bootstrap_servers>          # terraform output kafka_bootstrap_servers
+    topicReplicas: 3
+    securityProtocol: SASL_SSL
+    saslMechanism: PLAIN
+    # KAFKA_SASL_USERNAME is the text $ConnectionString, the password is the connection string.
+    saslFromSecret: true
   # Official Qdrant Helm chart in namespace "qdrant", or a Qdrant Cloud URL.
   qdrantUrl: http://qdrant.qdrant.svc.cluster.local:6333
   oidc:
@@ -66,9 +76,8 @@ config:
 apiJava:
   replicaCount: 2
   image:
-    repository: <registry_url>/commerce/api-java         # terraform output registry_url
-    tag: "0.1.0"
-  corsAllowedOrigins: https://commerce.example.com
+    repository: <registry_url>/commerce/api         # terraform output registry_url
+    tag: "0.2.0"
   # Event Hubs speaks Kafka with SASL PLAIN, which the stock Kafka client supports.
   eventsEnabled: true
   serviceAccount:
@@ -95,10 +104,34 @@ apiJava:
   pdb:
     enabled: true
 
+# Managed models by default, with the key in the cloud's secret store. For an open model of your own
+# set ai.llm.provider=vllm, ai.llm.model=Qwen/Qwen2.5-7B-Instruct, vllm.enabled=true and
+# enable_gpu_pool=true in Terraform.
+ai:
+  # Open embeddings (sentence-transformers, 384 dimensions) run inside the pods.
+  embedding:
+    provider: huggingface
+    model: sentence-transformers/all-MiniLM-L6-v2
+    dimension: 384
+  collection: commerce_knowledge_minilm
+  reranker: cross-encoder
+  triageProvider: huggingface
+  # Set by the learning job (jobs.learning). Leave them out until it has run once.
+  # riskModelUri: models:/commerce-risk-model@champion
+  # forecastModelUri: models:/commerce-forecast-model@champion
+  modelCache:
+    enabled: true
+
+gateway:
+  replicaCount: 2
+  image: {repository: <registry_url>/commerce/gateway, tag: "0.2.0"}
+  autoscaling: {enabled: true}
+  pdb: {enabled: true}
+
 agentService:
   image:
-    repository: <registry_url>/commerce/agent-service    # built with --build-arg INSTALL_ML=true
-    tag: "0.1.0"
+    repository: <registry_url>/commerce/agents            # built with --build-arg INSTALL_ML=true
+    tag: "0.2.0"
   serviceAccount:
     create: true
     name: commerce-agent
@@ -108,36 +141,33 @@ agentService:
     azure.workload.identity/use: "true"
   seedSampleKnowledge: true
   seedTenant: demo-retail
-  # Managed LLM by default. Self-hosted option: ai.llmProvider=vllm, llmModel matching
-  # vllm.servedModelName, vllm.enabled=true and enable_gpu_pool=true in Terraform.
-  llmModel: gpt-4o-mini
-  embeddingModel: sentence-transformers/all-MiniLM-L6-v2
-  embeddingDimension: 384
-  ai:
-    llmProvider: openai
-    embeddingProvider: huggingface
-    triageProvider: huggingface
-    riskModelUri: models:/commerce-risk-model/1
-  modelCache:
-    enabled: true
-  resources:
-    requests:
-      cpu: 500m
-      memory: 2Gi
-    limits:
-      cpu: "2"
-      memory: 4Gi
-  autoscaling:
-    enabled: true
-    minReplicas: 1
-    maxReplicas: 3
+  resources: &ml-resources
+    requests: {cpu: 500m, memory: 2Gi}
+    limits: {cpu: "2", memory: 4Gi}
+  autoscaling: {enabled: true, minReplicas: 1, maxReplicas: 3}
+
+investigationWorker:
+  replicaCount: 2
+  podLabels:
+    azure.workload.identity/use: "true"
+  resources: *ml-resources
+  pdb: {enabled: true}
+
+aiGateway:
+  # Install the Envoy AI Gateway controller first (docs/07-cloud-deployment.md).
+  mode: controller
+  replicaCount: 2
+
+jobs:
+  evaluation: {enabled: true}
+  learning: {enabled: true}
 
 frontend:
   replicaCount: 2
+  oidcUrl: https://sso.example.com
   image:
-    # Built with VITE_API_URL=https://commerce.example.com and VITE_OIDC_URL=https://sso.example.com
-    repository: <registry_url>/commerce/frontend
-    tag: "0.1.0"
+    repository: <registry_url>/commerce/console
+    tag: "0.2.0"
   pdb:
     enabled: true
 
@@ -164,7 +194,7 @@ mlflow:
   enabled: true
   image:
     repository: <registry_url>/commerce/mlflow           # built from deploy/mlflow/Dockerfile
-    tag: "3.18.0"
+    tag: "3.19.0"
   # terraform output mlflow_artifact_uri; MLflow signs in to Blob Storage with its workload identity.
   artifactsDestination: wasbs://mlflow@<mlflow_storage_account>.blob.core.windows.net/artifacts
   serviceAccount:
@@ -175,18 +205,15 @@ mlflow:
   podLabels:
     azure.workload.identity/use: "true"
 
-# Application Gateway for Containers through the Ingress API. The ALB controller provisions the
-# gateway from the ApplicationLoadBalancer resource "commerce-alb" in namespace "alb-infra"
-# (see the guide). cert-manager issues the TLS certificate into commerce-tls.
-ingress:
+# The public address leads to the API gateway, through the Kubernetes Gateway API.
+publicRoute:
   enabled: true
-  className: azure-alb-external
-  host: commerce.example.com
+  host: commerce.example.com       # your own domain
+  gatewayClassName: azure-alb-external   # Application Gateway for Containers
   annotations:
     alb.networking.azure.io/alb-name: commerce-alb
     alb.networking.azure.io/alb-namespace: alb-infra
-    cert-manager.io/cluster-issuer: letsencrypt
-  tls:
-    - secretName: commerce-tls
-      hosts:
-        - commerce.example.com
+  tls: {enabled: true, secretName: commerce-tls}
+
+monitoring:
+  enabled: true

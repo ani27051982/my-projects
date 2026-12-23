@@ -3,7 +3,7 @@
 # created without a version, and the owner adds the value later (never in Terraform).
 # External Secrets Operator copies the secrets into the Kubernetes Secret the chart reads.
 
-resource "random_password" "service_token" {
+resource "random_password" "service_client" {
   length  = 48
   special = false
 }
@@ -16,7 +16,7 @@ resource "random_password" "keycloak_admin" {
 locals {
   generated_secrets = {
     "database-password"       = random_password.db.result
-    "service-token"           = random_password.service_token.result
+    "service-client-secret"   = random_password.service_client.result
     "keycloak-admin-password" = random_password.keycloak_admin.result
   }
 

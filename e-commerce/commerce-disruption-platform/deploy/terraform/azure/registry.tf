@@ -1,6 +1,6 @@
 # Author: Animesh Kumar Dubey
-# Azure Container Registry. Repositories (commerce/api-java, commerce/agent-service,
-# commerce/frontend, commerce/mlflow) are created on first push.
+# Azure Container Registry. Repositories (commerce/gateway, commerce/api, commerce/agents,
+# commerce/console, commerce/mlflow) are created on first push.
 
 resource "azurerm_container_registry" "this" {
   name                          = "acr${local.flat_unique}"

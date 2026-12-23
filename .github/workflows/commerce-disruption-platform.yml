@@ -1,29 +1,31 @@
 # Author: Animesh Kumar Dubey
-# CI for e-commerce/commerce-disruption-platform: tests, 90% line-coverage gates, live coverage
-# badges, the agent evaluation gate, real Hugging Face / SHAP / MLflow checks on CPU, Terraform and
-# Helm checks for AWS, Azure and GCP (no credentials, nothing is ever applied) and container builds.
-# Runs only when this project changes.
+# CI for e-commerce/commerce-disruption-platform. Every push: tests of the four parts with a 99%
+# gate on lines and branches, the agents' evaluation gate, real Hugging Face, SHAP and MLflow runs
+# on CPU, a security scan of every image, the Helm chart in a kind cluster, Terraform checks for
+# AWS, Azure and GCP (validate only: nothing is created in any cloud) and an end-to-end check of
+# the whole Docker Compose platform. The load test and the failure tests run on main. Every Monday
+# the images are scanned again, and the agents are evaluated with a real model when the repository
+# has an OPENAI_API_KEY secret.
 name: commerce-disruption-platform
 
 on:
   push:
     branches: [main]
-    paths:
+    paths: &paths
       - "e-commerce/commerce-disruption-platform/**"
       - ".github/workflows/commerce-disruption-platform.yml"
       - ".github/scripts/**"
   pull_request:
-    paths:
-      - "e-commerce/commerce-disruption-platform/**"
-      - ".github/workflows/commerce-disruption-platform.yml"
-      - ".github/scripts/**"
+    paths: *paths
+  schedule:
+    - cron: "30 3 * * 1"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: commerce-disruption-platform-${{ github.ref }}
+  group: commerce-disruption-platform-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 env:
@@ -31,7 +33,8 @@ env:
 
 jobs:
   python:
-    name: Python agents, tests and 90% coverage
+    name: Python agents, tests and 99% coverage
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -46,8 +49,9 @@ jobs:
           cache: pip
           cache-dependency-path: e-commerce/commerce-disruption-platform/services/agents/requirements-dev.txt
       - run: python -m pip install -r requirements-dev.txt
-      - run: ruff format --check app tests
-      - run: ruff check app tests
+      - run: ruff format --check app tests ../../infra ../../deploy
+      - run: ruff check app tests ../../infra ../../deploy
+      # The integration tests start Kafka, PostgreSQL and Qdrant in containers.
       - run: pytest --cov-report=xml:coverage.xml
       - name: Agent evaluation gate (fixed cases, deterministic reference model, no API key)
         run: python -m app.evaluation --model reference --min-score 0.9 --report eval-report.json
@@ -58,9 +62,9 @@ jobs:
           name: agent-eval-report
           path: e-commerce/commerce-disruption-platform/services/agents/eval-report.json
           if-no-files-found: ignore
-      - name: Coverage gate (90%) and badge
+      - name: Coverage gate (99%) and badge
         run: >-
-          python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py"
+          python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --fail-under 99
           --report coverage.xml --name commerce-disruption-platform-python
           --label "python coverage" --out "$GITHUB_WORKSPACE/.coverage-badges"
       - name: Publish coverage badge
@@ -70,7 +74,8 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
   java:
-    name: Java API, tests and 90% coverage
+    name: Java API, tests and 99% coverage
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -87,15 +92,15 @@ jobs:
           cache-dependency-path: e-commerce/commerce-disruption-platform/services/api-java/pom.xml
       - name: Build, test and enforce coverage
         run: |
+          # Only a failed download is worth another try; a failed test is not.
           for attempt in 1 2 3; do
-            mvn --batch-mode --no-transfer-progress -Dmaven.wagon.http.retryHandler.count=3 verify && exit 0
-            echo "Maven attempt $attempt failed; retrying in $((attempt * 20))s"
+            mvn --batch-mode --no-transfer-progress dependency:go-offline && break
             sleep $((attempt * 20))
           done
-          exit 1
-      - name: Coverage gate (90%) and badge
+          mvn --batch-mode --no-transfer-progress verify
+      - name: Coverage gate (99%) and badge
         run: >-
-          python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py"
+          python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --fail-under 99
           --report target/site/jacoco/jacoco.xml --name commerce-disruption-platform-java
           --label "java coverage" --out "$GITHUB_WORKSPACE/.coverage-badges"
       - name: Publish coverage badge
@@ -104,8 +109,45 @@ jobs:
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
+  gateway:
+    name: API gateway, tests and 99% coverage
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: e-commerce/commerce-disruption-platform/services/gateway-java
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: e-commerce/commerce-disruption-platform/services/gateway-java/pom.xml
+      - name: Build, test and enforce coverage
+        run: |
+          # Only a failed download is worth another try; a failed test is not.
+          for attempt in 1 2 3; do
+            mvn --batch-mode --no-transfer-progress dependency:go-offline && break
+            sleep $((attempt * 20))
+          done
+          mvn --batch-mode --no-transfer-progress verify
+      - name: Coverage gate (99%) and badge
+        run: >-
+          python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --fail-under 99
+          --report target/site/jacoco/jacoco.xml --name commerce-disruption-platform-gateway
+          --label "gateway coverage" --out "$GITHUB_WORKSPACE/.coverage-badges"
+      - name: Publish coverage badge
+        working-directory: ${{ github.workspace }}
+        run: bash .github/scripts/publish_coverage_badges.sh
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+
   frontend:
-    name: React console, tests, 90% coverage and build
+    name: React console, tests, 99% coverage and build
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -120,11 +162,12 @@ jobs:
           cache: npm
           cache-dependency-path: e-commerce/commerce-disruption-platform/frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
+      - run: npm audit --audit-level=high
       - run: npm run coverage
       - run: npm run build
-      - name: Coverage gate (90%) and badge
+      - name: Coverage gate (99%) and badge
         run: >-
-          python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py"
+          python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --fail-under 99
           --report coverage/lcov.info --name commerce-disruption-platform-frontend
           --label "frontend coverage" --out "$GITHUB_WORKSPACE/.coverage-badges"
       - name: Publish coverage badge
@@ -133,68 +176,34 @@ jobs:
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
-  platform-e2e:
-    name: Platform end to end (sign-in, API, Kafka, tracing)
+  scan:
+    name: Security scan of every image and library
     runs-on: ubuntu-latest
-    needs: [python, java]
     defaults:
       run:
         working-directory: e-commerce/commerce-disruption-platform
     steps:
       - uses: actions/checkout@v4
-      - name: Start data stores, Keycloak and observability
+      - name: Accepted findings have a reason and are not out of date
+        run: python3 infra/scan/check_ignores.py infra/scan/grype.yaml
+      - name: Build the images
         run: |
-          cp .env.example .env
-          # CI has no model key. The agent service starts with a placeholder and reports AI calls as unavailable.
-          sed -i 's/^OPENAI_API_KEY=.*/OPENAI_API_KEY=ci-placeholder-not-a-real-key/; s/^SERVICE_TOKEN=.*/SERVICE_TOKEN=ci-service-token-0123456789abcdef/' .env
-          docker compose up -d --wait postgres redis kafka qdrant keycloak jaeger otel-collector prometheus
-          for i in $(seq 1 60); do
-            curl -fs http://localhost:8081/realms/commerce/.well-known/openid-configuration >/dev/null && exit 0
-            sleep 3
-          done
-          echo "Keycloak did not import the commerce realm in time" >&2
-          exit 1
-      - name: Build and start the agent service and the Java API
-        run: docker compose up -d --build --wait --wait-timeout 420 agent-service api-java
-      - name: Send operational events to Kafka (one twice, one invalid)
-        run: |
-          now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          event="{\"schemaVersion\":1,\"eventId\":\"ci-evt-1\",\"tenantId\":\"demo-retail\",\"source\":\"carrier\",\"disruptionType\":\"carrier_outage\",\"entityId\":\"hub-7\",\"summary\":\"Hub 7 closed by flooding (CI event)\",\"occurredAt\":\"$now\",\"correlationKey\":\"hub-7\"}"
-          printf '%s\n%s\n%s\n' "$event" "$event" '{"schemaVersion":9}' \
-            | docker compose exec -T kafka rpk topic produce commerce.operational-events
-      - name: Sign in, call the API with real tokens, and check the Kafka case
-        run: >-
-          python3 infra/e2e/check_platform.py --keycloak http://localhost:8081 --api http://localhost:8080
-          --event-summary "Hub 7 closed by flooding (CI event)"
-      - name: Invalid event reached the dead-letter topic
-        run: timeout 60 docker compose exec -T kafka rpk topic consume commerce.operational-events.dlt -n 1 -o start | grep -q schemaVersion
-      - name: Traces and metrics reached Jaeger and Prometheus
-        run: |
-          for i in $(seq 1 30); do
-            services="$(curl -s http://localhost:16686/api/v3/services || true) $(curl -s http://localhost:16686/api/services || true)"
-            series=$(curl -fsG http://localhost:9090/api/v1/query --data-urlencode 'query=count({__name__=~"http_server_request.*_count"})' || true)
-            if echo "$services" | grep -q commerce-api && echo "$services" | grep -q commerce-agent-service \
-               && echo "$series" | grep -q '"value"'; then
-              echo "Jaeger services: $services"; echo "Prometheus: $series"; exit 0
-            fi
-            sleep 5
-          done
-          echo "Telemetry did not arrive." >&2
-          curl -s -o /dev/stderr -w '\nv3 status %{http_code}\n' http://localhost:16686/api/v3/services || true
-          curl -s -o /dev/stderr -w '\nv2 status %{http_code}\n' http://localhost:16686/api/services || true
-          echo "Prometheus: $series" >&2
-          exit 1
-      - name: Show service logs
-        if: failure()
-        run: |
-          docker compose ps -a
-          docker compose logs kafka keycloak api-java agent-service otel-collector jaeger
-      - name: Stop the stack
+          docker build -t commerce-gateway:scan services/gateway-java
+          docker build -t commerce-api:scan services/api-java
+          docker build -t commerce-agents:scan services/agents
+          docker build -t commerce-console:scan frontend
+          docker build -t commerce-mlflow:scan deploy/mlflow
+      - name: List what is inside, then compare with known weaknesses
+        run: bash infra/scan/scan.sh commerce-{gateway,api,agents,console,mlflow}:scan
+      - uses: actions/upload-artifact@v4
         if: always()
-        run: docker compose down -v
+        with:
+          name: software-lists-and-findings
+          path: e-commerce/commerce-disruption-platform/scan-results
 
   ml-models:
     name: Hugging Face, SHAP and MLflow on CPU
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -202,7 +211,7 @@ jobs:
     env:
       HF_HOME: ${{ github.workspace }}/.hf-cache
       MLFLOW_DISABLE_TELEMETRY: "true"
-      ML_TESTS_STRICT: "1"
+      DO_NOT_TRACK: "true"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -221,15 +230,16 @@ jobs:
         run: >-
           python -m pip install -r requirements-dev.txt -r requirements-ml.txt
           --extra-index-url https://download.pytorch.org/whl/cpu
-      - name: Real models (MiniLM embeddings, zero-shot triage, SHAP cross-check, MLflow registry)
-        run: pytest -m ml -p no:cacheprovider --no-cov -v
+      - name: Real models from huggingface.co (embeddings, zero-shot triage, reranker)
+        run: pytest -m hub -p no:cacheprovider --no-cov -v
       - name: Train and register the risk model in a local MLflow store
         run: |
           python -m app.training.train_risk --tracking-uri "sqlite:///$RUNNER_TEMP/mlflow.db" --register
           python -m app.training.train_forecast --tracking-uri "sqlite:///$RUNNER_TEMP/mlflow.db"
 
   terraform:
-    name: Terraform checks for ${{ matrix.cloud }} (no credentials, never applied)
+    name: Terraform ${{ matrix.cloud }} (format and validate only)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -242,19 +252,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
         with:
-          terraform_wrapper: false
-      - run: terraform fmt -check -recursive -diff
-      - name: Init without a backend or credentials
-        run: |
-          for attempt in 1 2 3; do
-            terraform init -backend=false -input=false && exit 0
-            sleep 20
-          done
-          exit 1
+          terraform_version: "1.10.5"
+      - run: terraform fmt -check -diff -recursive
+      # No credentials and no backend: init downloads providers and modules, validate checks
+      # the configuration. Nothing is planned or applied.
+      - run: terraform init -backend=false -input=false
       - run: terraform validate
 
   helm-clouds:
-    name: Helm renders for AWS, Azure and GCP
+    name: Helm renders for AWS, Azure, GCP and kind
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -268,25 +275,17 @@ jobs:
             | tar -xz -C "$RUNNER_TEMP" kubeconform
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Lint, render and validate every values file
+        run: bash check_chart.sh
+      - name: Alert rules
         run: |
-          crds='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
-          for values in "" commerce-platform/values-aws.yaml commerce-platform/values-azure.yaml \
-              commerce-platform/values-gcp.yaml ../kind/values-kind.yaml; do
-            args=()
-            [ -n "$values" ] && args=(-f "$values")
-            echo "::group::${values:-default values}"
-            helm lint commerce-platform "${args[@]}"
-            helm template commerce commerce-platform "${args[@]}" \
-              | kubeconform -strict -summary -schema-location default -schema-location "$crds"
-            helm template commerce commerce-platform "${args[@]}" --set vllm.enabled=true \
-              | kubeconform -strict -summary -schema-location default -schema-location "$crds"
-            echo "::endgroup::"
-          done
+          docker run --rm --entrypoint promtool -v "$PWD/commerce-platform/files:/rules:ro" \
+            prom/prometheus:v3.17.0 check rules /rules/alerts.yml
 
   helm-kind:
-    name: Helm chart installed in a kind cluster
+    name: Helm chart installed in a kind cluster, with an investigation in it
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
-    needs: [java, frontend]
+    needs: [python, java, gateway, frontend]
     defaults:
       run:
         working-directory: e-commerce/commerce-disruption-platform
@@ -298,47 +297,145 @@ jobs:
           cluster_name: kind
       - name: Build and load images
         run: |
+          docker build -t commerce-gateway:ci services/gateway-java
           docker build -t commerce-api:ci services/api-java
+          docker build -t commerce-agents:ci services/agents
           docker build -t commerce-console:ci frontend
-          kind load docker-image commerce-api:ci commerce-console:ci --name kind
-      - name: Install the chart and check readiness
+          kind load docker-image commerce-{gateway,api,agents,console}:ci --name kind
+      - name: Install the chart and run an investigation
         run: bash deploy/kind/ci-install.sh
 
   containers:
-    name: Container image builds
+    name: Optional images and every Compose profile
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
-    needs: [python, java, frontend]
+    needs: [python]
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
-        with:
-          context: ${{ env.PROJECT_DIR }}/services/agents
-          push: false
-          tags: commerce-agent:ci
-      - name: Agent service image with the Hugging Face and MLflow libraries (INSTALL_ML=true)
+      - name: Agent image with the Hugging Face and MLflow libraries (INSTALL_ML=true)
         uses: docker/build-push-action@v6
         with:
           context: ${{ env.PROJECT_DIR }}/services/agents
           push: false
           build-args: INSTALL_ML=true
-          tags: commerce-agent:ci-ml
-      - name: MLflow server image for the cloud deployments
-        uses: docker/build-push-action@v6
-        with:
-          context: ${{ env.PROJECT_DIR }}/deploy/mlflow
-          push: false
-          tags: commerce-mlflow:ci
-      - uses: docker/build-push-action@v6
-        with:
-          context: ${{ env.PROJECT_DIR }}/services/api-java
-          push: false
-          tags: commerce-api:ci
-      - uses: docker/build-push-action@v6
-        with:
-          context: ${{ env.PROJECT_DIR }}/frontend
-          push: false
-          tags: commerce-console:ci
-      - name: Validate Docker Compose file
+          tags: commerce-agents:ci-ml
+      - name: Validate the Docker Compose files
         working-directory: ${{ env.PROJECT_DIR }}
-        run: cp .env.example .env && docker compose config --quiet
+        run: |
+          docker compose config --quiet
+          cp .env.example .env
+          docker compose --profile "*" -f docker-compose.yml -f docker-compose.test.yml -f docker-compose.faults.yml config --quiet
+
+  platform-e2e:
+    name: Whole platform end to end
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    needs: [python, java, gateway, frontend]
+    defaults:
+      run:
+        working-directory: e-commerce/commerce-disruption-platform
+    env:
+      COMPOSE: docker compose -f docker-compose.yml -f docker-compose.test.yml
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start the platform
+        run: $COMPOSE up -d --build --wait --wait-timeout 900
+      - name: Sign in, investigate, learn, and check limits, traces, logs, metrics and alerts
+        run: python3 infra/e2e/check_platform.py
+      - name: Show service logs
+        if: failure()
+        run: |
+          $COMPOSE ps -a
+          $COMPOSE logs --tail 300
+      - name: Stop the platform
+        if: always()
+        run: $COMPOSE down -v
+
+  load:
+    name: Load test, console users and investigations
+    if: github.ref == 'refs/heads/main' && github.event_name != 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    needs: [python, java, gateway, frontend]
+    defaults:
+      run:
+        working-directory: e-commerce/commerce-disruption-platform
+    env:
+      COMPOSE: docker compose -f docker-compose.yml -f docker-compose.test.yml
+      # Limits that a company would reach on purpose are out of the way here; the end-to-end check tests them.
+      LIMIT_INVESTIGATIONS_COST: "1"
+      TOKENS_PER_TENANT_HOUR: "5000000"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start the platform
+        run: $COMPOSE up -d --build --wait --wait-timeout 900
+      - name: Console users at a steady rate and at a peak
+        run: python3 -u infra/load/run_load.py people
+      - name: Investigations, and nothing lost
+        run: python3 -u infra/load/run_load.py investigations
+      - name: Show service logs
+        if: failure()
+        run: |
+          $COMPOSE ps -a
+          $COMPOSE logs --tail 300
+      - name: Stop the platform
+        if: always()
+        run: $COMPOSE down -v
+
+  faults:
+    name: Failure tests with cut and silent connections
+    if: github.ref == 'refs/heads/main' && github.event_name != 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    needs: [python, java, gateway, frontend]
+    defaults:
+      run:
+        working-directory: e-commerce/commerce-disruption-platform
+    env:
+      COMPOSE: docker compose -f docker-compose.yml -f docker-compose.test.yml -f docker-compose.faults.yml
+      # Limits that a company would reach on purpose are out of the way here; the end-to-end check tests them.
+      LIMIT_INVESTIGATIONS_COST: "1"
+      TOKENS_PER_TENANT_HOUR: "5000000"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start the platform
+        run: $COMPOSE up -d --build --wait --wait-timeout 900
+      - name: Break one thing at a time
+        run: python3 -u infra/faults/run_faults.py
+        timeout-minutes: 60
+      - name: Show service logs
+        if: failure()
+        run: |
+          $COMPOSE ps -a
+          $COMPOSE logs --tail 300
+      - name: Stop the platform
+        if: always()
+        run: $COMPOSE down -v
+
+  model-evaluation:
+    name: Evaluation of the agents with a real model
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: e-commerce/commerce-disruption-platform/services/agents
+    env:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Fixed cases, scored; skipped without a key
+        run: |
+          if [ -z "$OPENAI_API_KEY" ]; then
+            echo "::notice::No OPENAI_API_KEY secret, so the real model was not evaluated."
+            exit 0
+          fi
+          python -m pip install -r requirements.txt
+          python -m app.evaluation --model openai --min-score 0.8 --report eval-report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: real-model-eval-report
+          path: e-commerce/commerce-disruption-platform/services/agents/eval-report.json
+          if-no-files-found: ignore

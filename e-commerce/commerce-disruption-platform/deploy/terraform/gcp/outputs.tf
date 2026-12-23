@@ -59,14 +59,14 @@ output "mlflow_bucket" {
   value       = google_storage_bucket.mlflow.name
 }
 
-output "ingress_static_ip_name" {
-  description = "Global static IP name for the Ingress annotation kubernetes.io/ingress.global-static-ip-name."
-  value       = google_compute_global_address.ingress.name
+output "public_static_ip_name" {
+  description = "Global static IP name for publicRoute.addresses in values-gcp.yaml."
+  value       = google_compute_global_address.public.name
 }
 
-output "ingress_static_ip" {
+output "public_static_ip" {
   description = "Global static IP address; point your DNS A record here."
-  value       = google_compute_global_address.ingress.address
+  value       = google_compute_global_address.public.address
 }
 
 output "workload_service_accounts" {

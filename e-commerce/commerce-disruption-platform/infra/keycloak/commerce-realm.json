@@ -23,6 +23,10 @@
       {
         "name": "KNOWLEDGE_EDITOR",
         "description": "Upload policy and playbook documents for the agents"
+      },
+      {
+        "name": "agent-caller",
+        "description": "May call the agent service. For the API's own account, never for people"
       }
     ]
   },
@@ -56,6 +60,60 @@
             "access.token.claim": "true",
             "id.token.claim": "false",
             "userinfo.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "realm roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "realm_access.roles",
+            "multivalued": "true",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "audience commerce-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "commerce-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "commerce-api",
+      "name": "Commerce API, signing in as itself",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "local-service-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "attributes": {
+        "access.token.lifespan": "300"
+      },
+      "protocolMappers": [
+        {
+          "name": "audience agent-service",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "agent-service",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
             "introspection.token.claim": "true"
           }
         },
@@ -113,6 +171,14 @@
       ],
       "realmRoles": [
         "APPROVER"
+      ]
+    },
+    {
+      "username": "service-account-commerce-api",
+      "enabled": true,
+      "serviceAccountClientId": "commerce-api",
+      "realmRoles": [
+        "agent-caller"
       ]
     }
   ]

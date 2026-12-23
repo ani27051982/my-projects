@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Author: Animesh Kumar Dubey
+# Lints the chart, renders it with every values file and with every option on, and checks the
+# objects against the Kubernetes and custom-resource schemas. Needs helm and kubeconform.
+set -euo pipefail
+cd "$(dirname "$0")"
+CRDS='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+
+check() {
+  echo "== $1"; shift
+  helm lint commerce-platform "$@" >/dev/null
+  helm template commerce commerce-platform "$@" \
+    | kubeconform -strict -summary -schema-location default -schema-location "$CRDS"
+}
+
+check "default values"
+for cloud in aws azure gcp; do check "$cloud" -f "commerce-platform/values-$cloud.yaml"; done
+check "kind" -f ../kind/values-kind.yaml
+check "every option" \
+  --set secrets.create=true,secrets.values.DATABASE_PASSWORD=a,secrets.values.SERVICE_CLIENT_SECRET=b \
+  --set vllm.enabled=true,vllm.lora.enabled=true,vllm.lora.artifactUri=runs:/1/adapter \
+  --set mlflow.enabled=true,mlflow.artifactsDestination=s3://artifacts,referenceModel.enabled=true \
+  --set jobs.knowledgeUpgrade.enabled=true,config.otelExporterOtlpEndpoint=http://collector:4318
+kubeconform -strict -summary -schema-location default ../kind/neighbours.yaml

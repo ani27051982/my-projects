@@ -2,10 +2,10 @@
 # EKS Pod Identity: one IAM role per Kubernetes service account. A pod gets AWS credentials only
 # through its service account, so no access keys exist anywhere.
 #
-#   kube-system/aws-load-balancer-controller -> manage ALBs for the Ingress
+#   kube-system/aws-load-balancer-controller -> manage the ALB of the public Gateway
 #   external-secrets/external-secrets         -> read this environment's Secrets Manager secrets
-#   <app_namespace>/commerce-api              -> MSK (IAM auth) for event intake
-#   <app_namespace>/commerce-agent            -> read MLflow artifacts; optionally call Bedrock
+#   <app_namespace>/commerce-api              -> MSK (IAM auth)
+#   <app_namespace>/commerce-agent            -> MSK, read MLflow artifacts; optionally call Bedrock
 #   <app_namespace>/commerce-mlflow           -> read/write the MLflow artifact bucket
 
 module "pod_identity_lb_controller" {
@@ -43,14 +43,9 @@ module "pod_identity_external_secrets" {
   }
 }
 
-module "pod_identity_api" {
-  source  = "terraform-aws-modules/eks-pod-identity/aws"
-  version = "~> 2.12"
-
-  name                 = "${local.name}-api-java"
-  attach_custom_policy = true
-
-  policy_statements = [
+# The API and the investigation worker read and write the same Kafka topics.
+locals {
+  msk_statements = [
     {
       sid       = "MskCluster"
       actions   = ["kafka-cluster:Connect", "kafka-cluster:DescribeCluster"]
@@ -73,6 +68,16 @@ module "pod_identity_api" {
       resources = ["${replace(aws_msk_serverless_cluster.events.arn, ":cluster/", ":group/")}/*"]
     },
   ]
+}
+
+module "pod_identity_api" {
+  source  = "terraform-aws-modules/eks-pod-identity/aws"
+  version = "~> 2.12"
+
+  name                 = "${local.name}-api-java"
+  attach_custom_policy = true
+
+  policy_statements = local.msk_statements
 
   associations = {
     this = {
@@ -91,6 +96,7 @@ module "pod_identity_agent" {
   attach_custom_policy = true
 
   policy_statements = concat(
+    local.msk_statements,
     [
       {
         sid       = "ReadModelArtifacts"

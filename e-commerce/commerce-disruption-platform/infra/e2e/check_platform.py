@@ -1,225 +1,278 @@
 #!/usr/bin/env python3
 # Author: Animesh Kumar Dubey
-"""End-to-end check of the running platform: Keycloak sign-in, the Java API and Kafka intake.
+"""End-to-end check of the running platform, from the browser's address to the agents and back.
 
-It signs in the way the console does (Authorization Code flow with PKCE, no password grant),
-checks the access token carries the tenant and realm roles the API needs, and then calls the API
-with real tokens: idempotent case creation, tenant listing, role and policy checks on approvals,
-CORS for the console origin and, with --event-summary, a case opened from a Kafka event.
-Standard library only, so it runs anywhere Python 3 does.
-
-Usage:
-  python3 check_platform.py --keycloak http://localhost:8081 [--api http://localhost:8080]
-                            [--event-summary "text of an event already sent to Kafka"]
+Start it first with the test ports: docker compose -f docker-compose.yml -f docker-compose.test.yml
+up -d --build --wait. The check signs in like the console, opens a case, follows an investigation
+live, decides and closes the case, uploads a document, sends events through Kafka, and then looks
+for the same requests in the traces, metrics and logs. It can be repeated on the same platform.
 """
 
 from __future__ import annotations
 
-import argparse
-import base64
-import hashlib
-import html
-import http.cookiejar
 import json
-import re
 import secrets
-import sys
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
-from pathlib import Path
+from collections import defaultdict
+from datetime import UTC, datetime, timedelta
 
-REALM_FILE = Path(__file__).resolve().parents[1] / "keycloak" / "commerce-realm.json"
-CLIENT_ID = "commerce-console"
-REDIRECT_URI = "http://localhost:3000/"
-CONSOLE_ORIGIN = "http://localhost:3000"
+from platform_client import (
+    CONSOLE,
+    KEYCLOAK,
+    ROOT,
+    call,
+    check,
+    claims,
+    investigation_input,
+    metric,
+    open_case,
+    progress,
+    send_events,
+    sign_in,
+    sql,
+    wait_for,
+)
 
-
-class _StopAtConsole(urllib.request.HTTPRedirectHandler):
-    """Follow Keycloak's own redirects, but stop at the console redirect that carries the code."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if newurl.startswith(REDIRECT_URI):
-            raise _CodeRedirect(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-class _CodeRedirect(Exception):
-    def __init__(self, location: str) -> None:
-        super().__init__(location)
-        self.location = location
-
-
-class _BrowserCookiePolicy(http.cookiejar.DefaultCookiePolicy):
-    """Browsers treat http://localhost as a secure context and send Secure cookies there."""
-
-    def return_ok_secure(self, cookie, request):
-        host = urllib.parse.urlparse(request.get_full_url()).hostname
-        return host in {"localhost", "127.0.0.1"} or super().return_ok_secure(cookie, request)
+RUN = secrets.token_hex(4)
 
 
-def _realm_password(username: str) -> str:
-    realm = json.loads(REALM_FILE.read_text(encoding="utf-8"))
-    user = next(item for item in realm["users"] if item["username"] == username)
-    return user["credentials"][0]["value"]
+def the_front_door() -> None:
+    page = call("GET", "/")
+    check(page.status == 200 and '<div id="root">' in page.text, "the gateway serves the console")
+    policy = page.headers.get("content-security-policy", "")
+    check(KEYCLOAK in policy and "default-src 'self'" in policy, "with a content security policy")
+    settings = call("GET", "/config.js").text
+    check(f'oidcUrl: "{KEYCLOAK}"' in settings, "and the address of the sign-in service")
+    check(call("GET", "/api/v1/cases").status == 401, "the API asks for a sign-in")
+    forged = sign_in("analyst")[:-8] + "AAAAAAAA"
+    check(call("GET", "/api/v1/cases", forged).status == 401, "and refuses a forged token")
+    inner = call("POST", "/internal/v1/events/assess", body={})
+    check(inner.status in (404, 405), "the agent service cannot be reached from outside")
 
 
-def sign_in(keycloak: str, username: str) -> str:
-    """Run the browser's PKCE sign-in with a cookie jar and return the access token."""
-    verifier = secrets.token_urlsafe(48)
-    challenge = (
-        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+def signing_in() -> tuple[str, str]:
+    analyst, approver = sign_in("analyst"), sign_in("approver")
+    for name, token, role in (
+        ("analyst", analyst, "OPS_ANALYST"),
+        ("approver", approver, "APPROVER"),
+    ):
+        told = claims(token)
+        roles = told["realm_access"]["roles"]
+        right = (
+            told["tenant_id"] == "demo-retail" and role in roles and "commerce-api" in told["aud"]
+        )
+        check(right, f"the {name} signed in with a tenant and the role {role}")
+        check("agent-caller" not in roles, f"the {name} may not call the agent service")
+    return analyst, approver
+
+
+def one_case(analyst: str, approver: str) -> None:
+    summary = f"Supplier 7 is two days late (check {RUN})"
+    key = {"Idempotency-Key": f"check-{RUN}"}
+    body = {"disruptionType": "supplier_delay", "summary": summary}
+    created = call("POST", "/api/v1/cases", analyst, body, key)
+    check(created.status == 201 and created["status"] == "OPEN", "the analyst opened a case")
+    again = call("POST", "/api/v1/cases", analyst, body, key)
+    same = again.status == 200 and again["id"] == created["id"]
+    check(same and again.headers["idempotent-replayed"] == "true", "sending it twice made one case")
+    changed = call("POST", "/api/v1/cases", analyst, body | {"summary": "Another"}, key)
+    check(changed.status == 422, "the same key with other content is refused")
+    case = f"/api/v1/cases/{created['id']}"
+    page = call("GET", "/api/v1/cases?limit=1", analyst)
+    check([x["id"] for x in page.body] == [created["id"]], "the newest case comes first")
+
+    # The investigation runs in the background, and its steps arrive while it runs.
+    began = time.monotonic()
+    started = call("POST", f"{case}/investigations", analyst, investigation_input())
+    took = time.monotonic() - began
+    check(started.status == 202, f"the investigation was accepted after {took * 1000:.0f} ms")
+    twice = call("POST", f"{case}/investigations", analyst, investigation_input())
+    check(twice.status == 409, "a second one has to wait for the first")
+    seen, moments, end = [], [], ""
+    for event, data in progress(created["id"], started["id"], analyst):
+        if event == "step":
+            seen.append(json.loads(data))
+            moments.append(time.monotonic())
+        else:
+            end = data
+    check(end == "DONE", f"it finished with {end}")
+    check([x["seq"] for x in seen] == list(range(1, len(seen) + 1)), f"{len(seen)} steps in order")
+    check(moments[-1] - moments[0] > 0.5, "and they arrived one by one, not all at the end")
+    stored = call("GET", f"{case}/investigations/{started['id']}", approver)
+    result = stored["result"]
+    check(stored.status == 200 and result["recommendations"], "the approver can read the result")
+    cited = {chunk for item in result["conversation"] for chunk in item["cited_chunk_ids"]}
+    known = {item["chunk_id"] for item in result["evidence"]}
+    check(cited and cited <= known, "every citation points to a document that was really found")
+    check(any(x.get("simulation") for x in result["recommendations"]), "options carry a simulation")
+
+    approval = {
+        "decision": "APPROVED",
+        "reason": "Checked end to end",
+        "actionType": "reroute_inventory",
+        "estimatedCost": 9000,
+    }
+    decide = f"{case}/approvals"
+    check(call("POST", decide, analyst, approval).status == 403, "the analyst may not decide")
+    blind = call("POST", decide, approver, approval)
+    check(
+        blind.body.get("code") == "NEWER_INVESTIGATION_EXISTS",
+        "nobody decides without the evidence",
     )
-    state = secrets.token_urlsafe(16)
-    base = f"{keycloak.rstrip('/')}/realms/commerce/protocol/openid-connect"
-    opener = urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar(_BrowserCookiePolicy())), _StopAtConsole()
+    approval["investigationId"] = started["id"]
+    refused = call("POST", decide, approver, approval)
+    check(refused.status == 422 and refused["violations"], "a cost above the policy is refused")
+    decision = call("POST", decide, approver, approval | {"estimatedCost": 1200})
+    check(decision.status == 201 and decision["policyVersion"], "the approver decided")
+    late = call("POST", f"{case}/investigations", analyst, investigation_input())
+    check(late.status == 409, "a decided case is not investigated again")
+    outcome = {"stockoutHours": 31.5, "delayHours": 12, "notes": "Transfer came early"}
+    check(call("POST", f"{case}/outcome", analyst, outcome).status == 201, "the analyst closed it")
+    detail = call("GET", case, analyst)
+    closed = detail["status"] == "CLOSED" and detail["outcome"]["delayHours"] == 12
+    check(closed and detail["decision"]["decision"] == "APPROVED", "the case tells its whole story")
+    learned = sql(
+        f"SELECT count(*) FROM training_example WHERE investigation_id = '{started['id']}'"
     )
-    query = urllib.parse.urlencode(
-        {
-            "client_id": CLIENT_ID,
-            "redirect_uri": REDIRECT_URI,
-            "response_type": "code",
-            "scope": "openid",
-            "state": state,
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
-        }
-    )
-    page = opener.open(f"{base}/auth?{query}", timeout=30).read().decode()
-    match = re.search(r'<form[^>]*id="kc-form-login"[^>]*action="([^"]+)"', page)
-    if not match:
-        raise SystemExit("Keycloak did not show its login form")
-    form = urllib.parse.urlencode(
-        {"username": username, "password": _realm_password(username), "credentialId": ""}
-    ).encode()
-    try:
-        opener.open(html.unescape(match.group(1)), data=form, timeout=30)
-        raise SystemExit(f"Sign-in as {username} did not redirect back to the console")
-    except _CodeRedirect as redirect:
-        params = urllib.parse.parse_qs(urllib.parse.urlparse(redirect.location).query)
-    if params.get("state") != [state] or "code" not in params:
-        raise SystemExit("The console redirect had no code or a wrong state")
-    body = urllib.parse.urlencode(
-        {
-            "grant_type": "authorization_code",
-            "client_id": CLIENT_ID,
-            "code": params["code"][0],
-            "redirect_uri": REDIRECT_URI,
-            "code_verifier": verifier,
-        }
-    ).encode()
-    with urllib.request.urlopen(f"{base}/token", data=body, timeout=30) as response:
-        return json.loads(response.read())["access_token"]
+    check(learned == "1", "and the models can learn from it")
 
 
-def claims(token: str) -> dict:
-    payload = token.split(".")[1]
-    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+def points(source: str) -> list[dict]:
+    must = [{"key": "source_id", "match": {"value": source}}]
+    path = "http://localhost:6333/collections/commerce_knowledge_reference/points/scroll"
+    found = call("POST", path, body={"filter": {"must": must}, "with_payload": True})
+    return [(x["payload"]["version"], x["payload"]["active"]) for x in found["result"]["points"]]
 
 
-def call(method: str, url: str, token: str | None = None, body: dict | None = None,
-         headers: dict | None = None) -> tuple[int, dict, dict]:
-    request = urllib.request.Request(url, method=method, headers=dict(headers or {}))
-    if token:
-        request.add_header("Authorization", f"Bearer {token}")
-    data = None
-    if body is not None:
-        data = json.dumps(body).encode()
-        request.add_header("Content-Type", "application/json")
-    try:
-        with urllib.request.urlopen(request, data=data, timeout=30) as response:
-            raw = response.read()
-            return response.status, dict(response.headers), json.loads(raw) if raw else {}
-    except urllib.error.HTTPError as error:
-        raw = error.read()
-        try:
-            parsed = json.loads(raw) if raw else {}
-        except json.JSONDecodeError:
-            parsed = {}
-        return error.code, dict(error.headers), parsed
+def one_document(analyst: str, approver: str) -> None:
+    source = f"check-{RUN}"
+    body = {"sourceId": source, "title": "Check policy", "category": "carrier_policy"}
+    documents = "/api/v1/knowledge/documents"
+    refused = call("POST", documents, approver, body | {"text": "First"})
+    check(refused.status == 403, "only editors may upload documents")
+
+    def status(version: int) -> str:
+        found = call("GET", documents, analyst).body
+        return next(
+            x["status"] for x in found if (x["sourceId"], x["version"]) == (source, version)
+        )
+
+    for version, text in ((1, "Use carrier A."), (2, "Use carrier B.")):
+        saved = call("POST", documents, analyst, body | {"text": text})
+        check(saved.status == 202 and saved["version"] == version, f"version {version} was saved")
+        wait_for(lambda v=version: status(v) == "ACTIVE", f"version {version} came into use", 60)
+    check(status(1) == "REPLACED", "version 1 was replaced")
+    check(points(source) == [(2, True)], "and the search index holds only the new text")
 
 
-def check(condition: bool, message: str) -> None:
-    print(("PASS " if condition else "FAIL ") + message)
-    if not condition:
-        sys.exit(1)
+def one_event(analyst: str) -> None:
+    event = {
+        "schemaVersion": 1,
+        "eventId": f"check-{RUN}",
+        "tenantId": "demo-retail",
+        "source": "carrier",
+        "disruptionType": "carrier_outage",
+        "entityId": "carrier-9",
+        "summary": f"Hub closed, urgent (check {RUN})",
+        "occurredAt": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "correlationKey": f"carrier-{RUN}",
+    }
+    send_events([event, event, event | {"eventId": f"check-{RUN}-2"}, {"schemaVersion": 9}])
+
+    def opened():
+        cases = call("GET", "/api/v1/cases", analyst).body
+        return [x for x in cases if x["summary"] == event["summary"]]
+
+    case, *others = wait_for(opened, "an event from Kafka opened a case", 60)
+    timeline = f"/api/v1/cases/{case['id']}/events"
+    wait_for(lambda: len(call("GET", timeline, analyst).body) == 2, "a related event joined it", 30)
+    check(not others, "the repeated event did not open another one")
+    entry = call("GET", timeline, analyst).body[0]
+    triaged = entry["urgency"] in {"urgent", "routine", "informational"}
+    check(triaged and isinstance(entry["anomalous"], bool), "with the agent service's triage")
+
+
+def limits(analyst: str) -> None:
+    cases = [open_case(analyst, f"Limit check {RUN} {number}") for number in range(7)]
+    codes = [
+        call(
+            "POST", f"/api/v1/cases/{x['id']}/investigations", analyst, investigation_input()
+        ).status
+        for x in cases
+    ]
+    check(set(codes) == {202, 429}, f"too many investigations at once are refused: {codes}")
+    ids = ",".join(f"'{x['id']}'" for x in cases)
+    busy = f"SELECT count(*) FROM investigation WHERE case_id IN ({ids}) AND finished_at IS NULL"
+    wait_for(lambda: sql(busy) == "0", "the accepted ones finished", 180)
+
+
+def operations() -> None:
+    start = datetime.now(UTC) - timedelta(hours=1)
+    recent = {
+        "query.service_name": "commerce-investigation-worker",
+        "query.start_time_min": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "query.start_time_max": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "query.num_traces": 20,
+    }
+    parts = {"commerce-gateway", "commerce-api", "commerce-investigation-worker"}
+
+    def traced():
+        query = urllib.parse.urlencode(recent)
+        found = call("GET", f"http://localhost:16686/api/v3/traces?{query}").body.get("result", {})
+        services = defaultdict(set)
+        for resource in found.get("resourceSpans", []):
+            told = {x["key"]: x["value"] for x in resource["resource"]["attributes"]}
+            for scope in resource["scopeSpans"]:
+                for span in scope["spans"]:
+                    services[span["traceId"]].add(told["service.name"]["stringValue"])
+        return next((trace for trace, names in services.items() if parts <= names), None)
+
+    trace = wait_for(traced, "one trace leads from the gateway through Kafka to the worker", 90)
+
+    def logged():
+        search = urllib.parse.urlencode({"query": f'{{service_name=~".+"}} | trace_id="{trace}"'})
+        answer = call("GET", f"http://localhost:3100/loki/api/v1/query_range?{search}")
+        return answer.body["data"]["result"] if answer.status == 200 else None
+
+    lines = wait_for(logged, "the log lines carry the same trace id", 60)
+    check("eyJ" not in json.dumps(lines), "and no token")
+    for name in ("gateway", "api", "agent-service", "investigation-worker", "drift-monitor"):
+        wait_for(lambda n=name: metric(f'{{job="commerce-{n}"}}'), f"metrics of {name}", 90)
+    for name in (
+        "commerce_investigations_total",
+        "commerce_model_tokens_total",
+        "commerce_outbox_oldest_seconds",
+        "commerce_knowledge_oldest_unfinished_seconds",
+        "gateway_rate_limiter_up",
+        'resilience4j_circuitbreaker_state{name="triage"}',
+        "http_server_requests_milliseconds_bucket",
+        'gen_ai_client_token_usage_sum{job="ai-gateway"}',
+    ):
+        wait_for(lambda n=name: metric(n), f"Prometheus has {name}", 90)
+    rules = call("GET", "http://localhost:9090/api/v1/rules").body["data"]["groups"]
+    broken = [x["name"] for group in rules for x in group["rules"] if x["health"] == "err"]
+    check(rules and not broken, "every alert rule can be evaluated")
+    states = {x["name"]: x["state"] for group in rules for x in group["rules"]}
+    check(states["ServiceDown"] != "firing", "and none says that a running service is down")
+    folder = ROOT / "infra/observability/grafana/dashboards"
+    panels = json.loads((folder / "commerce-platform.json").read_text())["panels"]
+    drawn = [t["expr"] for p in panels if p["type"] == "timeseries" for t in p["targets"]]
+    # Quality, drift and take-overs have no data on a new platform; the rest has some by now.
+    later = ("commerce_evaluation", "commerce_event_drift", "commerce_model_input_drift")
+    empty = [x for x in drawn if not metric(x) and not any(name in x for name in later)]
+    check(not empty, f"the dashboard draws every panel ({len(drawn)} queries) {empty or ''}")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--keycloak", required=True)
-    parser.add_argument("--api")
-    parser.add_argument("--event-summary")
-    args = parser.parse_args()
-    issuer = f"{args.keycloak.rstrip('/')}/realms/commerce"
-
-    analyst = sign_in(args.keycloak, "analyst")
-    approver = sign_in(args.keycloak, "approver")
-    analyst_claims, approver_claims = claims(analyst), claims(approver)
-    check(analyst_claims.get("iss") == issuer, f"analyst token issuer is {issuer}")
-    check(analyst_claims.get("tenant_id") == "demo-retail", "analyst token has tenant_id demo-retail")
-    check("OPS_ANALYST" in analyst_claims.get("realm_access", {}).get("roles", []),
-          "analyst token has the OPS_ANALYST realm role")
-    check(approver_claims.get("tenant_id") == "demo-retail", "approver token has the same tenant")
-    check("APPROVER" in approver_claims.get("realm_access", {}).get("roles", []),
-          "approver token has the APPROVER realm role")
-    if not args.api:
-        return
-
-    api = args.api.rstrip("/")
-    status, _, _ = call("GET", f"{api}/api/v1/cases")
-    check(status == 401, "API refuses a request without a token (401)")
-    case_body = {"disruptionType": "carrier_outage", "summary": f"Hub closed (e2e {secrets.token_hex(4)})"}
-    key = {"Idempotency-Key": f"e2e-{secrets.token_hex(8)}"}
-    status, _, created = call("POST", f"{api}/api/v1/cases", analyst, case_body, key)
-    check(status == 201 and created.get("status") == "OPEN", "analyst creates a case (201)")
-    status, headers, again = call("POST", f"{api}/api/v1/cases", analyst, case_body, key)
-    replayed = {name.lower(): value for name, value in headers.items()}.get("idempotent-replayed")
-    check(status == 200 and again.get("id") == created["id"] and replayed == "true",
-          "repeating the same Idempotency-Key returns the same case (200, replayed)")
-    status, _, cases = call("GET", f"{api}/api/v1/cases", analyst)
-    check(status == 200 and any(item["id"] == created["id"] for item in cases),
-          "analyst lists the case in the demo-retail tenant")
-    status, _, _ = call("POST", f"{api}/api/v1/cases/{created['id']}/approvals", analyst,
-                        {"decision": "APPROVED", "reason": "e2e"})
-    check(status == 403, "analyst cannot record a decision (403)")
-    approval = {"decision": "APPROVED", "reason": "Checked end to end",
-                "actionType": "reroute_inventory", "estimatedCost": 9000}
-    status, _, refused = call("POST", f"{api}/api/v1/cases/{created['id']}/approvals", approver, approval)
-    check(status == 422 and refused.get("code") == "POLICY_CHECK_FAILED",
-          "policy refuses a cost above the demo-retail limit (422)")
-    approval["estimatedCost"] = 1200
-    status, _, decision = call("POST", f"{api}/api/v1/cases/{created['id']}/approvals", approver, approval)
-    check(status == 201 and decision.get("decision") == "APPROVED" and decision.get("policyVersion"),
-          "approver records a decision that passes policy (201)")
-    status, headers, _ = call(
-        "OPTIONS", f"{api}/api/v1/cases",
-        headers={"Origin": CONSOLE_ORIGIN, "Access-Control-Request-Method": "GET",
-                 "Access-Control-Request-Headers": "authorization"},
-    )
-    allowed = {key.lower(): value for key, value in headers.items()}.get(
-        "access-control-allow-origin")
-    check(status == 200 and allowed == CONSOLE_ORIGIN, "CORS allows the console origin")
-
-    if args.event_summary:
-        deadline = time.time() + 90
-        matching: list = []
-        while time.time() < deadline and not matching:
-            _, _, cases = call("GET", f"{api}/api/v1/cases", analyst)
-            matching = [item for item in cases if item.get("summary") == args.event_summary]
-            if not matching:
-                time.sleep(2)
-        check(len(matching) == 1, "a Kafka event opened exactly one case in the demo-retail tenant")
-        status, _, timeline = call("GET", f"{api}/api/v1/cases/{matching[0]['id']}/events", approver)
-        check(status == 200 and len(timeline) == 1 and timeline[0].get("source") == "carrier",
-              "the case timeline shows the event")
-        entry = timeline[0] if timeline else {}
-        check(entry.get("urgency") in {"urgent", "routine", "informational"}
-              and isinstance(entry.get("anomalous"), bool)
-              and isinstance(entry.get("anomalyScore"), (int, float)),
-              "the event carries the agent service's ML triage and anomaly score")
+    the_front_door()
+    analyst, approver = signing_in()
+    one_case(analyst, approver)
+    one_document(analyst, approver)
+    one_event(analyst)
+    limits(analyst)
+    operations()
+    print(f"\nThe platform at {CONSOLE} works from end to end.")
 
 
 if __name__ == "__main__":

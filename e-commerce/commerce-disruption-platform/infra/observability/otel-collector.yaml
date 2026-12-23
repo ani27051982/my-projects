@@ -1,5 +1,5 @@
 # Author: Animesh Kumar Dubey
-# Receives OTLP from the Java API and the agent service; traces go to Jaeger, metrics to Prometheus.
+# Receives OTLP from every service: traces go to Jaeger, metrics to Prometheus, logs to Loki.
 receivers:
   otlp:
     protocols:
@@ -8,22 +8,42 @@ receivers:
       grpc:
         endpoint: 0.0.0.0:4317
 processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+  # The services log no e-mail addresses or tokens. This is the second line of defence.
+  transform/logs:
+    log_statements:
+      - context: log
+        statements:
+          - replace_pattern(body, "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}", "[email]")
+          - replace_pattern(body, "eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+", "[token]")
+          - replace_pattern(body, "sk-[A-Za-z0-9_-]{16,}", "[key]")
   batch: {}
 exporters:
   otlp/jaeger:
     endpoint: jaeger:4317
     tls:
       insecure: true
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp
   prometheus:
     # Series get job=<service.name>, so dashboards can split by service.
     endpoint: 0.0.0.0:8889
+    # A service sends its metrics every 15 seconds. When they stop, its series end here, and the
+    # ServiceDown alert fires.
+    metric_expiration: 45s
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
+      processors: [memory_limiter, batch]
       exporters: [otlp/jaeger]
     metrics:
       receivers: [otlp]
-      processors: [batch]
+      processors: [memory_limiter, batch]
       exporters: [prometheus]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, transform/logs, batch]
+      exporters: [otlphttp/loki]

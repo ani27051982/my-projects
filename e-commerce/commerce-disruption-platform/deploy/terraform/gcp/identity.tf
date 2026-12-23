@@ -58,6 +58,13 @@ resource "google_project_iam_member" "api_kafka" {
   member  = "serviceAccount:${google_service_account.workload["api-java"].email}"
 }
 
+# The investigation worker runs as the agent service's account.
+resource "google_project_iam_member" "agent_kafka" {
+  project = var.project_id
+  role    = "roles/managedkafka.client"
+  member  = "serviceAccount:${google_service_account.workload["agent-service"].email}"
+}
+
 # MLflow writes artifacts; the agent service reads them.
 resource "google_storage_bucket_iam_member" "mlflow" {
   bucket = google_storage_bucket.mlflow.name

@@ -31,8 +31,8 @@ externalSecrets:
   data:
     - secretKey: DATABASE_PASSWORD
       remoteKey: commerce-dev-database-password
-    - secretKey: SERVICE_TOKEN
-      remoteKey: commerce-dev-service-token
+    - secretKey: SERVICE_CLIENT_SECRET
+      remoteKey: commerce-dev-service-client-secret
     - secretKey: OPENAI_API_KEY
       remoteKey: commerce-dev-openai-api-key
 
@@ -44,7 +44,11 @@ config:
     user: commerce
   # Memorystore for Valkey, cluster mode disabled, reachable inside the VPC only.
   redisUrl: redis://<redis_endpoint>/0                   # terraform output redis_endpoint
-  kafkaBootstrapServers: <kafka_bootstrap_servers>       # terraform output kafka_bootstrap_servers
+  kafka:
+    bootstrapServers: <kafka_bootstrap_servers>          # terraform output kafka_bootstrap_servers
+    topicReplicas: 3
+    securityProtocol: SASL_SSL
+    saslMechanism: GCP_IAM                               # signs in with the pod's Google account
   # Official Qdrant Helm chart in namespace "qdrant", or a Qdrant Cloud URL.
   qdrantUrl: http://qdrant.qdrant.svc.cluster.local:6333
   oidc:
@@ -56,10 +60,8 @@ config:
 apiJava:
   replicaCount: 2
   image:
-    repository: <registry_url>/api-java                  # terraform output registry_url
-    tag: "0.1.0"
-  corsAllowedOrigins: https://commerce.example.com
-  # The API image carries Google's Kafka login handler, so event intake works with the settings below.
+    repository: <registry_url>/api                  # terraform output registry_url
+    tag: "0.2.0"
   eventsEnabled: true
   serviceAccount:
     create: true
@@ -86,10 +88,34 @@ apiJava:
   pdb:
     enabled: true
 
+# Managed models by default, with the key in the cloud's secret store. For an open model of your own
+# set ai.llm.provider=vllm, ai.llm.model=Qwen/Qwen2.5-7B-Instruct, vllm.enabled=true and
+# enable_gpu_pool=true in Terraform.
+ai:
+  # Open embeddings (sentence-transformers, 384 dimensions) run inside the pods.
+  embedding:
+    provider: huggingface
+    model: sentence-transformers/all-MiniLM-L6-v2
+    dimension: 384
+  collection: commerce_knowledge_minilm
+  reranker: cross-encoder
+  triageProvider: huggingface
+  # Set by the learning job (jobs.learning). Leave them out until it has run once.
+  # riskModelUri: models:/commerce-risk-model@champion
+  # forecastModelUri: models:/commerce-forecast-model@champion
+  modelCache:
+    enabled: true
+
+gateway:
+  replicaCount: 2
+  image: {repository: <registry_url>/gateway, tag: "0.2.0"}
+  autoscaling: {enabled: true}
+  pdb: {enabled: true}
+
 agentService:
   image:
-    repository: <registry_url>/agent-service             # built with --build-arg INSTALL_ML=true
-    tag: "0.1.0"
+    repository: <registry_url>/agents            # built with --build-arg INSTALL_ML=true
+    tag: "0.2.0"
   serviceAccount:
     create: true
     name: commerce-agent
@@ -97,36 +123,31 @@ agentService:
       iam.gke.io/gcp-service-account: <agent-service service account email>
   seedSampleKnowledge: true
   seedTenant: demo-retail
-  # Managed LLM by default. Self-hosted option: ai.llmProvider=vllm,
-  # llmModel=Qwen/Qwen2.5-7B-Instruct, vllm.enabled=true and enable_gpu_pool=true in Terraform.
-  llmModel: gpt-4o-mini
-  embeddingModel: sentence-transformers/all-MiniLM-L6-v2
-  embeddingDimension: 384
-  ai:
-    llmProvider: openai
-    embeddingProvider: huggingface
-    triageProvider: huggingface
-    riskModelUri: models:/commerce-risk-model/1
-  modelCache:
-    enabled: true
-  resources:
-    requests:
-      cpu: 500m
-      memory: 2Gi
-    limits:
-      cpu: "2"
-      memory: 4Gi
-  autoscaling:
-    enabled: true
-    minReplicas: 1
-    maxReplicas: 3
+  resources: &ml-resources
+    requests: {cpu: 500m, memory: 2Gi}
+    limits: {cpu: "2", memory: 4Gi}
+  autoscaling: {enabled: true, minReplicas: 1, maxReplicas: 3}
+
+investigationWorker:
+  replicaCount: 2
+  resources: *ml-resources
+  pdb: {enabled: true}
+
+aiGateway:
+  # Install the Envoy AI Gateway controller first (docs/07-cloud-deployment.md).
+  mode: controller
+  replicaCount: 2
+
+jobs:
+  evaluation: {enabled: true}
+  learning: {enabled: true}
 
 frontend:
   replicaCount: 2
+  oidcUrl: https://sso.example.com
   image:
-    # Built with VITE_API_URL=https://commerce.example.com and VITE_OIDC_URL=https://sso.example.com
-    repository: <registry_url>/frontend
-    tag: "0.1.0"
+    repository: <registry_url>/console
+    tag: "0.2.0"
   pdb:
     enabled: true
 
@@ -143,7 +164,7 @@ mlflow:
   enabled: true
   image:
     repository: <registry_url>/mlflow                    # built from deploy/mlflow/Dockerfile
-    tag: "3.18.0"
+    tag: "3.19.0"
   artifactsDestination: gs://<mlflow_bucket>/artifacts   # terraform output mlflow_bucket
   serviceAccount:
     create: true
@@ -151,19 +172,13 @@ mlflow:
     annotations:
       iam.gke.io/gcp-service-account: <mlflow service account email>
 
-# GKE Ingress (external Application Load Balancer) on the reserved static IP, with a
-# Google-managed certificate and an HTTP-to-HTTPS redirect. The load balancer health-checks
-# each backend at its readiness probe path.
-ingress:
+# The public address leads to the API gateway, through the Kubernetes Gateway API.
+publicRoute:
   enabled: true
-  # GKE selects its Ingress controller through the kubernetes.io/ingress.class annotation.
-  className: ""
-  host: commerce.example.com
-  annotations:
-    kubernetes.io/ingress.class: gce
-    kubernetes.io/ingress.global-static-ip-name: <ingress_static_ip_name>
-  gke:
-    managedCertificate:
-      enabled: true
-    httpsRedirect:
-      enabled: true
+  host: commerce.example.com       # your own domain
+  gatewayClassName: gke-l7-global-external-managed
+  addresses: [{type: NamedAddress, value: <public_static_ip_name>}]   # terraform output public_static_ip_name
+  tls: {enabled: true, secretName: commerce-tls}
+
+monitoring:
+  enabled: true

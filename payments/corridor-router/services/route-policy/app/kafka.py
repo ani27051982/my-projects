@@ -49,6 +49,8 @@ def consumer_config(bootstrap: str, group: str, env: dict[str, str] | None = Non
         "group.id": group,
         "auto.offset.reset": "earliest",
         "enable.auto.commit": False,
+        # A topic that appears after the start is found within half a minute, not five.
+        "topic.metadata.refresh.interval.ms": 30_000,
     }
 
 

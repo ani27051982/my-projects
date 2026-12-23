@@ -1,5 +1,5 @@
 # Author: Animesh Kumar Dubey
-# Receives OTLP traces from the payout API and the route policy and sends them to Jaeger.
+# Receives OTLP from every service: traces go to Jaeger, logs to Loki.
 receivers:
   otlp:
     protocols:
@@ -8,15 +8,34 @@ receivers:
       grpc:
         endpoint: 0.0.0.0:4317
 processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+  # The services do not log names or account numbers. This is the second line of defence.
+  redaction/logs:
+    allow_all_keys: true
+    blocked_values:
+      - '\b[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}\b'
+  transform/logs:
+    log_statements:
+      - context: log
+        statements:
+          - replace_pattern(body, "\\b[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}\\b", "[account]")
   batch: {}
 exporters:
   otlp/jaeger:
     endpoint: jaeger:4317
     tls:
       insecure: true
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
+      processors: [memory_limiter, batch]
       exporters: [otlp/jaeger]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, transform/logs, redaction/logs, batch]
+      exporters: [otlphttp/loki]

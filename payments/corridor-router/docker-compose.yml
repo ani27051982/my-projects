@@ -1,19 +1,27 @@
 # Author: Animesh Kumar Dubey
-# Local platform: PostgreSQL, Redis, Kafka (Redpanda), the Feast feature server, the route policy,
-# the outcome worker, the Java payout API, Keycloak and the observability stack.
-# Profiles: "ml" adds MLflow and a training job; "gpu" adds a vLLM server (needs an NVIDIA GPU).
+# The whole platform on one machine. Merchants and operators come in through the gateway only
+# (http://localhost:8088); the consoles below are bound to this machine. Services inside have no
+# published ports: docker-compose.test.yml opens them for the end-to-end check, and
+# docker-compose.faults.yml puts Toxiproxy between services for the failure tests.
+# Profiles: "ml" adds MLflow and a training job, "reports" the weekly report and the training data
+# export, "gpu" a vLLM server (needs an NVIDIA GPU).
 x-otel: &otel
+  OTEL_ENABLED: "true"
+  OTEL_LOGS_ENABLED: "true"
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
 
+x-python: &python
+  build:
+    context: ./services/route-policy
+  image: corridor-route-policy:local
+
 services:
-  # Author: Animesh Kumar Dubey
   postgres:
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: corridor
       POSTGRES_USER: corridor
       POSTGRES_PASSWORD: corridor-local-only
-    ports: ["5434:5432"]
     volumes: ["postgres-data:/var/lib/postgresql/data"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U corridor -d corridor"]
@@ -21,17 +29,14 @@ services:
       timeout: 3s
       retries: 10
 
-  # Author: Animesh Kumar Dubey
   redis:
-    image: redis:7-alpine
-    ports: ["6380:6379"]
+    image: redis:8-alpine
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
 
-  # Author: Animesh Kumar Dubey
   kafka:
     image: redpandadata/redpanda:v24.3.8
     command:
@@ -47,13 +52,14 @@ services:
       - --node-id
       - "0"
       - --check=false
+      # "faulty" is only used by the failure tests: it sends clients back through Toxiproxy.
       - --kafka-addr
-      - internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - internal://0.0.0.0:9092,faulty://0.0.0.0:9093
       - --advertise-kafka-addr
-      - internal://kafka:9092,external://localhost:19092
+      - internal://kafka:9092,faulty://toxiproxy:9093
       - --set
       - redpanda.auto_create_topics_enabled=true
-    ports: ["19092:19092"]
+    volumes: ["kafka-data:/var/lib/redpanda/data"]
     healthcheck:
       # rpk pads its columns, so match any spacing after "Healthy:".
       test: ["CMD-SHELL", "rpk cluster health | grep -Eq 'Healthy:[[:space:]]+true'"]
@@ -61,20 +67,58 @@ services:
       timeout: 5s
       retries: 12
 
-  # Author: Animesh Kumar Dubey
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    environment:
+      CLICKHOUSE_PASSWORD: clickhouse-local-only
+    volumes: ["clickhouse-data:/var/lib/clickhouse"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8123/ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Throwaway certificates for mutual TLS with the partners and for signing messages.
+  certificates:
+    image: alpine/openssl:3.5.4
+    entrypoint: ["/bin/sh", "/make-certs.sh"]
+    volumes:
+      - ./infra/certs/make-certs.sh:/make-certs.sh:ro
+      - certificates:/certs
+
+  partner-simulator:
+    build: ./services/partner-simulator
+    environment:
+      TLS_CERT: /certs/partners.pem
+      TLS_KEY: /certs/partners.key
+      TLS_CLIENT_CA: /certs/ca.pem
+      SIGNING_CERT: /certs/signing.pem
+    volumes: ["certificates:/certs:ro"]
+    depends_on:
+      certificates:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import ssl,urllib.request as u; c=ssl.create_default_context(cafile='/certs/ca.pem'); c.load_cert_chain('/certs/payout-api.pem','/certs/payout-api.key'); u.urlopen('https://localhost:8090/health',context=c)"
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
   feature-server:
     build:
       context: ./services/route-policy
       dockerfile: Dockerfile.features
     environment:
       REDIS_CONNECTION_STRING: redis:6379
-    ports: ["6566:6566"]
     depends_on:
       redis:
         condition: service_healthy
 
-  # Author: Animesh Kumar Dubey
   route-policy:
+    <<: *python
     build:
       context: ./services/route-policy
       args:
@@ -85,57 +129,124 @@ services:
       ROUTING_KILL_SWITCH: ${ROUTING_KILL_SWITCH:-false}
       REASON_NORMALISER: ${REASON_NORMALISER:-rules}
       FEATURE_SERVER_URL: http://feature-server:6566
-      ADMIN_TOKEN: ${ROUTE_POLICY_ADMIN_TOKEN:-local-admin-token}
+      REDIS_URL: redis://redis:6379
+      OIDC_ISSUER_URI: http://localhost:8081/realms/corridor
+      OIDC_JWK_SET_URI: http://keycloak:8080/realms/corridor/protocol/openid-connect/certs
       VLLM_URL: http://vllm:8000
-    ports: ["8000:8000"]
     depends_on:
       feature-server:
         condition: service_healthy
 
-  # Author: Animesh Kumar Dubey
   outcome-worker:
-    build:
-      context: ./services/route-policy
+    <<: *python
     command: ["python", "-m", "app.worker"]
     environment:
+      <<: *otel
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       FEATURE_SERVER_URL: http://feature-server:6566
-    healthcheck:
-      disable: true
+    healthcheck: &worker-health
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:9100/metrics')"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
     depends_on:
       kafka:
         condition: service_healthy
       feature-server:
         condition: service_healthy
 
-  # Author: Animesh Kumar Dubey
+  analytics:
+    <<: *python
+    command: ["python", "-m", "app.analytics"]
+    environment:
+      <<: *otel
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_PASSWORD: clickhouse-local-only
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+    depends_on:
+      kafka:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+
+  # Asks every partner for its rate and compares it with the middle rate. The local feed comes from
+  # the simulator; set FX_FEED_URL to the European Central Bank's address for real rates.
+  fx-worker:
+    <<: *python
+    command: ["python", "-m", "app.fx_worker"]
+    environment:
+      <<: *otel
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      REDIS_URL: redis://redis:6379
+      FX_FEED_URL: ${FX_FEED_URL:-https://partner-simulator:8090/fx/mid.xml}
+      FX_INTERVAL_SECONDS: ${FX_INTERVAL_SECONDS:-60}
+      PARTNER_BASE_URL: https://partner-simulator:8090
+      PARTNER_CA_CERT: /certs/ca.pem
+      PARTNER_CLIENT_CERT: /certs/payout-api.pem
+      PARTNER_CLIENT_KEY: /certs/payout-api.key
+    volumes: ["certificates:/certs:ro"]
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+    depends_on:
+      kafka:
+        condition: service_healthy
+      partner-simulator:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
   payout-api:
     build: ./services/payout-api-java
+    # A stable name: after a restart it continues its own payouts.
+    hostname: payout-api-0
     environment:
+      <<: *otel
       JDBC_DATABASE_URL: jdbc:postgresql://postgres:5432/corridor
       DATABASE_USER: corridor
       DATABASE_PASSWORD: corridor-local-only
       ROUTE_POLICY_URL: http://route-policy:8000
-      ROUTE_POLICY_ADMIN_TOKEN: ${ROUTE_POLICY_ADMIN_TOKEN:-local-admin-token}
+      ROUTE_POLICY_CLIENT_REGISTRATION: route-policy
+      SERVICE_CLIENT_ID: corridor-payout-api
+      SERVICE_CLIENT_SECRET: ${SERVICE_CLIENT_SECRET:-local-service-secret}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       CORRIDOR_EVENTS_ENABLED: "true"
       OIDC_ISSUER_URI: http://localhost:8081/realms/corridor
       OIDC_JWK_SET_URI: http://keycloak:8080/realms/corridor/protocol/openid-connect/certs
-      OTEL_ENABLED: "true"
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OIDC_TOKEN_URI: http://keycloak:8080/realms/corridor/protocol/openid-connect/token
+      PARTNER_MODE: http
+      PARTNER_ATLAS_URL: https://partner-simulator:8090/atlas-bank
+      PARTNER_HARBOR_URL: https://partner-simulator:8090/harbor-fx
+      PARTNER_SUMMIT_URL: https://partner-simulator:8090/summit-rails
+      PARTNER_MERIDIAN_URL: https://partner-simulator:8090/meridian-pay
+      PARTNER_ORBIT_URL: https://partner-simulator:8090/orbit-wallet
+      PARTNER_SSL_BUNDLE: partners
+      SPRING_SSL_BUNDLE_PEM_PARTNERS_KEYSTORE_CERTIFICATE: file:/certs/payout-api.pem
+      SPRING_SSL_BUNDLE_PEM_PARTNERS_KEYSTORE_PRIVATEKEY: file:/certs/payout-api.key
+      SPRING_SSL_BUNDLE_PEM_PARTNERS_TRUSTSTORE_CERTIFICATE: file:/certs/ca.pem
+      PARTNER_SIGNING_LOCATION: file:/certs/signing.p12
+      PARTNER_SIGNING_PASSWORD: local-signing
+      PARTNER_STATUS_CHECKS: ${PARTNER_STATUS_CHECKS:-PT5S,PT15S,PT30S,PT1M,PT2M,PT5M,PT10M}
       # Local only: lets webhooks reach a receiver on your machine over plain http.
       WEBHOOK_ALLOW_HTTP: "true"
       WEBHOOK_SIGNING_SECRET: ${WEBHOOK_SIGNING_SECRET:-local-webhook-secret}
       # Adds a merchant key from .env; map keys cannot come from a plain environment variable.
       SPRING_APPLICATION_JSON: '{"corridor":{"security":{"api-keys":{"${MERCHANT_API_KEY:-local-demo-key}":"${MERCHANT_ID:-merchant-demo}"}}}}'
     extra_hosts: ["host.docker.internal:host-gateway"]
-    ports: ["8080:8080"]
+    volumes: ["certificates:/certs:ro"]
+    restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
       route-policy:
         condition: service_healthy
       kafka:
+        condition: service_healthy
+      partner-simulator:
         condition: service_healthy
     healthcheck:
       # The JRE image has no curl, so bash's /dev/tcp asks the health endpoint directly.
@@ -145,36 +256,74 @@ services:
       retries: 30
       start_period: 20s
 
-  # Author: Animesh Kumar Dubey
+  gateway:
+    build: ./services/gateway-java
+    environment:
+      <<: *otel
+      PAYOUT_API_URL: http://payout-api:8080
+      REDIS_URL: redis://redis:6379
+      OIDC_ISSUER_URI: http://localhost:8081/realms/corridor
+      OIDC_JWK_SET_URI: http://keycloak:8080/realms/corridor/protocol/openid-connect/certs
+      LIMIT_PAYOUTS_RATE: ${LIMIT_PAYOUTS_RATE:-10}
+      LIMIT_PAYOUTS_BURST: ${LIMIT_PAYOUTS_BURST:-20}
+    ports: ["8088:8088"]
+    depends_on:
+      redis:
+        condition: service_healthy
+      payout-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/9088 && printf 'GET /actuator/health/readiness HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
   keycloak:
-    image: quay.io/keycloak/keycloak:26.1
+    image: keycloak/keycloak:26.8.4
     command: ["start-dev", "--http-port=8080", "--hostname=http://localhost:8081", "--import-realm"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin-local-only
-    ports: ["8081:8080"]
+    ports: ["127.0.0.1:8081:8080"]
     volumes: ["./infra/keycloak/corridor-realm.json:/opt/keycloak/data/import/corridor-realm.json:ro"]
 
-  # Author: Animesh Kumar Dubey
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.167.0
     command: ["--config=/etc/otelcol/config.yaml"]
     volumes: ["./infra/observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro"]
-    ports: ["4318:4318"]
-    depends_on: [jaeger]
+    depends_on: [jaeger, loki]
 
-  # Author: Animesh Kumar Dubey
   jaeger:
     image: jaegertracing/jaeger:2.23.0
-    ports: ["16686:16686"]
+    ports: ["127.0.0.1:16686:16686"]
 
-  # Author: Animesh Kumar Dubey
+  loki:
+    image: grafana/loki:3.7.11
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ./infra/observability/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki-data:/loki
+
   prometheus:
     image: prom/prometheus:v3.17.0
-    volumes: ["./infra/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
-    ports: ["9090:9090"]
+    volumes:
+      - ./infra/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infra/observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports: ["127.0.0.1:9090:9090"]
 
-  # Author: Animesh Kumar Dubey
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml"]
+    volumes: ["./infra/observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro"]
+    ports: ["127.0.0.1:9093:9093"]
+    depends_on: [mailpit]
+
+  # A mailbox for alerts and reports that never sends anything out.
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    ports: ["127.0.0.1:8025:8025"]
+
   grafana:
     image: grafana/grafana:13.3.3
     environment:
@@ -184,10 +333,32 @@ services:
     volumes:
       - ./infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
-    ports: ["3002:3000"]
-    depends_on: [prometheus, jaeger]
+    ports: ["127.0.0.1:3002:3000"]
+    depends_on: [prometheus, jaeger, loki]
 
-  # Author: Animesh Kumar Dubey
+  weekly-report:
+    <<: *python
+    profiles: ["reports"]
+    command: ["python", "-m", "app.weekly_report", "--out", "/tmp/reports"]
+    environment:
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_PASSWORD: clickhouse-local-only
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      REPORT_TO: operations@corridor-router.invalid
+
+  # Yesterday's and today's decisions and spreads as Parquet files, for training.
+  dataset-export:
+    <<: *python
+    profiles: ["reports"]
+    user: root
+    command: ["python", "-m", "app.dataset", "--out", "/data", "--days", "1"]
+    environment:
+      DATABASE_URL: postgresql://corridor:corridor-local-only@postgres:5432/corridor
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_PASSWORD: clickhouse-local-only
+    volumes: ["training-data:/data"]
+
   mlflow:
     profiles: ["ml"]
     # The training image already has MLflow, so the server and its clients match.
@@ -199,10 +370,9 @@ services:
               "--backend-store-uri", "sqlite:////mlflow/mlflow.db", "--artifacts-destination", "/mlflow/artifacts"]
     environment:
       MLFLOW_DISABLE_TELEMETRY: "true"
-    ports: ["5000:5000"]
+    ports: ["127.0.0.1:5000:5000"]
     volumes: ["mlflow-data:/mlflow"]
 
-  # Author: Animesh Kumar Dubey
   # Nightly training job, run once here: trains, evaluates and registers a candidate in MLflow.
   trainer:
     profiles: ["ml"]
@@ -213,13 +383,11 @@ services:
               "--mlflow-uri", "http://mlflow:5000"]
     depends_on: [mlflow]
 
-  # Author: Animesh Kumar Dubey
   vllm:
     profiles: ["gpu"]
     image: vllm/vllm-openai:v0.8.5
     command: ["--model", "Qwen/Qwen2.5-7B-Instruct-AWQ", "--quantization", "awq", "--max-model-len", "4096",
               "--enable-prefix-caching"]
-    ports: ["8001:8000"]
     volumes: ["hf-cache:/root/.cache/huggingface"]
     deploy:
       resources:
@@ -231,5 +399,10 @@ services:
 
 volumes:
   postgres-data:
+  kafka-data:
+  clickhouse-data:
+  loki-data:
+  certificates:
+  training-data:
   mlflow-data:
   hf-cache:

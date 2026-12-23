@@ -48,6 +48,8 @@ spring:
             token-uri: ${OIDC_TOKEN_URI:${OIDC_ISSUER_URI:http://localhost:8081/realms/corridor}/protocol/openid-connect/token}
       resourceserver:
         jwt:
+          # A token for another service, such as the route policy, is refused here.
+          audiences: ${OIDC_AUDIENCE:corridor-api}
           issuer-uri: ${OIDC_ISSUER_URI:http://localhost:8081/realms/corridor}
           jwk-set-uri: ${OIDC_JWK_SET_URI:${OIDC_ISSUER_URI:http://localhost:8081/realms/corridor}/protocol/openid-connect/certs}
 management:

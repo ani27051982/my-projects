@@ -1,0 +1,100 @@
+"""MongoDB storage for NOTAMs: the parsed store (`notams`), the human review queue (`notam_review`)
+and the LLM call log (`llm_calls`, kept 30 days by a TTL index). Classes take a pymongo Database."""
+# Author: Animesh Kumar Dubey
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+from pymongo import ASCENDING, DESCENDING
+from pymongo.database import Database
+
+STATUSES = ("ACCEPTED", "REVIEW", "CONFIRMED", "CORRECTED")
+CALL_TTL_SECONDS = 30 * 24 * 3600
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _clean(doc: dict[str, Any] | None) -> dict[str, Any] | None:
+    if doc is None:
+        return None
+    out = dict(doc)
+    out.pop("_id", None)
+    for key, value in out.items():
+        if isinstance(value, datetime):
+            out[key] = value.replace(tzinfo=UTC).isoformat() if value.tzinfo is None else value.isoformat()
+    return out
+
+
+class NotamRepository:
+    def __init__(self, db: Database) -> None:
+        self.notams = db["notams"]
+        self.calls = db["llm_calls"]
+
+    def ensure_indexes(self) -> None:
+        self.notams.create_index([("notam_id", ASCENDING)], unique=True, name="notam_id_unique")
+        self.notams.create_index([("airport", ASCENDING), ("valid_from", ASCENDING)], name="airport_valid_from")
+        self.notams.create_index([("status", ASCENDING)], name="status")
+        self.calls.create_index([("at", ASCENDING)], expireAfterSeconds=CALL_TTL_SECONDS, name="ttl_30_days")
+
+    def save(self, notam_id: str, station: str, text: str, status: str, parsed: dict[str, Any] | None,
+             issues: list[str], confirmed_by: str | None = None) -> None:
+        if status not in STATUSES:
+            raise ValueError(f"unknown status {status}")
+        fields: dict[str, Any] = {
+            "station": station, "text": text, "status": status, "parsed": parsed, "issues": issues,
+            "confirmed_by": confirmed_by, "updated_at": _now(),
+            "airport": parsed["airport"] if parsed else None, "valid_from": parsed["start"] if parsed else None,
+        }
+        self.notams.update_one({"notam_id": notam_id}, {"$set": fields, "$setOnInsert": {"created_at": _now()}},
+                               upsert=True)
+
+    def get(self, notam_id: str) -> dict[str, Any] | None:
+        return _clean(self.notams.find_one({"notam_id": notam_id}))
+
+    def list(self, icao: str | None = None, status: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        query: dict[str, Any] = {}
+        if icao:
+            query["airport"] = icao
+        if status:
+            query["status"] = status
+        cursor = self.notams.find(query).sort("valid_from", ASCENDING).limit(limit)
+        return [d for d in map(_clean, cursor) if d is not None]
+
+    def log_call(self, prompt_version: str, model: str, ok: bool, seconds: float, error: str | None = None) -> None:
+        self.calls.insert_one({"at": _now(), "prompt_version": prompt_version, "model": model, "ok": ok,
+                               "seconds": round(seconds, 4), "error": error})
+
+
+class ReviewQueue:
+    """NOTAMs waiting for a person: unsure, failed a check, or the model gave no answer."""
+
+    def __init__(self, db: Database) -> None:
+        self.items = db["notam_review"]
+
+    def ensure_indexes(self) -> None:
+        self.items.create_index([("notam_id", ASCENDING)], unique=True, name="notam_id_unique")
+        self.items.create_index([("status", ASCENDING), ("created_at", DESCENDING)], name="status_created")
+
+    def enqueue(self, notam_id: str, station: str, text: str, proposal: dict[str, Any] | None,
+                reasons: list[str]) -> None:
+        self.items.update_one(
+            {"notam_id": notam_id},
+            {"$set": {"station": station, "text": text, "proposal": proposal, "reasons": reasons, "status": "OPEN",
+                      "resolution": None, "updated_at": _now()},
+             "$setOnInsert": {"created_at": _now()}},
+            upsert=True)
+
+    def get(self, notam_id: str) -> dict[str, Any] | None:
+        return _clean(self.items.find_one({"notam_id": notam_id}))
+
+    def list(self, status: str = "OPEN", limit: int = 100) -> list[dict[str, Any]]:
+        cursor = self.items.find({"status": status}).sort("created_at", DESCENDING).limit(limit)
+        return [d for d in map(_clean, cursor) if d is not None]
+
+    def resolve(self, notam_id: str, reviewer: str, action: str, final: dict[str, Any]) -> None:
+        self.items.update_one({"notam_id": notam_id}, {"$set": {
+            "status": "RESOLVED", "updated_at": _now(),
+            "resolution": {"by": reviewer, "action": action, "final": final, "at": _now()}}})

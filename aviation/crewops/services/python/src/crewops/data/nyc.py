@@ -4,8 +4,8 @@ It is BTS on-time data with tail numbers plus hourly airport weather, packaged o
 times are converted to UTC with each airport's time zone.
 """
 # Author: Animesh Kumar Dubey
-from datetime import timedelta
 import importlib.util
+from datetime import timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -28,7 +28,8 @@ def _local(date: pd.Series, hhmm: pd.Series, zone_of: pd.Series) -> pd.Series:
     naive = date + pd.to_timedelta(hours, unit="h") + pd.to_timedelta(minutes, unit="m")
     out = pd.Series(pd.NaT, index=date.index, dtype="datetime64[ns, UTC]")
     for zone, idx in zone_of.groupby(zone_of).groups.items():
-        out.loc[idx] = naive.loc[idx].dt.tz_localize(zone, ambiguous="NaT", nonexistent="shift_forward").dt.tz_convert("UTC")
+        local = naive.loc[idx].dt.tz_localize(zone, ambiguous="NaT", nonexistent="shift_forward")
+        out.loc[idx] = local.dt.tz_convert("UTC")
     return out
 
 

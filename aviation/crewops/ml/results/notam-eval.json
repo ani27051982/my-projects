@@ -1,0 +1,36 @@
+{
+  "all_fields_correct_rate": 1.0,
+  "auto_accepted": 271,
+  "auto_accepted_all_correct_rate": 1.0,
+  "auto_accepted_with_an_error": 0,
+  "backend_failures": 0,
+  "confidence_min": 0.8,
+  "exact_window_rate": 1.0,
+  "examples": 300,
+  "f1_gate": 0.9,
+  "field_accuracy": {
+    "airport": 1.0,
+    "capacity_effect": 1.0,
+    "capacity_reduction_pct": 1.0,
+    "end": 1.0,
+    "end_estimated": 1.0,
+    "runway": 1.0,
+    "start": 1.0,
+    "taxiway": 1.0,
+    "type": 1.0
+  },
+  "field_f1": {
+    "f1": 1.0,
+    "precision": 1.0,
+    "recall": 1.0
+  },
+  "model_id": "stand-in-rules",
+  "note": "Deterministic regular-expression rules run over synthetic NOTAMs made by crewops.data.notam_gen, whose phrasing the rules were written to cover, so a perfect score is expected and is not evidence of quality. The LLM path has been tested only against this stand-in; these numbers say nothing about a language model or about real NOTAM text.",
+  "parser": "stand-in parser, not a language model",
+  "passes_gate": true,
+  "prompt_version": "notam-v1",
+  "review_rate": 0.0967,
+  "review_reasons": {
+    "confidence": 29
+  }
+}

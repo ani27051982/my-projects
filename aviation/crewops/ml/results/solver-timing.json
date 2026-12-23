@@ -1,0 +1,102 @@
+{
+  "what": "Recovery solve time on a simulated hub thunderstorm (compile legal choices + CP-SAT + 3 plans)",
+  "generated_at": "2026-12-23T04:22:06+00:00",
+  "storm": {
+    "hub": "ATL",
+    "start_local_hour": 15,
+    "hours": 4,
+    "peak_minutes": 120.0
+  },
+  "day": "2026-06-02",
+  "seed": 7,
+  "paths": 2000,
+  "deadline_s": 60,
+  "cp_sat_workers": 8,
+  "machine": {
+    "python": "3.13.18",
+    "cpus": 4
+  },
+  "risk_run_seconds": 0.23,
+  "risk_items": 38,
+  "clusters": {
+    "CL-20260602-ATL-ATL-15": 16,
+    "CL-20260602-ATL-ATL-18": 2,
+    "CL-20260602-ATL-DCA-15": 2,
+    "CL-20260602-ATL-DFW-15": 2,
+    "CL-20260602-DFW-DCA-15": 2,
+    "CL-20260602-DFW-DFW-12": 2,
+    "CL-20260602-DFW-DFW-15": 8,
+    "CL-20260602-DFW-DFW-18": 2,
+    "CL-20260602-ORD-ORD-18": 2
+  },
+  "problems": [
+    {
+      "case": "largest_cluster",
+      "cluster_id": "CL-20260602-ATL-ATL-15",
+      "crews_at_risk": 16,
+      "crews_in_scope": 50,
+      "pairings_in_scope": 20,
+      "legal_choices": 472,
+      "rule_checks": 2916,
+      "model": {
+        "variables": 598,
+        "constraints": 509,
+        "choices": 472,
+        "variants": 24,
+        "cancel_vars": 20
+      },
+      "status": "OPTIMAL",
+      "proven_optimal": true,
+      "plans": 3,
+      "compile_seconds": 0.611,
+      "solve_seconds": 0.107,
+      "total_seconds_worst_of_runs": 0.73,
+      "total_seconds_all_runs": [
+        0.651,
+        0.671,
+        0.73
+      ],
+      "best_plan": {
+        "cost": 12878.0,
+        "robustness": 0.1285,
+        "crews_changed": 8
+      }
+    },
+    {
+      "case": "all_at_risk_crews_at_ATL",
+      "cluster_id": "CL-20260602-ATL-ALL",
+      "crews_at_risk": 22,
+      "crews_in_scope": 56,
+      "pairings_in_scope": 23,
+      "legal_choices": 618,
+      "rule_checks": 3604,
+      "model": {
+        "variables": 765,
+        "constraints": 634,
+        "choices": 618,
+        "variants": 32,
+        "cancel_vars": 23
+      },
+      "status": "OPTIMAL",
+      "proven_optimal": true,
+      "plans": 3,
+      "compile_seconds": 0.787,
+      "solve_seconds": 0.17,
+      "total_seconds_worst_of_runs": 0.97,
+      "total_seconds_all_runs": [
+        0.97,
+        0.82,
+        0.837
+      ],
+      "best_plan": {
+        "cost": 13456.0,
+        "robustness": 0.0855,
+        "crews_changed": 8
+      }
+    }
+  ],
+  "notes": [
+    "Synthetic airline and crews from crewops.data; the design target is p95 under 60 seconds.",
+    "Seconds are wall-clock on the machine named above, worst of the repeated runs."
+  ]
+}

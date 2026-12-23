@@ -1,0 +1,272 @@
+{
+  "what": "Brier score of per-crew duty-breach and missed-connection predictions on simulated days",
+  "generated_at": "2026-12-23T04:21:59+00:00",
+  "seed": 7,
+  "days": 20,
+  "paths": 2000,
+  "rho": 0.5,
+  "crew_duties": 4644,
+  "duty_breach": {
+    "positives": 160,
+    "base_rate": 0.0345,
+    "brier_monte_carlo": 0.01516,
+    "brier_monte_carlo_no_airport_hour_correlation": 0.01512,
+    "brier_propagation_baseline": 0.02218,
+    "brier_climatology_in_sample": 0.03327,
+    "brier_skill_vs_baseline": 0.3164,
+    "winner": "monte_carlo"
+  },
+  "missed_connection": {
+    "positives": 50,
+    "base_rate": 0.0108,
+    "brier_monte_carlo": 0.00893,
+    "brier_monte_carlo_no_airport_hour_correlation": 0.00892,
+    "brier_propagation_baseline": 0.00991,
+    "brier_climatology_in_sample": 0.01065,
+    "brier_skill_vs_baseline": 0.0985,
+    "winner": "monte_carlo"
+  },
+  "days_monte_carlo_better_on_breach": 16,
+  "reliability_duty_breach_monte_carlo": [
+    {
+      "from": 0.0,
+      "to": 0.1,
+      "n": 4384,
+      "mean_predicted": 0.0026,
+      "observed": 0.0048
+    },
+    {
+      "from": 0.1,
+      "to": 0.2,
+      "n": 46,
+      "mean_predicted": 0.1391,
+      "observed": 0.2609
+    },
+    {
+      "from": 0.2,
+      "to": 0.3,
+      "n": 31,
+      "mean_predicted": 0.2402,
+      "observed": 0.2903
+    },
+    {
+      "from": 0.3,
+      "to": 0.4,
+      "n": 37,
+      "mean_predicted": 0.3569,
+      "observed": 0.3243
+    },
+    {
+      "from": 0.4,
+      "to": 0.5,
+      "n": 38,
+      "mean_predicted": 0.4501,
+      "observed": 0.6842
+    },
+    {
+      "from": 0.5,
+      "to": 0.6,
+      "n": 6,
+      "mean_predicted": 0.5326,
+      "observed": 0.3333
+    },
+    {
+      "from": 0.6,
+      "to": 0.7,
+      "n": 26,
+      "mean_predicted": 0.6448,
+      "observed": 0.5385
+    },
+    {
+      "from": 0.7,
+      "to": 0.8,
+      "n": 24,
+      "mean_predicted": 0.7437,
+      "observed": 0.6667
+    },
+    {
+      "from": 0.8,
+      "to": 0.9,
+      "n": 35,
+      "mean_predicted": 0.8421,
+      "observed": 0.9143
+    },
+    {
+      "from": 0.9,
+      "to": 1.0,
+      "n": 17,
+      "mean_predicted": 0.9292,
+      "observed": 0.9412
+    }
+  ],
+  "per_day": [
+    {
+      "day": "2026-06-02",
+      "crew_duties": 242,
+      "breaches": 16,
+      "storm_airport_hours": 9,
+      "brier_monte_carlo": 0.03655,
+      "brier_propagation_baseline": 0.04959
+    },
+    {
+      "day": "2026-06-03",
+      "crew_duties": 248,
+      "breaches": 8,
+      "storm_airport_hours": 5,
+      "brier_monte_carlo": 0.00374,
+      "brier_propagation_baseline": 0.01613
+    },
+    {
+      "day": "2026-06-04",
+      "crew_duties": 224,
+      "breaches": 6,
+      "storm_airport_hours": 5,
+      "brier_monte_carlo": 0.00528,
+      "brier_propagation_baseline": 0.00893
+    },
+    {
+      "day": "2026-06-05",
+      "crew_duties": 236,
+      "breaches": 8,
+      "storm_airport_hours": 4,
+      "brier_monte_carlo": 0.01324,
+      "brier_propagation_baseline": 0.02542
+    },
+    {
+      "day": "2026-06-06",
+      "crew_duties": 230,
+      "breaches": 4,
+      "storm_airport_hours": 2,
+      "brier_monte_carlo": 0.00479,
+      "brier_propagation_baseline": 0.0087
+    },
+    {
+      "day": "2026-06-07",
+      "crew_duties": 208,
+      "breaches": 4,
+      "storm_airport_hours": 0,
+      "brier_monte_carlo": 0.00357,
+      "brier_propagation_baseline": 0.0
+    },
+    {
+      "day": "2026-06-08",
+      "crew_duties": 230,
+      "breaches": 2,
+      "storm_airport_hours": 0,
+      "brier_monte_carlo": 0.01229,
+      "brier_propagation_baseline": 0.0087
+    },
+    {
+      "day": "2026-06-09",
+      "crew_duties": 244,
+      "breaches": 7,
+      "storm_airport_hours": 9,
+      "brier_monte_carlo": 0.01794,
+      "brier_propagation_baseline": 0.02459
+    },
+    {
+      "day": "2026-06-10",
+      "crew_duties": 226,
+      "breaches": 9,
+      "storm_airport_hours": 12,
+      "brier_monte_carlo": 0.01431,
+      "brier_propagation_baseline": 0.02655
+    },
+    {
+      "day": "2026-06-11",
+      "crew_duties": 248,
+      "breaches": 9,
+      "storm_airport_hours": 6,
+      "brier_monte_carlo": 0.01371,
+      "brier_propagation_baseline": 0.0121
+    },
+    {
+      "day": "2026-06-12",
+      "crew_duties": 226,
+      "breaches": 7,
+      "storm_airport_hours": 7,
+      "brier_monte_carlo": 0.01349,
+      "brier_propagation_baseline": 0.0177
+    },
+    {
+      "day": "2026-06-13",
+      "crew_duties": 232,
+      "breaches": 6,
+      "storm_airport_hours": 6,
+      "brier_monte_carlo": 0.00763,
+      "brier_propagation_baseline": 0.00862
+    },
+    {
+      "day": "2026-06-14",
+      "crew_duties": 238,
+      "breaches": 7,
+      "storm_airport_hours": 5,
+      "brier_monte_carlo": 0.02041,
+      "brier_propagation_baseline": 0.03361
+    },
+    {
+      "day": "2026-06-15",
+      "crew_duties": 242,
+      "breaches": 5,
+      "storm_airport_hours": 8,
+      "brier_monte_carlo": 0.00732,
+      "brier_propagation_baseline": 0.01653
+    },
+    {
+      "day": "2026-06-16",
+      "crew_duties": 224,
+      "breaches": 19,
+      "storm_airport_hours": 9,
+      "brier_monte_carlo": 0.03431,
+      "brier_propagation_baseline": 0.05357
+    },
+    {
+      "day": "2026-06-17",
+      "crew_duties": 236,
+      "breaches": 6,
+      "storm_airport_hours": 9,
+      "brier_monte_carlo": 0.01097,
+      "brier_propagation_baseline": 0.01271
+    },
+    {
+      "day": "2026-06-18",
+      "crew_duties": 226,
+      "breaches": 5,
+      "storm_airport_hours": 7,
+      "brier_monte_carlo": 0.00987,
+      "brier_propagation_baseline": 0.01327
+    },
+    {
+      "day": "2026-06-19",
+      "crew_duties": 232,
+      "breaches": 9,
+      "storm_airport_hours": 13,
+      "brier_monte_carlo": 0.01192,
+      "brier_propagation_baseline": 0.00862
+    },
+    {
+      "day": "2026-06-20",
+      "crew_duties": 224,
+      "breaches": 17,
+      "storm_airport_hours": 4,
+      "brier_monte_carlo": 0.05181,
+      "brier_propagation_baseline": 0.07143
+    },
+    {
+      "day": "2026-06-21",
+      "crew_duties": 228,
+      "breaches": 6,
+      "storm_airport_hours": 1,
+      "brier_monte_carlo": 0.0102,
+      "brier_propagation_baseline": 0.02632
+    }
+  ],
+  "notes": [
+    "Synthetic data only: the airline, crews, weather and delays come from crewops.data.network_sim.",
+    "The forecasts are a stand-in for the delay GNN, drawn from the simulator's own shock distributions with a horizon-dependent error on storm intensity, so this measures the Monte Carlo layer, not a learned model. With a real model the gap could be larger or smaller.",
+    "The stand-in forecasts own departure delay only; arrival holding at stormy destinations is in the simulator but not in the forecast, so both methods under-predict late arrivals.",
+    "Truth is scored with the same rule arithmetic as the predictions (FDP and flight time from the scheduled report, rest before the next scheduled duty, cumulative windows).",
+    "The climatology Brier uses the base rate of the same days, so it is an optimistic reference.",
+    "The airport-hour correlation barely changes per-crew marginal probabilities (compare the no-correlation row); it matters for joint outcomes such as plan robustness and cluster size."
+  ]
+}

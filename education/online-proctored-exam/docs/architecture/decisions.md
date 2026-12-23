@@ -42,3 +42,15 @@ With the `prod` profile, tenant, user and role come only from the token, and the
 ## 10. No cache
 
 The original design has Redis. Measured saves take a few milliseconds without it, and a cache would add a second place where an exam could be out of date. Add one when a measurement shows the need, and never for answers, submissions or decisions.
+
+## 11. A gateway of our own, with counters in memory
+
+The gateway checks tokens and limits before a request costs anything, and it is the only part that can be reached. It counts people, not addresses, because a campus can share one. Counters in Redis would be exact, but then nobody could save an answer while Redis is away. **Cost:** with several copies a person can get a multiple of the limit, which is fine for stopping floods.
+
+## 12. Refuse the unimportant first
+
+A full service that treats everything alike loses answers because somebody reloads a list. The exam service counts requests in progress and closes the lanes one after the other. **Cost:** a reviewer has to wait on a busy exam day.
+
+## 13. No circuit breaker in front of MongoDB, and no saga
+
+Nothing useful can happen without the database, so a breaker would only add a second way to fail. The driver already waits for a new main server. A saga undoes steps in different stores, but here one transaction covers each change. **Cost:** none that a test has shown.

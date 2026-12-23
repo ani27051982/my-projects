@@ -81,9 +81,10 @@ def test_exclude_and_down_partners(client):
     assert resp.status_code == 409
 
 
-def test_kill_switch_and_rules_without_model(client, tmp_path):
-    assert client.post("/v1/admin/kill-switch", params={"enabled": True}).json()["kill_switch"]
-    body = _route(client).json()
+def test_kill_switch_and_rules_without_model(trained, tmp_path):
+    _, _, out = trained
+    stopped = TestClient(create_app(_settings(out / "policy.npz", kill=True)))
+    body = _route(stopped).json()
     assert body["mode"] == "kill-switch" and body["route_id"] == "summit-sepa"
     assert body["propensities"]["summit-sepa"] == 1.0
     no_model = TestClient(create_app(_settings(tmp_path / "missing.npz")))

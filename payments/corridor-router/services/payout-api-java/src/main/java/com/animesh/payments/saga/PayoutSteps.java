@@ -107,7 +107,8 @@ public class PayoutSteps {
         return transaction.execute(tx -> {
             RouteDecision decision = decisions.save(new RouteDecision(payout.getId(), attemptNo,
                     chosen.policyVersion(), chosen.mode(), chosen.routeId(),
-                    json.writeValueAsString(chosen.propensities()), chosen.explored(), now));
+                    json.writeValueAsString(chosen.propensities()), chosen.explored(),
+                    json.writeValueAsString(chosen.inputs()), now));
             return plan(attempts.save(new Attempt(payout.getId(), decision.getId(), attemptNo, chosen.routeId(),
                     Pacs008Mapper.messageId(payout.getId(), attemptNo), now)));
         });

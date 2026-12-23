@@ -3,27 +3,30 @@
 
 from __future__ import annotations
 
-import hmac
 import logging
 import time
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Response
+import redis
+from fastapi import Depends, FastAPI, HTTPException, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
 from app.catalog import CORRIDORS, PARTNERS, RAILS
 from app.config import Settings
 from app.features import Context, Route
-from app.fx import FxSpreadForecaster
+from app.fx import FxSpreadForecaster, load_forecaster
+from app.fx_feed import LiveSpread
 from app.guardrails import NoRouteAvailable, choose_route
 from app.health import HealthMonitor
 from app.online_features import FeatureServerClient, SharedHealth
 from app.policy import NeuralLinearPolicy
 from app.reasons import EmbeddingNormaliser, Normaliser, RuleNormaliser, VllmNormaliser
 from app.rollout import Rollout
-from app.telemetry import Metrics, otlp_exporter, setup_tracing
+from app.security import ADMIN, CALLER, ServiceAuth
+from app.shared_state import LocalSwitches, RedisSwitches, Switches, SwitchStore, connect
+from app.telemetry import SERVICE_NAME, Metrics, otlp_exporter, setup_logging, setup_tracing
 
 log = logging.getLogger("route-policy")
 
@@ -97,13 +100,6 @@ def load_policy(path: Path | None, backend: str = "numpy") -> NeuralLinearPolicy
     return policy
 
 
-def load_forecaster(path: Path | None) -> FxSpreadForecaster:
-    if path is not None and path.exists():
-        return FxSpreadForecaster.load(path)
-    log.warning("No FX model at %s; using published average spreads", path)
-    return FxSpreadForecaster()
-
-
 def create_app(
     settings: Settings | None = None,
     policy: NeuralLinearPolicy | None = None,
@@ -112,15 +108,23 @@ def create_app(
     forecaster: FxSpreadForecaster | None = None,
     feature_client: FeatureServerClient | None = None,
     span_exporter=None,
+    switches: SwitchStore | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
-    app = FastAPI(title="Corridor Router route policy", version="0.2.0")
+    app = FastAPI(title="Corridor Router route policy", version="0.3.0")
     metrics = Metrics()
     local_health = HealthMonitor()
     if feature_client is None and settings.feature_server_url:
         feature_client = FeatureServerClient(settings.feature_server_url)
     rollout = Rollout()
-    rollout.configure(settings.rollout_mode, settings.canary_percent)
+    if switches is None:
+        initial = Switches(settings.kill_switch, settings.rollout_mode, settings.canary_percent)
+        switches = (
+            RedisSwitches(connect(settings.redis_url), initial)
+            if settings.redis_url
+            else LocalSwitches(initial)
+        )
+    auth = ServiceAuth(settings.oidc_jwks_url, settings.oidc_issuer, settings.oidc_audience)
     state = {
         "policy": policy
         if policy is not None
@@ -129,22 +133,38 @@ def create_app(
         if candidate is not None
         else load_policy(settings.candidate_model_path, settings.model_backend),
         "forecaster": forecaster or load_forecaster(settings.fx_model_path),
+        "live_spread": LiveSpread(connect(settings.redis_url)) if settings.redis_url else None,
         "health": SharedHealth(feature_client, local_health) if feature_client else local_health,
         "normaliser": normaliser or build_normaliser(settings),
-        "kill_switch": settings.kill_switch,
     }
+
+    def current() -> Switches:
+        """Apply what operators decided on any replica, then return it."""
+        value = switches.read()
+        rollout.configure(value.rollout_mode, value.canary_percent)
+        candidate_now = state["candidate"]
+        if candidate_now is not None and value.promoted == candidate_now.version:
+            state["policy"], state["candidate"] = candidate_now, None
+        return value
+
+    def change(**changes) -> Switches:
+        try:
+            switches.update(**changes)
+        except redis.RedisError as exc:
+            raise HTTPException(503, "Redis is unavailable, so nothing was changed") from exc
+        return current()
+
+    guards = [
+        part.guard for part in (feature_client, state["normaliser"]) if hasattr(part, "guard")
+    ]
     exporter = span_exporter or (
         otlp_exporter(settings.otel_endpoint) if settings.otel_endpoint else None
     )
     if exporter is not None:
         app.state.tracer_provider = setup_tracing(app, exporter)
 
-    def require_admin(x_admin_token: Annotated[str | None, Header()] = None) -> None:
-        expected = settings.admin_token
-        if expected and not hmac.compare_digest((x_admin_token or "").encode(), expected.encode()):
-            raise HTTPException(status_code=401, detail="admin token required")
-
-    admin = [Depends(require_admin)]
+    caller = [Depends(auth.require(CALLER))]
+    admin = [Depends(auth.require(ADMIN))]
 
     @app.get("/healthz")
     def healthz() -> dict:
@@ -152,19 +172,20 @@ def create_app(
 
     @app.get("/metrics")
     def prometheus_metrics() -> Response:
+        for guard in guards:
+            metrics.breaker_open.labels(guard.name).set(int(guard.open))
         return Response(generate_latest(metrics.registry), media_type=CONTENT_TYPE_LATEST)
 
     @app.get("/v1/policy")
     def policy_info() -> dict:
+        now = current()
         p = state["policy"]
         c = state["candidate"]
         return {
             "version": p.version if p else None,
             "candidate_version": c.version if c else None,
             "backend": "onnx" if p is not None and p.backend is not None else "numpy",
-            "mode": "kill-switch"
-            if state["kill_switch"]
-            else ("bandit" if p else "rules-no-model"),
+            "mode": "kill-switch" if now.kill_switch else ("bandit" if p else "rules-no-model"),
             "fx_forecaster": state["forecaster"].version,
             "health_source": "feast" if isinstance(state["health"], SharedHealth) else "local",
             "rollout": rollout.as_dict(),
@@ -174,9 +195,10 @@ def create_app(
             "report": (p.metadata.get("report") if p else None),
         }
 
-    @app.post("/v1/route")
+    @app.post("/v1/route", dependencies=caller)
     def route(req: RouteRequest) -> dict:
         started = time.perf_counter()
+        now = current()
         ctx = Context(**req.context.model_dump())
         routes = [Route(**c.model_dump()) for c in req.candidates]
         try:
@@ -186,11 +208,12 @@ def create_app(
                 req.request_id,
                 state["policy"],
                 state["health"],
-                kill_switch=state["kill_switch"],
+                kill_switch=now.kill_switch,
                 exclude=frozenset(req.exclude),
                 forecaster=state["forecaster"],
                 candidate=state["candidate"],
                 rollout=rollout,
+                live_spread=state["live_spread"],
             )
         except NoRouteAvailable as exc:
             metrics.no_route.inc()
@@ -201,17 +224,21 @@ def create_app(
             metrics.explored.inc()
         return {"request_id": req.request_id, **choice.__dict__}
 
-    @app.post("/v1/fx/forecast")
+    @app.post("/v1/fx/forecast", dependencies=caller)
     def fx_forecast(req: FxIn) -> dict:
         ctx = Context(**req.context.model_dump())
         routes = [Route(**c.model_dump()) for c in req.candidates]
         forecaster = state["forecaster"]
+        forecasts = forecaster.forecast(ctx, routes)
+        if state["live_spread"] is not None:
+            forecasts = state["live_spread"].adjust(ctx.corridor, forecasts)
         return {
             "version": forecaster.version,
-            "forecasts": {k: v.as_dict() for k, v in forecaster.forecast(ctx, routes).items()},
+            "live": state["live_spread"] is not None,
+            "forecasts": {k: v.as_dict() for k, v in forecasts.items()},
         }
 
-    @app.post("/v1/outcomes")
+    @app.post("/v1/outcomes", dependencies=caller)
     def outcome(o: OutcomeIn) -> dict:
         health = local_health.record(o.route_id, o.success, o.latency_ms)
         metrics.outcomes.labels(o.route_id, "success" if o.success else "failure").inc()
@@ -222,39 +249,39 @@ def create_app(
             body["reason"] = reason.as_dict()
         return body
 
-    @app.get("/v1/partners/health")
+    @app.get("/v1/partners/health", dependencies=caller)
     def partners_health() -> list[dict]:
         return local_health.snapshot()
 
-    @app.post("/v1/reasons/normalise")
+    @app.post("/v1/reasons/normalise", dependencies=caller)
     def normalise(r: ReasonIn) -> dict:
         return state["normaliser"].normalise(r.text).as_dict()
 
     @app.post("/v1/admin/kill-switch", dependencies=admin)
     def kill_switch(enabled: bool) -> dict:
-        state["kill_switch"] = enabled
-        return {"kill_switch": enabled}
+        return {"kill_switch": change(kill_switch=enabled).kill_switch}
 
     @app.get("/v1/admin/rollout", dependencies=admin)
     def get_rollout() -> dict:
+        current()
         return rollout.as_dict()
 
     @app.post("/v1/admin/rollout", dependencies=admin)
     def set_rollout(body: RolloutIn) -> dict:
         if body.mode != "off" and state["candidate"] is None:
             raise HTTPException(status_code=409, detail="no candidate policy is loaded")
-        rollout.configure(body.mode, body.canary_percent)
+        change(rollout_mode=body.mode, canary_percent=body.canary_percent)
         return rollout.as_dict()
 
     @app.post("/v1/admin/rollout/promote", dependencies=admin)
     def promote_candidate() -> dict:
         if state["candidate"] is None:
             raise HTTPException(status_code=409, detail="no candidate policy is loaded")
-        state["policy"], state["candidate"] = state["candidate"], None
-        rollout.configure("off")
+        change(promoted=state["candidate"].version, rollout_mode="off", canary_percent=0)
         return {"version": state["policy"].version}
 
     return app
 
 
+setup_logging(SERVICE_NAME)
 app = create_app()

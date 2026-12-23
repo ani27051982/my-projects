@@ -10,7 +10,10 @@ Three normalisers share one interface:
   a confidence.
 - VllmNormaliser: asks an LLM served by vLLM through its OpenAI-compatible API,
   with a JSON schema so the answer is always a known code. Any error, unknown
-  code or low confidence falls back to the rules.
+  code or low confidence falls back to the rules. After three failures in a
+  row the server is left alone for a minute, and at most four calls run at once.
+  A payout never waits for the LLM: after half a second the rules answer, and the
+  LLM's own answer is kept for the next message with the same text.
 
 Every result says whether a person should review it. The Java service puts
 those into a review queue that operators work through.
@@ -24,12 +27,16 @@ import hashlib
 import json
 import re
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as TooSlow
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Protocol
 
 import httpx
 import numpy as np
+
+from app.resilience import Guard, Unavailable
 
 # A subset of ISO 20022 ExternalStatusReason1Code values seen on payouts.
 ISO_REASONS: dict[str, str] = {
@@ -134,22 +141,33 @@ class VllmNormaliser:
         client: httpx.Client | None = None,
         min_confidence: float = 0.6,
         fallback: Normaliser | None = None,
+        guard: Guard | None = None,
+        answer_within: float = 0.5,
     ) -> None:
         self.base_url = base_url.rstrip("/")
+        self.guard = guard or Guard("vllm", failures=3, open_for=60, at_once=4)
         self.model = model
         self.client = client or httpx.Client(timeout=10.0)
         self.min_confidence = min_confidence
         self.fallback = fallback or RuleNormaliser()
+        self.answer_within = answer_within
+        self.pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="vllm")
         self._cached = lru_cache(maxsize=4096)(self._ask)
 
     def normalise(self, text: str) -> NormalisedReason:
         key = hashlib.sha256((text or "").encode()).hexdigest()
         try:
-            return self._cached(key, text or "")
-        except (httpx.HTTPError, ValueError, KeyError, json.JSONDecodeError):
+            return self.pool.submit(self._cached, key, text or "").result(self.answer_within)
+        except (Unavailable, TooSlow):
             return self.fallback.normalise(text)
 
     def _ask(self, _key: str, text: str) -> NormalisedReason:
+        code, confidence = self.guard.call(lambda: self._request(text))
+        if confidence < self.min_confidence:
+            return self.fallback.normalise(text)
+        return _result(code, confidence, "llm")
+
+    def _request(self, text: str) -> tuple[str, float]:
         body = {
             "model": self.model,
             "temperature": 0,
@@ -171,9 +189,7 @@ class VllmNormaliser:
         confidence = float(answer["confidence"])
         if code not in ISO_REASONS or not 0 <= confidence <= 1:
             raise ValueError(f"unexpected answer {answer!r}")
-        if confidence < self.min_confidence:
-            return self.fallback.normalise(text)
-        return _result(code, confidence, "llm")
+        return code, confidence
 
 
 # Example messages per code: the embedding model compares new messages with these.

@@ -12,13 +12,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 import ray
 from ray import tune
 
 from app.model import TrainConfig
-from app.train import fit_and_evaluate, log_traffic, train_forecaster
+from app.train import fit_and_evaluate, log_traffic, real_traffic, train_forecaster
 
 SEARCH_SPACE = {
     "lr": tune.loguniform(5e-4, 1e-2),
@@ -50,12 +51,18 @@ def search(
     cpus: int = 2,
     space: dict | None = None,
     storage: Path | None = None,
+    data: Path | None = None,
 ) -> dict:
-    forecaster = train_forecaster(rows // 2, seed + 10, version="fx-tune")
-    log = log_traffic(rows, seed, forecaster)
+    """Runs on this machine, or on a Ray cluster when RAY_ADDRESS names one."""
+    if data is None:
+        log = log_traffic(rows, seed, train_forecaster(rows // 2, seed + 10, version="fx-tune"))
+    else:
+        _, log = real_traffic(data, seed, "fx-tune")
     started_here = not ray.is_initialized()
     if started_here:
-        ray.init(num_cpus=cpus, include_dashboard=False, log_to_driver=False)
+        address = os.getenv("RAY_ADDRESS")
+        here = {} if address else {"num_cpus": cpus, "include_dashboard": False}
+        ray.init(address=address, log_to_driver=False, **here)
     try:
         tuner = tune.Tuner(
             tune.with_resources(tune.with_parameters(trial, log=log, seed=seed), {"cpu": 1}),
@@ -80,16 +87,21 @@ def search(
             ray.shutdown()
 
 
-def main(argv: list[str] | None = None) -> int:  # pragma: no cover - thin CLI over search()
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--rows", type=int, default=20000)
     parser.add_argument("--samples", type=int, default=12)
     parser.add_argument("--cpus", type=int, default=2)
     parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--data", type=Path, default=None, help="Parquet from app.dataset")
+    parser.add_argument("--storage", type=Path, default=None, help="shared folder for a cluster")
     args = parser.parse_args(argv)
-    print(json.dumps(search(args.rows, args.samples, args.seed, args.cpus), indent=2))
+    best = search(
+        args.rows, args.samples, args.seed, args.cpus, storage=args.storage, data=args.data
+    )
+    print(json.dumps(best, indent=2))
     return 0
 
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     raise SystemExit(main())

@@ -11,6 +11,7 @@ from app import fx
 from app.features import FEATURE_DIM, encode_candidates
 from app.guardrails import choose_route
 from app.health import HealthMonitor, RouteHealth
+from app.kafka import consumer_config
 from app.online_features import FeatureServerClient, SharedHealth
 from app.onnx_export import build_model, export
 from app.onnx_runtime import OnnxNetwork
@@ -18,7 +19,6 @@ from app.policy import NeuralLinearPolicy
 from app.rollout import Rollout, bucket
 from app.simulator import ROUTES, CorridorSimulator, fx_spread_bps
 from app.train import calibration_metrics, spread_history, train_forecaster
-from app.worker import OutcomeWorker, consumer_config
 
 
 def test_spread_varies_and_forecaster_beats_the_table(tmp_path, eur_context, eur_routes):
@@ -171,53 +171,6 @@ def test_shared_health_through_feast():
     )
     local.record("x", False, 1)
     assert SharedHealth(broken, local).lookup(["x"])["x"].observations == 1
-
-
-class _Msg:
-    def __init__(self, value, error=None):
-        self._value, self._error = value, error
-
-    def value(self):
-        return self._value
-
-    def error(self):
-        return self._error
-
-
-class _Consumer:
-    def __init__(self, messages):
-        self.messages = list(messages)
-        self.committed = 0
-        self.closed = False
-        self.topics = None
-
-    def subscribe(self, topics):
-        self.topics = topics
-
-    def poll(self, timeout):
-        return self.messages.pop(0) if self.messages else None
-
-    def commit(self, message, asynchronous=False):
-        self.committed += 1
-
-    def close(self):
-        self.closed = True
-
-
-def test_outcome_worker_pushes_health():
-    store: dict = {}
-    features = FeatureServerClient("http://fs", httpx.Client(transport=_feast_transport(store)))
-    event = json.dumps({"routeId": "harbor-swift", "success": False, "latencyMs": 900}).encode()
-    consumer = _Consumer(
-        [None, _Msg(None, error="broker down"), _Msg(event), _Msg(b"not json"), _Msg(b"")]
-    )
-    worker = OutcomeWorker(consumer, features)
-    worker.run(max_messages=3)
-    assert consumer.topics == ["corridor.attempt-outcomes"] and consumer.closed
-    assert worker.handled == 1 and worker.rejected == 1 and consumer.committed == 3
-    assert store["harbor-swift"]["success_ewma"] == 0.0
-    worker.stop()
-    assert worker.running is False
 
 
 def test_consumer_config_for_managed_kafka():

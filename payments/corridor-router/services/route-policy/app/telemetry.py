@@ -3,13 +3,19 @@
 
 from __future__ import annotations
 
+import logging
+import os
+
 from fastapi import FastAPI
 from opentelemetry import trace
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from opentelemetry.instrumentation.logging.handler import LoggingHandler
+from opentelemetry.sdk._logs import LoggerProvider
+from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter
-from prometheus_client import CollectorRegistry, Counter, Histogram
+from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
 
 SERVICE_NAME = "corridor-route-policy"
 
@@ -49,6 +55,33 @@ class Metrics:
             buckets=(0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25),
             registry=self.registry,
         )
+        self.breaker_open = Gauge(
+            "corridor_breaker_open",
+            "1 while the circuit breaker for a service is open",
+            ["service"],
+            registry=self.registry,
+        )
+
+
+def setup_logging(service: str, endpoint: str | None = None) -> LoggerProvider | None:
+    """Log to the console, and to the collector when OTEL_LOGS_ENABLED is true.
+
+    Each exported line carries the trace id of the request it belongs to.
+    """
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    # One line per outgoing HTTP call would bury everything else.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    endpoint = endpoint or os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+    if os.getenv("OTEL_LOGS_ENABLED", "false").lower() != "true" or not endpoint:
+        return None
+    from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
+
+    provider = LoggerProvider(resource=Resource.create({"service.name": service}))
+    provider.add_log_record_processor(
+        BatchLogRecordProcessor(OTLPLogExporter(endpoint=endpoint.rstrip("/") + "/v1/logs"))
+    )
+    logging.getLogger().addHandler(LoggingHandler(logger_provider=provider))
+    return provider
 
 
 def setup_tracing(app: FastAPI, exporter: SpanExporter) -> TracerProvider:

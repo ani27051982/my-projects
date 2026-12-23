@@ -28,6 +28,7 @@ public class RouteDecision {
     private String chosenRoute;
     private String propensities;
     private boolean explored;
+    private String inputs;
     @Column(name = "created_at")
     private Instant createdAt;
 
@@ -35,7 +36,7 @@ public class RouteDecision {
     }
 
     public RouteDecision(UUID payoutId, int attemptNo, String policyVersion, String mode,
-            String chosenRoute, String propensities, boolean explored, Instant now) {
+            String chosenRoute, String propensities, boolean explored, String inputs, Instant now) {
         this.id = UUID.randomUUID();
         this.payoutId = payoutId;
         this.attemptNo = attemptNo;
@@ -44,6 +45,7 @@ public class RouteDecision {
         this.chosenRoute = chosenRoute;
         this.propensities = propensities;
         this.explored = explored;
+        this.inputs = inputs;
         this.createdAt = now;
     }
 

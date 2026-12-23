@@ -45,31 +45,26 @@ def test_onnx_backend_and_fx(trained):
     assert fx.json()["forecasts"]["summit-sepa"]["p90_bps"] >= 0
 
 
-def test_rollout_endpoints_and_admin_token(trained):
+def test_rollout_endpoints(trained, admin_auth):
     _, _, out = trained
     candidate = NeuralLinearPolicy.load(out / "policy.npz")
     candidate.version = "bandit-candidate"
-    app = create_app(_settings(out, admin_token="s3cret"), candidate=candidate)
-    client = TestClient(app)
-    assert client.get("/v1/admin/rollout").status_code == 401
-    headers = {"X-Admin-Token": "s3cret"}
-    resp = client.post(
-        "/v1/admin/rollout", json={"mode": "canary", "canary_percent": 100}, headers=headers
-    )
+    app = create_app(_settings(out, **admin_auth.settings), candidate=candidate)
+    client = TestClient(app, headers=admin_auth.header("route-admin", "route-caller"))
+    resp = client.post("/v1/admin/rollout", json={"mode": "canary", "canary_percent": 100})
     assert resp.json()["canary_percent"] == 100
     assert _route(client)["policy_version"] == "bandit-candidate"
-    client.post("/v1/admin/rollout", json={"mode": "shadow"}, headers=headers)
+    client.post("/v1/admin/rollout", json={"mode": "shadow"})
     assert _route(client)["shadow"]["policy_version"] == "bandit-candidate"
-    stats = client.get("/v1/admin/rollout", headers=headers).json()["stats"]
+    stats = client.get("/v1/admin/rollout").json()["stats"]
     assert stats["shadow_decisions"] == 1
-    promoted = client.post("/v1/admin/rollout/promote", headers=headers).json()
+    promoted = client.post("/v1/admin/rollout/promote").json()
     assert promoted["version"] == "bandit-candidate"
-    assert client.post("/v1/admin/rollout/promote", headers=headers).status_code == 409
-    assert (
-        client.post("/v1/admin/rollout", json={"mode": "shadow"}, headers=headers).status_code
-        == 409
-    )
-    assert client.post("/v1/admin/kill-switch?enabled=true", headers=headers).status_code == 200
+    assert _route(client)["policy_version"] == "bandit-candidate"
+    assert client.post("/v1/admin/rollout/promote").status_code == 409
+    assert client.post("/v1/admin/rollout", json={"mode": "shadow"}).status_code == 409
+    assert client.post("/v1/admin/kill-switch?enabled=true").json() == {"kill_switch": True}
+    assert _route(client)["mode"] == "kill-switch"
 
 
 def test_metrics_and_tracing(trained):
@@ -77,7 +72,8 @@ def test_metrics_and_tracing(trained):
     exporter = InMemorySpanExporter()
     app = create_app(_settings(out), span_exporter=exporter)
     client = TestClient(app)
-    _route(client)
+    explored = [_route(client, f"p-{i}")["explored"] for i in range(200)]
+    assert 0 < sum(explored) < 100, "exploration happens, and is the exception"
     client.post("/v1/outcomes", json={"route_id": "r", "success": False, "reason_text": "?"})
     client.post(
         "/v1/route",
@@ -89,6 +85,7 @@ def test_metrics_and_tracing(trained):
         },
     )
     text = client.get("/metrics").text
+    assert f"corridor_route_explored_total {float(sum(explored))}" in text
     assert "corridor_route_decisions_total" in text and "corridor_route_none_available" in text
     assert 'needs_review="True"' in text
     app.state.tracer_provider.force_flush()

@@ -13,7 +13,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.springframework.cloud.gateway.filter.ratelimit.KeyResolver;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.context.annotation.Primary;
 import org.springframework.data.redis.connection.ReactiveRedisConnection;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.http.HttpHeaders;
@@ -39,15 +38,8 @@ public class RateLimitConfig {
 
     /** One bucket per caller. The key is a hash, so no API key or token is ever written to Redis. */
     @Bean
-    @Primary
     KeyResolver callerKey() {
         return exchange -> Mono.just(callerOf(exchange));
-    }
-
-    /** One bucket per address, which stops a caller who tries out keys. */
-    @Bean
-    KeyResolver addressKey() {
-        return exchange -> Mono.just("address-" + addressOf(exchange.getRequest().getRemoteAddress()));
     }
 
     static String callerOf(ServerWebExchange exchange) {

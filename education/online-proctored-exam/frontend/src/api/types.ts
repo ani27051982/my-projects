@@ -12,6 +12,35 @@ export interface Question {
   points: number;
   /** Only staff receive this, and only for multiple choice. */
   correct_option?: string;
+  /** Set on a published exam's copies of a question bank's questions. */
+  bank_id?: string;
+}
+
+/** Every student gets this many questions of this bank, chosen at random. */
+export interface Draw {
+  bank_id: string;
+  count: number;
+}
+
+export interface QuestionBankSummary {
+  bank_id: string;
+  name: string;
+  description: string | null;
+  question_count: number;
+  /** null when the questions are worth different points. Such a bank can't be drawn from. */
+  points: number | null;
+  version: number;
+  updated_at: string;
+}
+
+export interface QuestionBank extends Omit<QuestionBankSummary, 'question_count' | 'points'> {
+  questions: Question[];
+}
+
+export interface NewQuestionBank {
+  name: string;
+  description: string;
+  questions: Question[];
 }
 
 export interface ExamSummary {
@@ -21,13 +50,22 @@ export interface ExamSummary {
   duration_minutes: number;
   max_attempts: number;
   proctored: boolean;
+  /** How many questions every student gets. */
   question_count: number;
+  /** The first and the last moment to start, or null for any time. */
+  opens_at: string | null;
+  closes_at: string | null;
   status: 'draft' | 'published';
   version: number;
+  server_time: string;
 }
 
-export interface Exam extends Omit<ExamSummary, 'question_count'> {
+export interface Exam extends Omit<ExamSummary, 'server_time'> {
+  /** Empty for a student, whose own questions come with the attempt. */
   questions: Question[];
+  draws: Draw[];
+  shuffle_questions: boolean;
+  shuffle_options: boolean;
   published_at: string | null;
 }
 
@@ -38,6 +76,11 @@ export interface NewExam {
   max_attempts: number;
   proctored: boolean;
   questions: Question[];
+  draws: Draw[];
+  shuffle_questions: boolean;
+  shuffle_options: boolean;
+  opens_at: string | null;
+  closes_at: string | null;
 }
 
 export interface Attempt {
@@ -50,6 +93,10 @@ export interface Attempt {
   submit_reason: 'student' | 'time_expired' | null;
   sequence: number;
   answers: Record<string, string>;
+  /** This student's paper, in its own order. Empty for attempts from before question banks existed. */
+  question_ids: string[];
+  /** The questions of the paper. Left out where an answer is saved or the exam is submitted. */
+  questions?: Question[];
   created_at: string;
   expires_at: string;
   submitted_at: string | null;

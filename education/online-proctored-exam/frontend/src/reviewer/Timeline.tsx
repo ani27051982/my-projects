@@ -86,7 +86,7 @@ function Lanes({ columns, chosen, onChoose }: LanesProps) {
 }
 
 function WindowTable({ windows }: { windows: readonly ProctorWindow[] }) {
-  const origin = Date.parse(windows[0]?.started_at ?? '');
+  const origin = Date.parse((windows[0] as ProctorWindow).started_at);
   return (
     <div className="table-scroll" tabIndex={0} role="region" aria-label="All windows">
       <table>

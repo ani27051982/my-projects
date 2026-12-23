@@ -135,6 +135,20 @@ describe('exam list and start', () => {
     expect(await screen.findByRole('heading', { name: 'No open attempt' })).toBeInTheDocument();
   });
 
+  it('does not offer a start for an exam that is not listed', async () => {
+    examServer();
+    window.location.hash = '/start/e-9';
+    renderAs('student-1', <StudentWorkspace />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('This exam is not open for you.');
+    expect(screen.queryByRole('button', { name: 'Start exam' })).toBeNull();
+  });
+
+  it('names a proctored exam in the list', async () => {
+    fakeServer({ 'GET /v1/exams': [{ ...summary, proctored: true }], 'GET /v1/attempts': [] });
+    renderAs('student-1', <StudentWorkspace />);
+    expect(await screen.findByText('Proctored')).toBeInTheDocument();
+  });
+
   it('shows an error with a way to try again', async () => {
     const server = fakeServer({ 'GET /v1/exams': offline, 'GET /v1/attempts': [] });
     renderAs('student-1', <StudentWorkspace />);
@@ -184,6 +198,84 @@ describe('writing an exam', () => {
     await act(async () => finish());
     expect(answerBox()).toHaveValue('one two');
     expect(screen.getByRole('radio', { name: 'Red' })).toBeChecked();
+  });
+
+  it('goes on after another tab saved, without losing what was typed here', async () => {
+    let stale = true;
+    const server = examServer(attemptWith(), {
+      [ANSWERS]: ({ body }: Call) => {
+        if (stale) {
+          stale = false;
+          server.update({ sequence: 9, answers: { 'q-1': 'Red' } });
+          return refuse(409, 'CONFLICT', 'stale sequence');
+        }
+        return server.update({ sequence: body.sequence, answers: { ...server.attempt().answers, [body.question_id]: body.answer } });
+      },
+    });
+    await enterRoom();
+    fireEvent.change(answerBox(), { target: { value: 'Typed here' } });
+    await waitFor(() => expect(server.attempt().answers).toEqual({ 'q-1': 'Red', 'q-2': 'Typed here' }));
+    expect(server.sent(ANSWERS).map(({ body }) => body.sequence)).toEqual([1, 10]);
+    expect(screen.getByRole('radio', { name: 'Red' })).toBeChecked();
+    expect(answerBox()).toHaveValue('Typed here');
+  });
+
+  it('stays usable when the attempt cannot be read again, and lets the page close with nothing unsaved', async () => {
+    const server = examServer(attemptWith({ answers: { 'q-2': 'Saved' } }), { [ATTEMPT]: offline });
+    await enterRoom();
+    fireEvent(window, new Event('online'));
+    await waitFor(() => expect(server.sent(ATTEMPT)).toHaveLength(1));
+    await act(async () => undefined);
+    expect(answerBox()).toHaveValue('Saved');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
+  });
+
+  it('opens an attempt that comes without its questions', async () => {
+    examServer(attemptWith({ questions: undefined }));
+    await enterRoom();
+    expect(screen.getByRole('timer')).toHaveTextContent('30:00');
+    expect(screen.getByText('0 of 0 answered')).toBeInTheDocument();
+  });
+
+  it('closes the question with Escape, but not while the exam is being submitted', async () => {
+    let finish: () => void = () => undefined;
+    const server = examServer(attemptWith(), {
+      [SUBMIT]: () => new Promise((resolve) => { finish = () => resolve(server.update({ status: 'submitted', submit_reason: 'student' })); }),
+    });
+    await enterRoom();
+    const escape = () => fireEvent(screen.getByRole('dialog'), new Event('cancel', { cancelable: true }));
+    await userEvent.click(screen.getByRole('button', { name: 'Submit exam' }));
+    escape();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Submit exam' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Submit now' }));
+    escape();
+    expect(screen.getByRole('button', { name: 'Submitting…' })).toBeDisabled();
+    await waitFor(() => expect(server.sent(SUBMIT)).toHaveLength(1));
+    await act(async () => finish());
+    expect(await screen.findByRole('heading', { name: 'Result' })).toBeInTheDocument();
+  });
+
+  it('sends the last measurements before it submits, with times on the server clock', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const WINDOWS = 'POST /v1/attempts/a-1/proctor/windows';
+    const server = examServer(attemptWith(), {
+      'GET /v1/exams/e-1': { ...exam, proctored: true },
+      'GET /v1/attempts/a-1/proctor': sessionWith({ windows_received: 4 }),
+      [WINDOWS]: new Answer(202),
+    });
+    await enterRoom();
+    expect(await screen.findByText('You have not left this page.')).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    await userEvent.click(screen.getByRole('button', { name: 'Submit exam' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Submit now' }));
+    expect(await screen.findByRole('heading', { name: 'Result' })).toBeInTheDocument();
+    const order = server.calls.map(({ method, path }) => `${method} ${path}`).filter((call) => call === WINDOWS || call === SUBMIT);
+    expect(order.slice(0, 2)).toEqual([WINDOWS, SUBMIT]);
+    const [measured] = server.sent(WINDOWS);
+    expect(measured?.body).toMatchObject({ sequence: 5, focus_loss_count: 0 });
+    expect(measured?.body.started_at).toMatch(/^2026-12-22T10:00:0/);
   });
 
   it('sends typed text before it submits, and lists what is missing', async () => {
@@ -300,6 +392,26 @@ describe('result, review and appeal', () => {
     expect(screen.getByText('2 of 3')).toBeInTheDocument();
     expect(screen.getByText('Comment: Good')).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Review' })).toBeNull();
+  });
+
+  it('looks again for marks when asked', async () => {
+    const server = examServer(submitted);
+    window.location.hash = '/result/a-1';
+    renderAs('student-1', <StudentWorkspace />);
+    expect(await screen.findByText(/still has to mark some answers/)).toBeInTheDocument();
+    expect(screen.getByText('Not marked yet, 3 possible')).toBeInTheDocument();
+    server.routes[RESULT] = { ...waitingResult, status: 'final', score: 1 };
+    await userEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    expect(await screen.findByText('of 4 points')).toBeInTheDocument();
+  });
+
+  it('says when the attempt is still open, and names questions that no longer come with it', async () => {
+    examServer(attemptWith({ questions: undefined }), { [RESULT]: { ...waitingResult, status: 'in_progress' } });
+    window.location.hash = '/result/a-1';
+    renderAs('student-1', <StudentWorkspace />);
+    expect(await screen.findByText('This attempt is still open.')).toBeInTheDocument();
+    expect(screen.getByText('This attempt is not submitted yet.')).toBeInTheDocument();
+    expect(screen.getAllByText(/^q-\d$/).map(({ textContent }) => textContent)).toEqual(['q-1', 'q-2']);
   });
 
   it('lets a student appeal once, with a long enough text', async () => {

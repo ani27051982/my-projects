@@ -237,6 +237,54 @@ test('a reviewer opens a case by hand when no signal asked for one', async ({ pa
   await expect(page.getByRole('heading', { name: 'First decision: No action' })).toBeVisible();
 });
 
+test('two students get different papers from one question bank', async ({ page, request }) => {
+  const bank = `Networks ${Date.now()}`;
+  const drawn = `Drawn from ${bank}`;
+  const teacher = apiAs(request, 'instructor-1', 'instructor');
+  await openAs(page, 'Instructor 1');
+  await page.getByRole('button', { name: 'Question banks' }).click();
+  await page.getByRole('button', { name: 'New question bank' }).click();
+  await page.getByLabel('Name').fill(bank);
+  const first = page.getByRole('region', { name: 'Question 1: multiple choice' });
+  await first.getByLabel('Question', { exact: true }).fill('Which layer finds the way between networks?');
+  await first.getByLabel('Option 1', { exact: true }).fill('Network');
+  await first.getByLabel('Option 2', { exact: true }).fill('Transport');
+  await first.getByLabel('Option 1 is correct').check();
+  await page.getByRole('button', { name: 'Save question bank' }).click();
+  await expect(page.getByRole('heading', { name: bank })).toBeVisible();
+  await picture(page, 'instructor-banks');
+
+  // Typing twenty questions is no test of anything, so the rest comes through the API.
+  const banks = await teacher.call('GET', '/v1/question-banks') as { bank_id: string; name: string }[];
+  const saved = await teacher.call('GET', `/v1/question-banks/${banks.find(({ name }) => name === bank)?.bank_id}`);
+  const [example] = saved.questions;
+  const questions = Array.from({ length: 20 }, (_, index) => ({ ...example, id: `q-${index + 1}`, prompt: `Question number ${index + 1}` }));
+  await teacher.call('PUT', `/v1/question-banks/${saved.bank_id}`, { version: saved.version, name: bank, description: '', questions });
+
+  await page.goto('/#/new');
+  await page.getByLabel('Title').fill(drawn);
+  await page.getByRole('button', { name: 'Draw from a question bank' }).click();
+  await page.getByLabel('Question bank', { exact: true }).selectOption({ label: `${bank} (20 questions)` });
+  await page.getByLabel('Questions per student').fill('6');
+  await page.getByRole('button', { name: /^Remove question 1/ }).click();
+  await picture(page, 'instructor-draws', page.getByRole('region', { name: 'From question banks' }));
+  await page.getByRole('button', { name: 'Save draft' }).click();
+  const exam = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: drawn }) });
+  await exam.getByRole('button', { name: 'Publish' }).click();
+  await expect(exam.getByText('Published')).toBeVisible();
+
+  const exams = await teacher.call('GET', '/v1/exams') as { exam_id: string; title: string }[];
+  const examId = exams.find((item) => item.title === drawn)?.exam_id;
+  const papers: string[] = [];
+  for (const student of ['student-1', 'student-2']) {
+    const attempt = await apiAs(request, student, 'student')
+      .call('POST', `/v1/exams/${examId}/attempts`, undefined, { 'Idempotency-Key': crypto.randomUUID() });
+    expect(attempt.questions).toHaveLength(6);
+    papers.push(attempt.question_ids.join());
+  }
+  expect(papers[0]).not.toBe(papers[1]); // Six of twenty: the same paper twice is a chance of 1 in 38,760.
+});
+
 test('nothing scrolls sideways at 360 px', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 });
   for (const person of ['Student 1', 'Instructor 1', 'Reviewer 1']) {

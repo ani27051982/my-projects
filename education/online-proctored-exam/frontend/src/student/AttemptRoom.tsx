@@ -18,7 +18,8 @@ interface Props {
 }
 
 export function AttemptRoom({ exam, initial, onSubmitted }: Props) {
-  const questions = useRef<HTMLDivElement>(null);
+  const page = useRef<HTMLDivElement>(null);
+  const questions = initial.questions ?? [];
   const [confirming, setConfirming] = useState(false);
   const closeWindow = useRef(() => {});
   const room = useAttempt({ initial, onSubmitted, onBeforeSubmit: () => closeWindow.current() });
@@ -27,7 +28,7 @@ export function AttemptRoom({ exam, initial, onSubmitted }: Props) {
     attemptId: initial.attempt_id,
     enabled: exam.proctored && !timeOver,
     clock: room.clock,
-    answers: questions,
+    answers: page,
   });
   closeWindow.current = proctoring.closeWindow;
 
@@ -51,11 +52,11 @@ export function AttemptRoom({ exam, initial, onSubmitted }: Props) {
 
       <div className="room">
         <aside className="room-side">
-          <QuestionNavigator questions={exam.questions} answered={answered} />
+          <QuestionNavigator questions={questions} answered={answered} />
           {exam.proctored && <ProctorPanel proctoring={proctoring} />}
         </aside>
-        <div ref={questions} className="room-main">
-          {exam.questions.map((question, index) => (
+        <div ref={page} className="room-main">
+          {questions.map((question, index) => (
             <QuestionField
               key={question.id}
               number={index + 1}
@@ -71,7 +72,7 @@ export function AttemptRoom({ exam, initial, onSubmitted }: Props) {
 
       {confirming && !timeOver && (
         <SubmitDialog
-          unanswered={exam.questions.flatMap(({ id, prompt }, index) =>
+          unanswered={questions.flatMap(({ id, prompt }, index) =>
             (answered(id) ? [] : [{ number: index + 1, prompt }]))}
           onSubmit={room.submit}
           onClose={() => setConfirming(false)}

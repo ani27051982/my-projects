@@ -18,6 +18,9 @@ export function MarkingPage({ examId }: { examId: string }) {
   if (!page.data) return <LoadState loading={page.loading} error={page.error} onRetry={() => void page.reload()} />;
   const { exam, attempts } = page.data;
   const questions = exam.questions.filter(({ type }) => type === 'short_text');
+  /** Every student can have other questions. Attempts from before question banks have all of them. */
+  const paperOf = ({ question_ids }: AttemptForMarking) =>
+    questions.filter(({ id }) => question_ids.length === 0 || question_ids.includes(id));
   return (
     <>
       <header className="page-head">
@@ -31,7 +34,7 @@ export function MarkingPage({ examId }: { examId: string }) {
         <section key={attempt.attempt_id} className="card" aria-labelledby={`attempt-${attempt.attempt_id}`}>
           <h2 id={`attempt-${attempt.attempt_id}`}>{attempt.student_id}, attempt {attempt.attempt_number}</h2>
           {attempt.submitted_at && <p className="muted">Submitted {dateTimeText(attempt.submitted_at)}</p>}
-          {questions.map((question) => <MarkForm key={question.id} attempt={attempt} question={question} />)}
+          {paperOf(attempt).map((question) => <MarkForm key={question.id} attempt={attempt} question={question} />)}
         </section>
       ))}
     </>

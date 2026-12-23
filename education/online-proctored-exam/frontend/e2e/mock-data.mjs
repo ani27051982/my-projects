@@ -1,10 +1,23 @@
 // Author: Animesh Kumar Dubey
 // Invented sample content for browser tests.
 
+const ANY_TIME = { opens_at: null, closes_at: null, draws: [], shuffle_questions: false, shuffle_options: false };
+
+export const seedBanks = () => [
+  {
+    bank_id: 'bank-networks', name: 'Computer networks', description: 'Short questions, two points each.', version: 3, updated_at: '2026-12-18T09:00:00Z',
+    questions: ['Which layer finds the way between networks?', 'Which layer keeps the bytes in order?', 'Which layer sends bits over a cable?']
+      .map((prompt, index) => ({
+        id: `q-${index + 1}`, prompt, type: 'multiple_choice', options: ['Physical', 'Network', 'Transport'], points: 2,
+        correct_option: ['Network', 'Transport', 'Physical'][index],
+      })),
+  },
+];
+
 export const seedExams = () => [
   {
     exam_id: 'exam-secure', title: 'Foundations of secure systems', description: 'Four questions on safe saving and access.',
-    duration_minutes: 45, max_attempts: 1, proctored: true, status: 'published', version: 1,
+    duration_minutes: 45, max_attempts: 1, proctored: true, status: 'published', version: 1, ...ANY_TIME,
     questions: [
       { id: 'q-1', prompt: 'Which control stops a delayed autosave from replacing newer text?', type: 'multiple_choice', options: ['A longer timeout', 'An ordered sequence number', 'A bigger text field', 'A second server'], points: 2, correct_option: 'An ordered sequence number' },
       { id: 'q-2', prompt: 'Explain in two or three sentences why a server should keep the exam time, not the browser.', type: 'short_text', options: [], points: 4, correct_option: null },
@@ -14,7 +27,7 @@ export const seedExams = () => [
   },
   {
     exam_id: 'exam-practice', title: 'Practice: getting to know the exam page', description: '', duration_minutes: 10,
-    max_attempts: 5, proctored: false, status: 'published', version: 1,
+    max_attempts: 5, proctored: false, status: 'published', version: 1, ...ANY_TIME,
     questions: [
       { id: 'q-1', prompt: 'Pick the answer you like.', type: 'multiple_choice', options: ['This one', 'That one'], points: 1, correct_option: 'This one' },
       { id: 'q-2', prompt: 'Write anything.', type: 'short_text', options: [], points: 1, correct_option: null },
@@ -22,7 +35,7 @@ export const seedExams = () => [
   },
   {
     exam_id: 'exam-draft', title: 'Data structures, term 2', description: 'Draft', duration_minutes: 60, max_attempts: 2,
-    proctored: true, status: 'draft', version: 1,
+    proctored: true, status: 'draft', version: 1, ...ANY_TIME,
     questions: [{ id: 'q-1', prompt: 'What is a heap?', type: 'short_text', options: [], points: 5, correct_option: null }],
   },
 ];

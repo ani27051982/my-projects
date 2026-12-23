@@ -2,7 +2,7 @@
 // A small in-memory stand-in for the exam API, following docs/api-contracts.md. For browser tests only.
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { seedExams, seedReviews, notice, passages } from './mock-data.mjs';
+import { seedBanks, seedExams, seedReviews, notice, passages } from './mock-data.mjs';
 import { startMockOidc } from './mock-oidc.mjs';
 
 const PORT = Number(process.env.PORT ?? 8000);
@@ -22,18 +22,30 @@ const now = () => new Date().toISOString();
 let db;
 function reset() {
   db = {
-    exams: seedExams(), attempts: new Map(), sessions: new Map(), windows: new Map(), reviews: seedReviews(),
+    exams: seedExams(), banks: seedBanks(), attempts: new Map(), sessions: new Map(), windows: new Map(), reviews: seedReviews(),
     accommodations: [], durationSeconds: null, unavailable: false, calls: [],
   };
 }
 reset();
 
-const summary = ({ questions, published_at: _published, ...exam }) => ({ ...exam, question_count: questions.length });
+const drawn = (exam) => exam.draws.reduce((sum, { count }) => sum + count, 0);
+const summary = ({ questions, draws, published_at: _published, shuffle_questions: _mixed, shuffle_options: _options, ...exam }) => ({
+  ...exam, question_count: questions.filter(({ bank_id }) => !bank_id).length + drawn({ draws }), server_time: now(),
+});
+const withoutSolution = ({ correct_option: _hidden, bank_id: _bank, ...question }) => question;
+
+/** The exam's own questions, then the first ones of every bank. The real service chooses them at random. */
+const paperOf = (exam) => [
+  ...exam.questions.filter(({ bank_id }) => !bank_id),
+  ...exam.draws.flatMap(({ bank_id, count }) => exam.questions.filter((question) => question.bank_id === bank_id).slice(0, count)),
+];
 const examOf = (examId) => db.exams.find(({ exam_id }) => exam_id === examId) ?? (() => { throw notFound(); })();
 
 function show(attempt) {
   const { startKey: _key, marks: _marks, ...rest } = attempt;
-  return { ...rest, server_time: now() };
+  const exam = examOf(attempt.exam_id);
+  const paper = attempt.question_ids.map((id) => withoutSolution(exam.questions.find((question) => question.id === id)));
+  return { ...rest, questions: paper, server_time: now() };
 }
 
 function close(attempt, reason) {
@@ -63,13 +75,14 @@ function startAttempt(examId, user) {
   const open = current(examId, user);
   if (open) return show(open);
   const exam = examOf(examId);
+  if (exam.opens_at && Date.parse(exam.opens_at) > Date.now()) throw conflict('the exam has not opened yet');
   const before = [...db.attempts.values()].filter(({ exam_id, student_id }) => exam_id === examId && student_id === user.id);
   if (before.length >= exam.max_attempts) throw conflict('no attempts left');
   const seconds = db.durationSeconds ?? exam.duration_minutes * 60;
   const attempt = {
     attempt_id: `att-${randomUUID().slice(0, 8)}`, exam_id: examId, exam_version: exam.version,
     attempt_number: before.length + 1, student_id: user.id, status: 'in_progress', submit_reason: null, sequence: 0,
-    answers: {}, marks: [], created_at: now(), expires_at: new Date(Date.now() + seconds * 1000).toISOString(),
+    answers: {}, marks: [], question_ids: paperOf(exam).map(({ id }) => id), created_at: now(), expires_at: new Date(Date.now() + seconds * 1000).toISOString(),
     submitted_at: null,
   };
   db.attempts.set(attempt.attempt_id, attempt);
@@ -91,7 +104,7 @@ function saveAnswer(attemptId, user, { question_id, answer, sequence }) {
 
 function result(attemptId, user) {
   const attempt = ownAttempt(attemptId, user);
-  const questions = examOf(attempt.exam_id).questions.map(({ id, type, points, correct_option }) => {
+  const questions = examOf(attempt.exam_id).questions.filter(({ id }) => attempt.question_ids.includes(id)).map(({ id, type, points, correct_option }) => {
     const mark = attempt.marks.find(({ question_id }) => question_id === id);
     if (type === 'multiple_choice') {
       const right = attempt.answers[id] === correct_option;
@@ -182,10 +195,41 @@ function createExam(body) {
   return exam;
 }
 
+const bankOf = (bankId) => db.banks.find(({ bank_id }) => bank_id === bankId) ?? (() => { throw notFound(); })();
+
+function bankSummary({ questions, ...bank }) {
+  const [first, ...others] = questions.map(({ points }) => points);
+  return { ...bank, question_count: questions.length, points: others.every((points) => points === first) ? first : null };
+}
+
+function createBank(body) {
+  const bank = { ...body, bank_id: `bank-${randomUUID().slice(0, 8)}`, version: 1, updated_at: now() };
+  db.banks.push(bank);
+  return bank;
+}
+
+function replaceBank(bankId, { version, ...body }) {
+  const bank = bankOf(bankId);
+  if (version !== bank.version) throw conflict('somebody else changed this bank');
+  return Object.assign(bank, body, { version: bank.version + 1, updated_at: now() });
+}
+
+function deleteBank(bankId) {
+  bankOf(bankId);
+  db.banks = db.banks.filter(({ bank_id }) => bank_id !== bankId);
+}
+
+/** Copies the banks' questions, so that a later change to a bank does not reach the exam. */
+function publish(examId) {
+  const exam = examOf(examId);
+  const copies = exam.draws.flatMap(({ bank_id }) => bankOf(bank_id).questions.map((question) => ({ ...question, id: `${bank_id}_${question.id}`, bank_id })));
+  return Object.assign(exam, { questions: [...exam.questions, ...copies], status: 'published', published_at: now() });
+}
+
 function visibleExam(examId, user) {
   const exam = examOf(examId);
   if (user.role !== 'student') return exam;
-  return { ...exam, questions: exam.questions.map(({ correct_option: _hidden, ...question }) => question) };
+  return { ...exam, questions: [], draws: [] };
 }
 
 function saveAccommodation(examId, studentId, body) {
@@ -209,7 +253,12 @@ const routes = [
   ['GET', '/v1/exams', EVERYONE, ({ user }) => db.exams.filter(({ status }) => user.role !== 'student' || status === 'published').map(summary)],
   ['POST', '/v1/exams', STAFF, ({ body }) => createExam(body), 201],
   ['GET', '/v1/exams/:id', EVERYONE, ({ id, user }) => visibleExam(id, user)],
-  ['POST', '/v1/exams/:id/publish', STAFF, ({ id }) => Object.assign(examOf(id), { status: 'published', published_at: now() })],
+  ['POST', '/v1/exams/:id/publish', STAFF, ({ id }) => publish(id)],
+  ['GET', '/v1/question-banks', STAFF, () => db.banks.map(bankSummary)],
+  ['POST', '/v1/question-banks', STAFF, ({ body }) => createBank(body), 201],
+  ['GET', '/v1/question-banks/:id', STAFF, ({ id }) => bankOf(id)],
+  ['PUT', '/v1/question-banks/:id', STAFF, ({ id, body }) => replaceBank(id, body)],
+  ['DELETE', '/v1/question-banks/:id', STAFF, ({ id }) => deleteBank(id), 204],
   ['GET', '/v1/exams/:id/attempts', STAFF, ({ id }) => [...db.attempts.values()]
     .filter(({ exam_id }) => exam_id === id).map((attempt) => ({ ...show(attempt), marks: attempt.marks }))],
   ['POST', '/v1/exams/:id/attempts', STUDENT, ({ id, user }) => startAttempt(id, user), 201],
@@ -264,7 +313,7 @@ function control(path, body) {
   if (path === '/__mock/reset') reset();
   if (path === '/__mock/set') Object.assign(db, body);
   if (path === '/__mock/bump') db.attempts.get(body.attempt_id).sequence = body.sequence;
-  return { attempts: [...db.attempts.values()], windows: Object.fromEntries(db.windows), sessions: Object.fromEntries(db.sessions), calls: db.calls };
+  return { exams: db.exams, attempts: [...db.attempts.values()], windows: Object.fromEntries(db.windows), sessions: Object.fromEntries(db.sessions), calls: db.calls };
 }
 
 function userOf(headers) {
@@ -294,7 +343,7 @@ createServer(async (request, response) => {
     if (url.pathname.startsWith('/__mock/')) return send(200, control(url.pathname, body));
     db.calls.push({ method: request.method, path: url.pathname, headers: Object.keys(request.headers) });
     if (db.unavailable) return send(503);
-    const { roles, handle, status, params } = match(request.method, url.pathname);
+    const { roles, handle, status, params } = match(request.method, url.pathname.replace(/^\/api/, ''));
     const user = userOf(request.headers);
     if (!roles.includes(user.role)) throw forbidden('this role may not do that');
     send(status, handle({ ...params, user, body, query: url.searchParams }));

@@ -1,5 +1,5 @@
 # Author: Animesh Kumar Dubey
-# Rendered at start from EXAM_API_UPSTREAM, AUTH_MODE, OIDC_AUTHORITY and OIDC_CLIENT_ID.
+# Serves the built app behind the gateway. Rendered at start from AUTH_MODE, OIDC_AUTHORITY and OIDC_CLIENT_ID.
 
 # The browser talks to the sign-in service itself, so its origin has to be in the content security policy.
 map "${OIDC_AUTHORITY}" $oidc_origin {
@@ -21,7 +21,6 @@ server {
     server_name _;
     server_tokens off;
     root /usr/share/nginx/html;
-    client_max_body_size 256k;
 
     gzip on;
     gzip_vary on;
@@ -38,18 +37,7 @@ server {
         return 200 '{"auth_mode": "${AUTH_MODE}", "oidc_authority": "${OIDC_AUTHORITY}", "oidc_client_id": "${OIDC_CLIENT_ID}"}';
     }
 
-    # Only the public API is reachable. The service's own endpoints, such as /actuator, are not.
-    location /api/v1/ {
-        proxy_pass ${EXAM_API_UPSTREAM}/v1/;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header Connection "";
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_connect_timeout 3s;
-        proxy_read_timeout 15s;
-    }
-
+    # The gateway in front sends API calls to the exam service. None belongs here.
     location /api/ {
         return 404;
     }

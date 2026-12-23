@@ -1,10 +1,11 @@
 // Author: Animesh Kumar Dubey
 import type { Attempt, ExamSummary } from '../api/types';
 import { LoadState } from '../components/Message';
-import { dateTimeText, plural } from '../lib/format';
+import { dateTimeText, plural, windowText } from '../lib/format';
 import { goTo } from '../lib/useHashRoute';
 import { useLoad } from '../lib/useLoad';
 import { useApi } from '../session';
+import { useStartWindow } from './useStartWindow';
 
 /** The server closes an attempt a few seconds after its time is over, so the deadline counts too. */
 const isOpen = ({ status, expires_at, server_time }: Attempt) =>
@@ -45,6 +46,8 @@ function attemptsText(allowed: number, used: number, open: boolean): string {
 function ExamCard({ exam, attempts }: { exam: ExamSummary; attempts: readonly Attempt[] }) {
   const open = attempts.some(isOpen);
   const left = exam.max_attempts > attempts.length;
+  const window = useStartWindow(exam);
+  const dates = windowText(exam.opens_at, exam.closes_at);
   return (
     <li className="card exam-card">
       <div>
@@ -56,10 +59,13 @@ function ExamCard({ exam, attempts }: { exam: ExamSummary; attempts: readonly At
           <span>{attemptsText(exam.max_attempts, attempts.length, open)}</span>
           {exam.proctored && <span>Proctored</span>}
         </p>
+        {dates && <p className="muted">{dates}</p>}
         {open && <p className="open-note">Your attempt is open and the timer is running.</p>}
       </div>
       {open && <button type="button" className="button button-primary" onClick={() => goTo('room', exam.exam_id)}>Continue</button>}
-      {!open && left && (
+      {!open && left && window === 'early' && <span className="badge">Not open yet</span>}
+      {!open && left && window === 'late' && <span className="badge">Closed</span>}
+      {!open && left && window === 'open' && (
         <button type="button" className="button button-primary" onClick={() => goTo('start', exam.exam_id)}>Get ready</button>
       )}
     </li>

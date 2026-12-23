@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import type { ConsentChoices } from '../api/types';
 import { LoadState, Message } from '../components/Message';
-import { plural } from '../lib/format';
+import { dateTimeText, plural } from '../lib/format';
 import { goTo } from '../lib/useHashRoute';
 import { useAction } from '../lib/useAction';
 import { useLoad } from '../lib/useLoad';
@@ -40,6 +40,7 @@ export function StartPage({ examId }: { examId: string }) {
         <p className="lead">
           {plural(exam.question_count, 'question')}, {plural(exam.duration_minutes, 'minute')}. The timer starts when
           you press a start button and keeps running if you close this page.
+          {exam.closes_at && ` You can start until ${dateTimeText(exam.closes_at)} and then have the whole time.`}
         </p>
       </header>
       <section className="card" aria-labelledby="ready-title">

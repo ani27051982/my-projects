@@ -7,6 +7,7 @@ import type { MeasuredWindow, ProctorSession, ProctorWindow } from '../src/api/t
 import { ServerClock } from '../src/lib/clock';
 import { CameraCheck } from '../src/proctoring/CameraCheck';
 import { ConsentForm, NO_CONSENT } from '../src/proctoring/ConsentForm';
+import { FaceReader } from '../src/proctoring/faceReader';
 import { mediaProblem } from '../src/proctoring/sensor';
 import { ProctorMonitor, type Readings } from '../src/proctoring/monitor';
 import { ProctorPanel } from '../src/proctoring/ProctorPanel';
@@ -167,6 +168,102 @@ describe('monitor', () => {
     }
   });
 
+  it('closes the camera and the face model when it stops while they are being started', async () => {
+    let play: () => void = () => undefined;
+    vi.mocked(HTMLMediaElement.prototype.play).mockImplementationOnce(() => new Promise((resolve) => { play = resolve; }));
+    const { monitor, readings } = monitorFor({ active_signals: ['browser', 'camera'] });
+    void monitor.start();
+    await vi.advanceTimersByTimeAsync(10);
+    monitor.stop();
+    play();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(camera.track.stop).toHaveBeenCalled();
+    expect(workers.filter(({ terminate }) => terminate.mock.calls.length === 0)).toEqual([]);
+    expect(readings()).toEqual({});
+  });
+
+  it('says nothing about a device question that is answered with no after the monitor stopped', async () => {
+    let refuseDevice: (error: Error) => void = () => undefined;
+    getUserMedia.mockImplementation(() => new Promise((_resolve, reject) => { refuseDevice = reject; }));
+    for (const signal of ['camera', 'microphone'] as const) {
+      const { monitor, readings } = monitorFor({ active_signals: ['browser', signal] });
+      void monitor.start();
+      monitor.stop();
+      refuseDevice(new DOMException('no', 'NotAllowedError'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readings()).toEqual({});
+    }
+  });
+
+  it('uses no picture that was still being read when it stopped', async () => {
+    const { monitor, sent, readings } = monitorFor({ active_signals: ['browser', 'camera'] });
+    void monitor.start();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(createImageBitmap).toHaveBeenCalledOnce();
+    monitor.stop();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(readings()).toEqual({});
+    expect(createImageBitmap).toHaveBeenCalledOnce();
+    expect(sent).toEqual([]);
+  });
+
+  it('uses no reading that arrives in the same moment as the stop', async () => {
+    const { monitor, sent, readings } = monitorFor({ active_signals: ['browser', 'camera'] });
+    void monitor.start();
+    await vi.advanceTimersByTimeAsync(1);
+    workers[0]?.onmessage?.({ data: { type: 'reading', reading: EMPTY } });
+    monitor.stop();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(readings()).toEqual({});
+    expect(createImageBitmap).toHaveBeenCalledOnce();
+    expect(sent).toEqual([]);
+  });
+
+  it('measures nothing when the server lists nothing, and has no camera to teach', async () => {
+    const { monitor, sent, readings, text } = monitorFor({ active_signals: [] });
+    await monitor.start();
+    window.dispatchEvent(new Event('blur'));
+    text.dispatchEvent(new Event('paste', { bubbles: true }));
+    fireEvent.keyDown(text, { key: 's' });
+    monitor.recalibrateCamera();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(readings()).toEqual({});
+    expect(sent[0]).toMatchObject({ focus_loss_count: 0, paste_count: 0, typing_seconds: 0 });
+  });
+
+  it('counts the time away up to the moment it stops', async () => {
+    const { monitor, sent } = monitorFor({});
+    await monitor.start();
+    await vi.advanceTimersByTimeAsync(2_000);
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    window.dispatchEvent(new Event('blur'));
+    await vi.advanceTimersByTimeAsync(3_000);
+    monitor.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual([expect.objectContaining({ duration_seconds: 5, focus_loss_count: 1, focus_away_seconds: 3 })]);
+  });
+
+  it('compares the typing rhythm once it knows it, and takes no times from other controls', async () => {
+    const { monitor, sent, answers, text, readings } = monitorFor({ active_signals: ['browser', 'keystrokes'] });
+    const radio = answers.querySelector('input') as HTMLInputElement;
+    await monitor.start();
+    expect(readings().keystrokes?.note).toContain('Learning your usual typing rhythm');
+    for (let i = 0; i < 220; i += 1) {
+      fireEvent.keyDown(text, { key: 'a' });
+      await vi.advanceTimersByTimeAsync(30);
+      // Taken as the release of the key in the text, this would look like a much shorter press.
+      if (i > 160) fireEvent.keyUp(radio, { key: 'a' });
+      await vi.advanceTimersByTimeAsync(60);
+      fireEvent.keyUp(text, { key: 'a' });
+    }
+    expect(readings().keystrokes?.note).toContain('Comparing your typing rhythm');
+    fireEvent.keyDown(radio, { key: 'ArrowDown' });
+    monitor.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent.map(({ typing_rhythm_shift }) => typing_rhythm_shift)).toEqual([0, 0]);
+    expect(sent.reduce((sum, { typing_seconds }) => sum + typing_seconds, 0)).toBeCloseTo(219 * 0.09, 0);
+  });
+
   it('goes on without a device that is refused, missing, ended or broken', async () => {
     getUserMedia.mockRejectedValue(new DOMException('no', 'NotAllowedError'));
     const refused = monitorFor(all());
@@ -177,6 +274,7 @@ describe('monitor', () => {
     expect(refused.readings().browser?.status).toBe('on');
     refused.monitor.stop();
     expect(mediaProblem(new DOMException('', 'NotFoundError'), 'camera')).toContain('No camera was found');
+    expect(mediaProblem('odd', 'camera')).toContain('could not be started');
 
     getUserMedia.mockImplementation(async (wanted: MediaStreamConstraints) => (wanted.video ? camera.stream : microphone.stream));
     const ended = monitorFor(all());
@@ -233,6 +331,13 @@ describe('monitor', () => {
   });
 });
 
+it('refuses a face model that answers a picture with something else', async () => {
+  const reader = new FaceReader();
+  const reading = reader.read({} as ImageBitmap, 0);
+  workers[0]?.onmessage?.({ data: { type: 'ready' } });
+  await expect(reading).rejects.toThrow('gave no reading');
+});
+
 describe('window sender', () => {
   const measured = { started_at: '', duration_seconds: 15 } as MeasuredWindow;
 
@@ -253,6 +358,20 @@ describe('window sender', () => {
     window.dispatchEvent(new Event('online'));
     await vi.advanceTimersByTimeAsync(0);
     expect(seen).toEqual([3, 5]);
+  });
+
+  it('sends every window it still has when a slow answer comes after the oldest were dropped', async () => {
+    vi.useFakeTimers();
+    const seen: number[] = [];
+    let answer: () => void = () => undefined;
+    const sender = new WindowSender(1, ({ sequence }) => {
+      seen.push(sequence);
+      return sequence === 1 ? new Promise<void>((resolve) => { answer = resolve; }) : Promise.resolve();
+    });
+    for (let i = 0; i < 250; i += 1) sender.add(measured);
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen).toEqual([1, ...Array.from({ length: 240 }, (_, index) => index + 11)]);
   });
 
   it('gives up after one more try once finished, and never grows without end', async () => {
@@ -312,13 +431,28 @@ describe('consent form', () => {
     expect(await screen.findByText(/No camera was found/)).toBeInTheDocument();
     unmount();
   });
+
+  it('stops a camera that opens after its view was closed, and does not complain about one refused then', async () => {
+    const answers: { open: (stream: MediaStream) => void; refuse: (error: Error) => void }[] = [];
+    getUserMedia.mockImplementation(() => new Promise((open, refuse) => { answers.push({ open, refuse }); }));
+    render(<CameraCheck />);
+    for (let i = 0; i < 2; i += 1) {
+      await userEvent.click(screen.getByRole('button', { name: 'Check my camera' }));
+      await userEvent.click(screen.getByRole('button', { name: 'Close camera view' }));
+    }
+    await act(async () => answers[0]?.open(camera.stream));
+    expect(camera.track.stop).toHaveBeenCalled();
+    await act(async () => answers[1]?.refuse(new DOMException('', 'NotAllowedError')));
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Check my camera' })).toBeInTheDocument();
+  });
 });
 
-function Room({ enabled = true }: { enabled?: boolean }) {
+function Room({ enabled = true, withAnswers = true }: { enabled?: boolean; withAnswers?: boolean }) {
   const answers = useRef<HTMLDivElement>(null);
   const clock = useRef(new ServerClock('2026-12-22T10:00:00Z'));
   const proctoring = useProctoring({ attemptId: 'a-1', enabled, clock: clock.current, answers });
-  return <><div ref={answers} /><ProctorPanel proctoring={proctoring} /></>;
+  return <>{withAnswers && <div ref={answers} />}<ProctorPanel proctoring={proctoring} /></>;
 }
 const row = (name: string) => screen.getByText(name, { selector: '.signal-name' }).closest('li') as HTMLElement;
 
@@ -379,6 +513,66 @@ describe('panel', () => {
     view.unmount();
     expect(camera.track.stop).toHaveBeenCalled();
     expect(microphone.track.stop).toHaveBeenCalled();
+  });
+
+  it('starts no device when the page closes before the server answers', async () => {
+    let answer: (session: ProctorSession) => void = () => undefined;
+    const server = fakeServer({ [SESSION]: () => new Promise((resolve) => { answer = resolve; }) });
+    const view = renderAs('student-1', <Room />);
+    await waitFor(() => expect(server.sent(SESSION)).toHaveLength(1));
+    view.unmount();
+    await act(async () => answer(sessionWith(all())));
+    expect(getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it('starts no device when the page closes while a late choice is being saved', async () => {
+    let answer: (session: ProctorSession) => void = () => undefined;
+    const server = fakeServer({ 'GET /v1/proctoring/notice': notice, [`PUT ${CONSENT}`]: () => new Promise((resolve) => { answer = resolve; }) });
+    const view = renderAs('student-1', <Room />);
+    await userEvent.click(await screen.findByText(/Nothing is measured yet/));
+    await userEvent.click(await screen.findByRole('button', { name: 'Go on with my choices' }));
+    await waitFor(() => expect(server.sent(`PUT ${CONSENT}`)).toHaveLength(1));
+    view.unmount();
+    await act(async () => answer(sessionWith(all())));
+    expect(getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it('measures nothing on a page without answers', async () => {
+    fakeServer({ [SESSION]: sessionWith(all()) });
+    renderAs('student-1', <Room withAnswers={false} />);
+    await waitFor(() => expect(row('Camera')).toHaveTextContent('Starting'));
+    expect(getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it('shows this page as off, without a reason, when the server does not list it', async () => {
+    fakeServer({ [SESSION]: sessionWith({ active_signals: [] }) });
+    renderAs('student-1', <Room />);
+    await waitFor(() => expect(row('This page')).toHaveTextContent(/^This pageOff$/));
+  });
+
+  it('never shows a stopped camera as starting when the server refuses to say what it knows', async () => {
+    const server = fakeServer({ [SESSION]: sessionWith(all()), [`DELETE ${CONSENT}`]: new Answer(204) });
+    renderAs('student-1', <Room />);
+    await waitFor(() => expect(row('Camera')).toHaveTextContent('On'));
+    server.routes[SESSION] = refuse(403, 'FORBIDDEN', 'not your attempt');
+    await userEvent.click(screen.getByRole('button', { name: 'Stop measuring me' }));
+    await waitFor(() => expect(server.sent(SESSION)).toHaveLength(2));
+    await act(async () => undefined);
+    expect(camera.track.stop).toHaveBeenCalled();
+    expect(row('Camera')).toHaveTextContent('Off');
+    expect(screen.queryByRole('button', { name: 'Stop measuring me' })).toBeNull();
+  });
+
+  it('learns the position again when the student sits differently', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fakeServer({ [SESSION]: sessionWith(all()), 'POST /v1/attempts/a-1/proctor/windows': new Answer(202) });
+    renderAs('student-1', <Room />);
+    await waitFor(() => expect(row('Camera')).toHaveTextContent('Learning your normal position'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+    expect(row('Camera')).toHaveTextContent('One face in view.');
+    fireEvent.click(screen.getByRole('button', { name: 'I changed how I sit' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(row('Camera')).toHaveTextContent('Learning your normal position');
   });
 
   it('offers full screen without forcing it', async () => {

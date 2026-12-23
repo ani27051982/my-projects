@@ -1,5 +1,5 @@
 // Author: Animesh Kumar Dubey
-import type { Exam, Result, ResultQuestion } from '../api/types';
+import type { Question, Result, ResultQuestion } from '../api/types';
 import { LoadState, Message } from '../components/Message';
 import { dateTimeText } from '../lib/format';
 import { useLoad } from '../lib/useLoad';
@@ -37,7 +37,12 @@ export function ResultPage({ attemptId, lostText }: { attemptId: string; lostTex
         <Score result={result} />
         <ol className="result-list">
           {result.questions.map((marked) => (
-            <QuestionResult key={marked.question_id} exam={exam} marked={marked} answer={attempt.answers[marked.question_id]} />
+            <QuestionResult
+              key={marked.question_id}
+              question={attempt.questions?.find(({ id }) => id === marked.question_id)}
+              marked={marked}
+              answer={attempt.answers[marked.question_id]}
+            />
           ))}
         </ol>
         <button type="button" className="button" onClick={() => void page.reload()}>Check again</button>
@@ -58,8 +63,7 @@ function Score({ result }: { result: Result }) {
   );
 }
 
-function QuestionResult({ exam, marked, answer }: { exam: Exam; marked: ResultQuestion; answer?: string }) {
-  const question = exam.questions.find(({ id }) => id === marked.question_id);
+function QuestionResult({ question, marked, answer }: { question?: Question; marked: ResultQuestion; answer?: string }) {
   return (
     <li>
       <div>

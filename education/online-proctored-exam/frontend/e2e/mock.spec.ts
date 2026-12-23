@@ -187,6 +187,12 @@ test('pictures and an accessibility audit of every page', async ({ page }) => {
   await page.getByRole('button', { name: 'Save draft' }).click();
   await expect(page.getByLabel('Title')).toBeFocused();
   await look(page, 'instructor-editor-errors');
+  await page.goto('/#/banks');
+  await expect(page.getByRole('heading', { name: 'Computer networks' })).toBeVisible();
+  await look(page, 'instructor-banks');
+  await page.goto('/#/bank/bank-networks');
+  await expect(page.getByRole('heading', { name: 'Question 3: multiple choice' })).toBeVisible();
+  await look(page, 'instructor-bank-editor');
   await page.goto('/#/accommodations/exam-secure');
   await page.getByLabel('Student ID').fill('student-2');
   await page.getByRole('checkbox', { name: 'Camera' }).check();
@@ -214,6 +220,16 @@ test('pictures and an accessibility audit of every page', async ({ page }) => {
   await page.goto('/#/case/case-3');
   await expect(page.getByRole('heading', { name: "The student's appeal" })).toBeVisible();
   await look(page, 'reviewer-appeal');
+});
+
+test('an exam that has not opened yet can not be started', async ({ page, request }) => {
+  const { exams } = await mock(request, 'state') as { exams: { exam_id: string }[] };
+  const opens_at = new Date(Date.now() + 3_600_000).toISOString();
+  await mock(request, 'set', { exams: exams.map((exam) => (exam.exam_id === 'exam-practice' ? { ...exam, opens_at } : exam)) });
+  await openAs(page, 'Student 1');
+  const card = page.getByRole('listitem').filter({ hasText: 'Practice' });
+  await expect(card).toBeVisible();
+  await expect(card.getByRole('button', { name: 'Get ready' })).toHaveCount(0);
 });
 
 test('works at 200 percent zoom', async ({ page }) => {

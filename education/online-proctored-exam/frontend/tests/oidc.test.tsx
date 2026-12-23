@@ -14,7 +14,9 @@ const jwt = (claims: unknown) => `${part({ alg: 'RS256' })}.${part(claims)}.sign
 const accessToken = (changes = {}) => jwt({ sub: 'student-1', tenant_id: 'demo-tenant', role: 'student', name: 'Zoë', ...changes });
 
 /** A sign-in service in a fetch stub. `overrides` change single answers. */
-function signInService(overrides: { issuer?: string; idToken?: object; access?: object; refresh?: () => Response } = {}) {
+function signInService(overrides: {
+  issuer?: string; idToken?: object; access?: object; refresh?: () => Response; discovery?: object; tokens?: object; redeem?: () => Response;
+} = {}) {
   const requests: URLSearchParams[] = [];
   let nonce = '';
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -24,15 +26,16 @@ function signInService(overrides: { issuer?: string; idToken?: object; access?: 
     if (url.endsWith('openid-configuration')) {
       return json({
         issuer: overrides.issuer ?? AUTHORITY, authorization_endpoint: `${AUTHORITY}/auth`,
-        token_endpoint: `${AUTHORITY}/token`, end_session_endpoint: `${AUTHORITY}/logout`,
+        token_endpoint: `${AUTHORITY}/token`, end_session_endpoint: `${AUTHORITY}/logout`, ...overrides.discovery,
       });
     }
     const form = init?.body as URLSearchParams;
     requests.push(form);
     if (form.get('grant_type') === 'refresh_token' && overrides.refresh) return overrides.refresh();
+    if (form.get('grant_type') === 'authorization_code' && overrides.redeem) return overrides.redeem();
     return json({
       access_token: accessToken(overrides.access), refresh_token: `refresh-${requests.length}`, expires_in: 300,
-      id_token: jwt({ iss: AUTHORITY, aud: 'exam-web', nonce, ...overrides.idToken }),
+      id_token: jwt({ iss: AUTHORITY, aud: 'exam-web', nonce, ...overrides.idToken }), ...overrides.tokens,
     });
   });
   vi.stubGlobal('fetch', fetchMock);
@@ -86,11 +89,33 @@ describe('OIDC client', () => {
   it.each([
     ['another nonce', { idToken: { nonce: 'other' } }, 'could not be verified'],
     ['another audience', { idToken: { aud: ['someone-else'] } }, 'could not be verified'],
+    ['an answer without an ID token', { tokens: { id_token: undefined } }, 'could not be verified'],
     ['no role', { access: { role: undefined } }, 'no role'],
   ])('refuses %s', async (_name, overrides, message) => {
     const { client } = await signIn(signInService(overrides));
     await expect(client.start()).rejects.toThrow(message);
     expect(client.identity).toBeNull();
+  });
+
+  it.each([
+    ['a refusal', 'error=access_denied', 'refused the sign-in. Try again'],
+    ['an answer with an empty error and no code', 'error=', 'refused the request'],
+  ])('passes on %s of the sign-in service', async (_name, answer, message) => {
+    const service = signInService({ redeem: () => new Response('{}', { status: 400 }) });
+    const { client, sent } = await signIn(service);
+    window.history.replaceState(null, '', `/?${answer}&state=${sent.get('state')}`);
+    await expect(client.start()).rejects.toThrow(message);
+    expect(client.identity).toBeNull();
+    expect(window.location.search).toBe('');
+  });
+
+  it.each([
+    [{ name: undefined, preferred_username: 'zoe' }, 'zoe'],
+    [{ name: undefined }, 'student-1'],
+  ])('calls someone without a name by what the token has: %j', async (access, name) => {
+    const { client } = await signIn(signInService({ access }));
+    await client.start();
+    expect(client.identity?.name).toBe(name);
   });
 
   it('refuses a sign-in service with another name', async () => {
@@ -108,6 +133,58 @@ describe('OIDC client', () => {
     expect(service.requests).toHaveLength(2);
     await Promise.all([client.headers(true), client.headers(true)]);
     expect(service.requests).toHaveLength(3);
+  });
+
+  it('keeps the earlier refresh and ID tokens when a renewal brings no new ones, and assumes five minutes', async () => {
+    const answer = () => new Response(JSON.stringify({ access_token: accessToken() }));
+    const service = signInService({ refresh: answer, tokens: { expires_in: undefined } });
+    const { client, navigate } = await signIn(service);
+    vi.useFakeTimers();
+    await client.start();
+    await vi.advanceTimersByTimeAsync(239_000);
+    expect(service.requests).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(240_000);
+    expect(service.requests.slice(1).map((form) => form.get('refresh_token'))).toEqual(['refresh-1', 'refresh-1']);
+    await client.signOut();
+    expect(new URL(navigate.mock.lastCall?.[0] as string).searchParams.get('id_token_hint')).toBeTruthy();
+  });
+
+  it('tries an early renewal that failed again with the next call', async () => {
+    let lost = true;
+    const answer = () => {
+      if (lost) throw new TypeError('offline');
+      return new Response(JSON.stringify({ access_token: accessToken({ name: 'Renewed' }) }));
+    };
+    const { client } = await signIn(signInService({ refresh: answer }));
+    vi.useFakeTimers();
+    await client.start();
+    client.onEnded = vi.fn();
+    await vi.advanceTimersByTimeAsync(240_000);
+    expect(client.onEnded).not.toHaveBeenCalled();
+    expect(client.identity?.name).toBe('Zoë');
+    lost = false;
+    await expect(client.headers()).resolves.toEqual({ Authorization: `Bearer ${accessToken({ name: 'Renewed' })}` });
+  });
+
+  it('ends when there is nothing to renew with', async () => {
+    const service = signInService({ tokens: { refresh_token: undefined } });
+    const { client } = await signIn(service);
+    await client.start();
+    client.onEnded = vi.fn();
+    await expect(client.headers(true)).rejects.toMatchObject({ status: 401 });
+    expect(client.onEnded).toHaveBeenCalledWith('Your sign-in has ended. Sign in again to go on.');
+    expect(service.requests).toHaveLength(1);
+  });
+
+  it('ends once when the API keeps refusing the caller', async () => {
+    const { client } = await signIn(signInService());
+    await client.start();
+    client.onRejected();
+    expect(client.identity).toBeNull();
+    client.onEnded = vi.fn();
+    client.onRejected();
+    expect(client.onEnded).not.toHaveBeenCalled();
   });
 
   it('survives a lost connection while renewing but ends when the service says no', async () => {
@@ -144,10 +221,62 @@ describe('OIDC client', () => {
     expect(url.pathname).toMatch(/logout$/);
     expect(url.searchParams.get('id_token_hint')).toBeTruthy();
     await expect(client.headers()).rejects.toMatchObject({ status: 401 });
+    await client.signOut();
+    expect(new URL(navigate.mock.lastCall?.[0] as string).searchParams.has('id_token_hint')).toBe(false);
+  });
+
+  it('signs out here when the service has no sign-out page', async () => {
+    const { client, navigate } = await signIn(signInService({ discovery: { end_session_endpoint: undefined } }));
+    await client.start();
+    client.onEnded = vi.fn();
+    navigate.mockClear();
+    await client.signOut();
+    expect(client.onEnded).toHaveBeenCalledWith('You are signed out.');
+    expect(client.identity).toBeNull();
+    expect(navigate).not.toHaveBeenCalled();
   });
 });
 
+/** The page itself can't leave for another site in a test, so this notes where it wanted to go. */
+function watchNavigation() {
+  const assign = vi.fn();
+  vi.stubGlobal('location', { origin: window.location.origin, pathname: '/', search: '', hash: '', assign });
+  return assign;
+}
+
 describe('app in oidc mode', () => {
+  it('goes to the sign-in page with the button, and says when it cannot be reached', async () => {
+    const service = signInService();
+    render(<App />);
+    const button = await screen.findByRole('button', { name: 'Sign in' });
+    const assign = watchNavigation();
+    service.fetchMock.mockRejectedValueOnce(new TypeError('offline'));
+    await userEvent.click(button);
+    expect(await screen.findByRole('status')).toHaveTextContent('could not be reached');
+    expect(assign).not.toHaveBeenCalled();
+    await userEvent.click(button);
+    await waitFor(() => expect(assign).toHaveBeenCalledOnce());
+    expect(assign.mock.calls[0]?.[0]).toMatch(/^https:\/\/id\.test\/realms\/exam\/auth\?/);
+  });
+
+  it('signs out at the sign-in service', async () => {
+    await signIn(signInService());
+    render(<App />);
+    const button = await screen.findByRole('button', { name: 'Sign out' });
+    const assign = watchNavigation();
+    await userEvent.click(button);
+    await waitFor(() => expect(assign).toHaveBeenCalledOnce());
+    expect(assign.mock.calls[0]?.[0]).toMatch(/^https:\/\/id\.test\/realms\/exam\/logout\?/);
+  });
+
+  it('closes the workspace even when the sign-out page has a broken address', async () => {
+    await signIn(signInService({ discovery: { end_session_endpoint: 'not an address' } }));
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeInTheDocument();
+    expect(screen.queryByText('Zoë')).toBeNull();
+  });
+
   it('shows a sign-in button, then the workspace for the role, with a bearer token and no identity headers', async () => {
     const service = signInService({ access: { role: 'admin' } });
     const first = render(<App />);
@@ -160,6 +289,8 @@ describe('app in oidc mode', () => {
     expect(await screen.findByRole('heading', { name: 'Exams' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Reviews' }));
     expect(await screen.findByRole('heading', { name: 'Review queue' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Exams' }));
+    expect(await screen.findByRole('heading', { name: 'Exams' })).toBeInTheDocument();
     for (const [url, init] of service.fetchMock.mock.calls) {
       if (!url.startsWith('/api/')) continue;
       expect(Object.keys(init?.headers ?? {})).toEqual(['Authorization']);

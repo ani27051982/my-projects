@@ -60,11 +60,9 @@ export function useProctoring({ attemptId, enabled, clock, answers }: Options): 
     setWithdrawing(true);
     await retry(mine, () => api.withdrawConsent(attemptId));
     const next = await retry(mine, () => api.getProctorSession(attemptId));
-    if (mine.over) return;
-    if (next) {
-      monitor.current?.limitTo(onlyBrowser(next.active_signals));
-      setSession(next);
-    }
+    if (mine.over || !next) return;
+    monitor.current?.limitTo(onlyBrowser(next.active_signals));
+    setSession(next);
     setWithdrawing(false);
   }, [api, attemptId]);
 

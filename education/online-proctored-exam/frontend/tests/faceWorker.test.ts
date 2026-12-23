@@ -53,6 +53,14 @@ it('loads the model from this site and answers with numbers only', async () => {
   expect(postMessage.mock.lastCall?.[0].reading).toMatchObject({ faces: 2, direction: null });
 });
 
+it('does not call the picture dark when its brightness cannot be read', async () => {
+  vi.stubGlobal('OffscreenCanvas', class { getContext() { return null; } });
+  detectForVideo.mockReturnValue({ faceLandmarks: [], faceBlendshapes: [], facialTransformationMatrixes: [] });
+  await loadWorker();
+  await send();
+  expect(postMessage).toHaveBeenLastCalledWith({ type: 'reading', reading: { faces: 0, luminance: 255, direction: null } });
+});
+
 it('reports a model that fails to load or to read', async () => {
   detectForVideo.mockImplementation(() => { throw new Error('graph'); });
   await loadWorker();

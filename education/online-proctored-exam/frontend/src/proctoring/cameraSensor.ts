@@ -50,6 +50,7 @@ export class CameraSensor implements Sensor {
       this.video.playsInline = true;
       this.video.srcObject = stream;
       await this.video.play();
+      if (this.stopped) return; // Nobody would close a face model that is started now.
       this.reader = new FaceReader();
       await this.reader.ready();
     } catch (error) {

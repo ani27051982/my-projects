@@ -15,6 +15,15 @@ export const timeText = (date: Date): string =>
 export const dateTimeText = (iso: string): string =>
   new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
+export const fromLocalInput = (text: string): string | null => (text ? new Date(text).toISOString() : null);
+
+/** "Can be started from ... to ...", or nothing when it can be started at any time. */
+export function windowText(opens: string | null, closes: string | null): string {
+  if (opens && closes) return `Can be started from ${dateTimeText(opens)} to ${dateTimeText(closes)}`;
+  if (opens) return `Can be started from ${dateTimeText(opens)}`;
+  return closes ? `Can be started until ${dateTimeText(closes)}` : '';
+}
+
 export const plural = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
 
 export const roundTo = (value: number, digits: number): number => {

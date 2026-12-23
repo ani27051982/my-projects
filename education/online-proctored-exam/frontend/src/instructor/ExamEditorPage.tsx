@@ -1,18 +1,23 @@
 // Author: Animesh Kumar Dubey
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import type { QuestionBankSummary } from '../api/types';
 import { Field } from '../components/Field';
 import { LoadState, Message } from '../components/Message';
+import { Switch } from '../components/Switch';
 import { goTo } from '../lib/useHashRoute';
-import { useAction } from '../lib/useAction';
 import { useLoad } from '../lib/useLoad';
 import { useApi } from '../session';
-import { checkDraft, draftFrom, emptyDraft, newQuestion, toNewExam, type ExamDraft, type QuestionDraft } from './examDraft';
-import { QuestionEditor } from './QuestionEditor';
+import { DrawEditor } from './DrawEditor';
+import { checkDraft, draftFrom, emptyDraft, toNewExam, type ExamDraft } from './examDraft';
+import { QuestionList } from './QuestionList';
+import { useDraftForm } from './useDraftForm';
 
 /** A new exam, empty or filled in from an existing one. */
 export function ExamEditorPage({ copyOf }: { copyOf?: string }) {
   const api = useApi();
-  const start = useLoad(async () => (copyOf ? draftFrom(await api.getExam(copyOf)) : emptyDraft()), copyOf ?? '');
+  const start = useLoad(async () => {
+    const [banks, source] = await Promise.all([api.listBanks(), copyOf ? api.getExam(copyOf) : null]);
+    return { banks, draft: source ? draftFrom(source) : emptyDraft() };
+  }, copyOf ?? '');
   return (
     <>
       <header className="page-head">
@@ -21,43 +26,21 @@ export function ExamEditorPage({ copyOf }: { copyOf?: string }) {
         <p className="lead">A saved draft can't be edited later, only copied, so check it before you save.</p>
       </header>
       <LoadState loading={start.loading} error={start.error} onRetry={() => void start.reload()} />
-      {start.data && <ExamForm start={start.data} />}
+      {start.data && <ExamForm start={start.data.draft} banks={start.data.banks} />}
     </>
   );
 }
 
-function ExamForm({ start }: { start: ExamDraft }) {
+function ExamForm({ start, banks }: { start: ExamDraft; banks: readonly QuestionBankSummary[] }) {
   const api = useApi();
-  const form = useRef<HTMLFormElement>(null);
-  const [draft, setDraft] = useState(start);
-  // Counts presses of the save button. Before the first one nothing is marked, after it every fix shows at once.
-  const [tries, setTries] = useState(0);
-  const { busy, error, run } = useAction();
-  const change = (changes: Partial<ExamDraft>) => setDraft((now) => ({ ...now, ...changes }));
-  const errors = tries > 0 ? checkDraft(draft) : {};
-
-  useEffect(() => {
-    if (tries > 0) form.current?.querySelector<HTMLElement>('[aria-invalid]')?.focus();
-  }, [tries]);
-
-  function save(event: FormEvent) {
-    event.preventDefault();
-    setTries((now) => now + 1);
-    if (Object.keys(checkDraft(draft)).length > 0) return;
-    void run(async () => {
-      await api.createExam(toNewExam(draft));
-      goTo('');
-    });
-  }
-
-  const changeQuestion = (key: string, changes: Partial<QuestionDraft>) => setDraft((now) => ({
-    ...now,
-    questions: now.questions.map((question) => (question.key === key ? { ...question, ...changes } : question)),
-  }));
-  const problems = Object.keys(errors).length;
+  const { form, draft, setDraft, change, errors, problem, busy, error, submit } = useDraftForm(
+    start,
+    (now) => checkDraft(now, banks),
+    async (ready) => { await api.createExam(toNewExam(ready)); goTo(''); },
+  );
 
   return (
-    <form ref={form} className="stack" noValidate onSubmit={save}>
+    <form ref={form} className="stack" noValidate onSubmit={submit}>
       <section className="card" aria-labelledby="details-title">
         <h2 id="details-title">Details</h2>
         <Field label="Title" error={errors.title}>
@@ -80,35 +63,32 @@ function ExamForm({ start }: { start: ExamDraft }) {
             )}
           </Field>
         </div>
-        <label className="choice">
-          <input type="checkbox" role="switch" checked={draft.proctored} onChange={(event) => change({ proctored: event.target.checked })} />
-          <span>
-            <strong>Proctored</strong>
-            <small>Students are asked about camera, microphone and typing rhythm. They may say no to each.</small>
-          </span>
-        </label>
+        <div className="field-row">
+          <Field label="Can be started from" hint="Optional. Your own time zone.">
+            {(control) => <input {...control} type="datetime-local" value={draft.opens} onChange={(event) => change({ opens: event.target.value })} />}
+          </Field>
+          <Field label="Last moment to start" hint="Optional. Who starts in time gets the whole time." error={errors.closes}>
+            {(control) => <input {...control} type="datetime-local" value={draft.closes} onChange={(event) => change({ closes: event.target.value })} />}
+          </Field>
+        </div>
+        <Switch checked={draft.proctored} onChange={(proctored) => change({ proctored })} label="Proctored">
+          Students are asked about camera, microphone and typing rhythm. They may say no to each.
+        </Switch>
+        <Switch checked={draft.shuffleQuestions} onChange={(shuffleQuestions) => change({ shuffleQuestions })} label="Mix the questions">
+          Every student gets them in another order.
+        </Switch>
+        <Switch checked={draft.shuffleOptions} onChange={(shuffleOptions) => change({ shuffleOptions })} label="Mix the options">
+          Leave this off when an option says "all of the above".
+        </Switch>
       </section>
 
-      {draft.questions.map((question, index) => (
-        <QuestionEditor
-          key={question.key}
-          number={index + 1}
-          question={question}
-          errors={errors}
-          onChange={(changes) => changeQuestion(question.key, changes)}
-          onRemove={() => change({ questions: draft.questions.filter(({ key }) => key !== question.key) })}
-        />
-      ))}
-
-      <div className="button-row">
-        <button type="button" className="button" onClick={() => change({ questions: [...draft.questions, newQuestion('multiple_choice')] })}>
-          Add multiple choice question
-        </button>
-        <button type="button" className="button" onClick={() => change({ questions: [...draft.questions, newQuestion('short_text')] })}>
-          Add short text question
-        </button>
-      </div>
-      <Message tone="error">{errors.questions ?? (problems > 0 && 'Some fields need your attention. They are marked above.')}</Message>
+      <DrawEditor banks={banks} draws={draft.draws} errors={errors} onChange={(update) => setDraft((now) => ({ ...now, draws: update(now.draws) }))} />
+      <QuestionList
+        questions={draft.questions}
+        errors={errors}
+        onChange={(update) => setDraft((now) => ({ ...now, questions: update(now.questions) }))}
+      />
+      <Message tone="error">{problem}</Message>
       <Message tone="error">{error}</Message>
       <button type="submit" className="button button-primary" disabled={busy}>Save draft</button>
     </form>

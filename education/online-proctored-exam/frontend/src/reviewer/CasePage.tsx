@@ -35,10 +35,10 @@ export function CasePage({ caseId, draft, onDraft }: Props) {
         </p>
       </header>
       <SignalSummary risk={item.risk} session={item.session} />
-      <Timeline windows={item.timeline ?? []} />
+      <Timeline windows={item.timeline} />
       <PolicySearch initialQuery={policyQuery(item.risk)} />
       {item.outcome && <Decision item={item} />}
-      {item.appeal && <AppealPanel item={item} viewerId={identity.userId} onDecided={page.reload} />}
+      <AppealPanel item={item} viewerId={identity.userId} onDecided={page.reload} />
       {item.status === 'open' && (
         <DecisionForm caseId={caseId} draft={draft} onDraft={onDraft} onDecided={page.reload} />
       )}

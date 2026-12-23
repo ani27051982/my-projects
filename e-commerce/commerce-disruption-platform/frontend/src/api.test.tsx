@@ -1,5 +1,5 @@
 // Author: Animesh Kumar Dubey
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const auth = vi.hoisted(() => ({
   tokenParsed: undefined as { realm_access?: { roles: unknown[] } } | undefined,
@@ -20,7 +20,6 @@ import { ApiError, apiFetch, createCase, loadEvents, realmRoles, recordDecision 
 
 describe("api helper", () => {
   beforeEach(() => auth.updateToken.mockReset().mockResolvedValue(true));
-  afterEach(() => vi.unstubAllGlobals());
 
   it("reads only string realm roles and copes with a token without them", () => {
     auth.tokenParsed = { realm_access: { roles: ["APPROVER", 7, "OPS_ANALYST"] } };

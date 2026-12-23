@@ -1,110 +1,174 @@
 // Author: Animesh Kumar Dubey
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { Analysis, Investigation } from "./Investigation";
+import { AnalysisView } from "./Analysis";
+import { Investigation } from "./Investigation";
+import { analysis, backend, events, investigation, refuse } from "./test-backend";
 
-const analysis: Analysis = {
-  status: "recommendations_ready",
-  risk_band: "high",
-  model_calls: 7,
-  findings: [{ agent: "inventory", status: "supported", summary: "DC-2 has stock." }],
-  recommendations: [
-    {
-      action_type: "reroute_inventory",
-      rationale: "Move stock from DC-2.",
-      expected_benefit: "Keeps delivery promises.",
-      estimated_cost: "Transfer cost to confirm",
-    },
-  ],
-  conversation: [
-    { id: "q0-inventory-0", round: 0, sender: "inventory", recipient: "fulfillment", kind: "question", content: "Can DC-2 ship west?", cited_chunk_ids: [] },
-    { id: "a1-fulfillment-0", round: 1, sender: "fulfillment", recipient: "inventory", kind: "answer", content: "Yes, in two days.", in_reply_to: "q0-inventory-0", cited_chunk_ids: ["chunk-1"] },
-  ],
-};
+vi.mock("keycloak-js", async () => ({ default: (await import("./test-backend")).FakeKeycloak }));
+
+const RUNS = "/api/v1/cases/case-1/investigations";
+const step = (seq: number, text: string) =>
+  `id:${seq}\nevent:step\ndata:${JSON.stringify({ seq, agent: "inventory_agent", kind: "finding", text, at: "2026-12-20T05:10:01Z" })}\n\n`;
 
 async function fillAndSubmit(entity = "") {
-  await userEvent.type(screen.getByLabelText("Affected SKUs"), "SKU-1, ,SKU-2");
+  await userEvent.type(await screen.findByLabelText("Affected SKUs"), "SKU-1, ,SKU-2");
   await userEvent.type(screen.getByLabelText("Region"), "west");
   await userEvent.selectOptions(screen.getByLabelText("Signal source"), "carrier");
   if (entity) await userEvent.type(screen.getByLabelText("Entity"), entity);
   await userEvent.type(screen.getByLabelText("What was observed"), "Hub closed");
-  await userEvent.click(screen.getByRole("button", { name: "Run investigation" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: /Run/ })).toBeEnabled());
+  await userEvent.click(screen.getByRole("button", { name: /Run/ }));
 }
 
 describe("investigation panel", () => {
-  it("sends the signal and shows the agents' conversation and options", async () => {
-    const investigate = vi.fn().mockResolvedValue(analysis);
-    render(<Investigation caseId="case-1" investigate={investigate} />);
-    await fillAndSubmit("carrier-9");
-    expect(await screen.findByText("Recovery options for human approval")).toBeInTheDocument();
-    expect(screen.getByText("RESULT · RISK HIGH · 7 AI CALLS")).toBeInTheDocument();
-    expect(screen.getByText("inventory → fulfillment")).toBeInTheDocument();
-    expect(screen.getByText("Yes, in two days.")).toBeInTheDocument();
-    expect(screen.getByText("Cites chunk-1")).toBeInTheDocument();
-    expect(screen.getByText(/Needs approval/)).toBeInTheDocument();
-    const [caseId, body] = investigate.mock.calls[0];
-    expect(caseId).toBe("case-1");
-    expect(body.affectedSkus).toEqual(["SKU-1", "SKU-2"]);
-    expect(body.signals[0]).toMatchObject({ source: "carrier", entity_id: "carrier-9", description: "Hub closed" });
-  });
-
-  it("shows each option's simulation and nothing extra when there is none", async () => {
-    const simulated = {
-      ...analysis,
-      recommendations: [
-        {
-          ...analysis.recommendations[0],
-          simulation: {
-            action_type: "reroute_inventory",
-            orders_at_risk: 120,
-            orders_protected: 96,
-            expected_delay_hours_before: 72,
-            expected_delay_hours_after: 18.5,
-            estimated_cost: 4800,
-            assumptions: ["DC-2 ships within a day", "carrier capacity holds"],
-            synthetic: true,
-          },
-        },
-        { ...analysis.recommendations[0], action_type: "hold_for_review", simulation: null },
-        {
-          ...analysis.recommendations[0],
-          action_type: "split_shipment",
-          simulation: {
-            action_type: "split_shipment", orders_at_risk: 10, orders_protected: 4, expected_delay_hours_before: 24,
-            expected_delay_hours_after: 12, estimated_cost: 300, assumptions: [], synthetic: false,
-          },
+  it("starts a run in the background, shows each step, and then the stored result", async () => {
+    let finish = () => {};
+    const finished = new Promise<void>((resolve) => (finish = resolve));
+    const network = backend({
+      [`GET ${RUNS}`]: [[]],
+      [`POST ${RUNS}`]: [investigation({ status: "QUEUED", result: null })],
+      [`GET ${RUNS}/inv-1/stream`]: [
+        events(": still working\n\n" + step(1, "An agent team took the case.") + "event: later\ndata: x\n\n", true),
+        async () => {
+          await finished;
+          return events(step(2, "DC-2 has stock.") + "event:finished\ndata:DONE\n\n");
         },
       ],
-    };
-    render(<Investigation caseId="case-1" investigate={vi.fn().mockResolvedValue(simulated)} />);
-    await fillAndSubmit();
-    const simulations = await screen.findAllByRole("group", { name: "Simulation" });
-    expect(simulations).toHaveLength(2);
-    expect(simulations[0]).toHaveTextContent("Protects 96 of 120 orders at risk");
-    expect(simulations[0]).toHaveTextContent("Delay 72 h → 18.5 h");
-    expect(simulations[0]).toHaveTextContent("Estimated cost 4,800");
-    expect(simulations[0]).toHaveTextContent("synthetic data");
-    expect(simulations[0]).toHaveTextContent("Assumes DC-2 ships within a day; carrier capacity holds");
-    expect(simulations[1]).not.toHaveTextContent("synthetic data");
-    expect(simulations[1]).not.toHaveTextContent("Assumes");
-    expect(screen.getByText("hold for review").closest("li")!.querySelector(".simulation")).toBeNull();
+      [`GET ${RUNS}/inv-1`]: [investigation()],
+    });
+    render(<Investigation caseId="case-1" canStart />);
+    await userEvent.type(screen.getByLabelText("Units on hand"), "40");
+    await fillAndSubmit("carrier-9");
+    expect(await screen.findByText("An agent team took the case.")).toBeInTheDocument();
+    expect(screen.getByText("AGENTS AT WORK")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Run/ })).not.toBeInTheDocument();
+    finish();
+
+    expect(await screen.findByText("Recovery options for human approval", {}, { timeout: 4000 })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Run a new investigation" })).toBeEnabled();
+    expect(network.of(`POST ${RUNS}`)[0].body).toMatchObject({
+      affectedSkus: ["SKU-1", "SKU-2"],
+      region: "west",
+      signals: [{ source: "carrier", entity_id: "carrier-9", description: "Hub closed", attributes: { on_hand_units: 40 } }],
+    });
+    // After the lost connection it asked only for what it had not seen.
+    expect(network.of(`GET ${RUNS}/inv-1/stream`).map((call) => call.headers["Last-Event-ID"])).toEqual(["0", "1"]);
   });
 
-  it("falls back to the first SKU as the entity and reports thin evidence", async () => {
-    const investigate = vi.fn().mockResolvedValue({ ...analysis, status: "insufficient_evidence", recommendations: [], conversation: [] });
-    render(<Investigation caseId="case-1" investigate={investigate} />);
-    await fillAndSubmit();
-    expect(await screen.findByText("Not enough evidence to recommend an action")).toBeInTheDocument();
-    expect(investigate.mock.calls[0][1].signals[0].entity_id).toBe("SKU-1");
+  it("shows the stored result of an earlier run without starting anything", async () => {
+    const network = backend({ [`GET ${RUNS}`]: [[investigation({ result: null })]], [`GET ${RUNS}/inv-1`]: [investigation()] });
+    render(<Investigation caseId="case-1" canStart={false} />);
+    expect(await screen.findByText("RESULT · RISK HIGH · 7 AI CALLS")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Affected SKUs")).not.toBeInTheDocument();
+    expect(network.calls).toHaveLength(2);
   });
 
-  it("shows the service error and a generic message for unknown failures", async () => {
-    const investigate = vi.fn().mockRejectedValueOnce(new Error("Investigation service returned 503")).mockRejectedValueOnce("boom");
-    render(<Investigation caseId="case-1" investigate={investigate} />);
+  it("says when a decided case never had an investigation", async () => {
+    backend({ [`GET ${RUNS}`]: [[]] });
+    render(<Investigation caseId="case-1" canStart={false} />);
+    expect(await screen.findByText("This case was decided without an investigation.")).toBeInTheDocument();
+  });
+
+  it("follows a run that is still going when the page opens, and waits for an agent team", async () => {
+    const running = investigation({ status: "RUNNING", result: null });
+    backend({ [`GET ${RUNS}`]: [[running]], [`GET ${RUNS}/inv-1`]: [running], [`GET ${RUNS}/inv-1/stream`]: [() => new Promise(() => {})] });
+    render(<Investigation caseId="case-1" canStart />);
+    expect(await screen.findByText("WAITING FOR AN AGENT TEAM")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["TOKEN_BUDGET_USED_UP", /used its AI budget/],
+    ["MODEL_UNAVAILABLE", /Neither AI model answered/],
+    ["SOMETHING_NEW", "The investigation failed. Try again."],
+    [null, "The investigation failed. Try again."],
+  ])("explains a failed run: %s", async (errorCode, text) => {
+    const failed = investigation({ status: "FAILED", errorCode, result: null });
+    backend({ [`GET ${RUNS}`]: [[failed]], [`GET ${RUNS}/inv-1`]: [failed] });
+    render(<Investigation caseId="case-1" canStart />);
+    expect(await screen.findByText(text)).toBeInTheDocument();
+  });
+
+  it("uses the first SKU as the entity and explains why a run was refused", async () => {
+    const network = backend({
+      [`GET ${RUNS}`]: [[]],
+      [`POST ${RUNS}`]: [
+        refuse(409, { code: "INVESTIGATION_RUNNING" }),
+        refuse(409, { code: "CASE_STATUS_CONFLICT" }),
+        refuse(429),
+        refuse(503),
+        "boom",
+      ],
+    });
+    render(<Investigation caseId="case-1" canStart />);
     await fillAndSubmit();
-    expect(await screen.findByText("Investigation service returned 503")).toBeInTheDocument();
+    expect(await screen.findByText("An investigation is already running for this case.")).toBeInTheDocument();
+    expect(network.of(`POST ${RUNS}`)[0].body).toMatchObject({ signals: [{ entity_id: "SKU-1", attributes: {} }] });
+    for (const text of [
+      "This case is already decided.",
+      "Too many requests. Wait a moment and try again.",
+      "Investigation service returned 503",
+      "Investigation failed. Please retry.",
+    ]) {
+      await userEvent.click(screen.getByRole("button", { name: "Run investigation" }));
+      expect(await screen.findByText(text)).toBeInTheDocument();
+    }
+  });
+
+  it("names the case itself when no SKU is given", async () => {
+    const network = backend({ [`GET ${RUNS}`]: [[]], [`POST ${RUNS}`]: [refuse(400)] });
+    render(<Investigation caseId="case-1" canStart />);
+    await userEvent.type(screen.getByLabelText("Affected SKUs"), " , ");
+    await userEvent.type(screen.getByLabelText("Region"), "west");
+    await userEvent.type(screen.getByLabelText("What was observed"), "Hub closed");
     await userEvent.click(screen.getByRole("button", { name: "Run investigation" }));
-    expect(await screen.findByText("Investigation failed. Please retry.")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Investigation service returned 400");
+    expect(network.of(`POST ${RUNS}`)[0].body).toMatchObject({ signals: [{ entity_id: "case-1" }] });
+  });
+
+  it.each(["the list", "the stream", "the result", "nothing"])("stays quiet when it is closed while %s is loading", async (waitingFor) => {
+    const open = investigation({ status: "RUNNING", result: null });
+    let answer = (_: unknown) => {};
+    const late = () => new Promise((resolve) => (answer = resolve));
+    const network = backend({
+      [`GET ${RUNS}`]: [waitingFor === "the list" ? late : [open]],
+      [`GET ${RUNS}/inv-1`]: [open, waitingFor === "the result" ? late : investigation()],
+      [`GET ${RUNS}/inv-1/stream`]: [waitingFor === "the stream" ? late : events("event:finished\ndata:DONE\n\n")],
+    });
+    const page = render(<Investigation caseId="case-1" canStart />);
+    const expected = { "the list": 1, "the stream": 3, "the result": 4, nothing: 4 }[waitingFor]!;
+    await waitFor(() => expect(network.calls).toHaveLength(expected));
+    if (waitingFor === "nothing") await screen.findByText("Recovery options for human approval");
+    page.unmount();
+    answer(waitingFor === "the list" ? [open] : waitingFor === "the stream" ? new Error("aborted") : investigation());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Closing the list early still reads the newest run once; nothing is followed any more.
+    expect(network.of(`GET ${RUNS}/inv-1/stream`).length).toBe(waitingFor === "the list" ? 0 : 1);
+  });
+});
+
+describe("analysis view", () => {
+  it("shows options with their simulation, the cited documents and the conversation", () => {
+    render(<AnalysisView analysis={analysis} />);
+    const simulation = screen.getByRole("group", { name: "Simulation" });
+    expect(simulation).toHaveTextContent("Protects 96 of 120 orders at risk");
+    expect(simulation).toHaveTextContent("Delay 72 h → 18.5 h");
+    expect(simulation).toHaveTextContent("Estimated cost 4,800");
+    expect(simulation).toHaveTextContent("synthetic data");
+    expect(simulation).toHaveTextContent("Assumes DC-2 ships within a day; carrier capacity holds");
+    expect(screen.getByText("1 documents cited")).toBeInTheDocument();
+    expect(screen.getByText("Transfers ship within a day.")).toBeInTheDocument();
+    expect(screen.getByText("inventory → fulfillment")).toBeInTheDocument();
+    expect(screen.getByText("Cites Transfer policy, chunk-9")).toBeInTheDocument();
+  });
+
+  it("leaves out what is not there", () => {
+    const option = analysis.recommendations[0];
+    const bare = { ...option, simulation: { ...option.simulation!, assumptions: [], synthetic: false } };
+    render(<AnalysisView analysis={{ ...analysis, status: "insufficient_evidence", evidence: [], conversation: [], recommendations: [bare] }} />);
+    expect(screen.getByText("Not enough evidence to recommend an action")).toBeInTheDocument();
+    expect(screen.queryByText(/documents cited/)).not.toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Simulation" })).not.toHaveTextContent(/synthetic|Assumes/);
   });
 });

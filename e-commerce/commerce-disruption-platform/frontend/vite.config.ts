@@ -4,8 +4,9 @@ import react from "@vitejs/plugin-react";
 
 export default defineConfig({
   plugins: [react()],
-  // Port 3000 matches the redirect URI and web origin registered in the local Keycloak realm.
-  server: { host: "0.0.0.0", port: 3000, strictPort: true },
+  // Port 3000 matches the redirect URI registered in the local Keycloak realm. For work on the console,
+  // stop the gateway container, publish the API on 8080 and run "npm run dev".
+  server: { port: 3000, strictPort: true, proxy: { "/api": "http://localhost:8080" } },
   preview: { port: 3000, strictPort: true },
   test: {
     environment: "jsdom",
@@ -13,10 +14,10 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       include: ["src/**/*.{ts,tsx}"],
-      // main.tsx only mounts the app; test files and typings hold no product logic.
-      exclude: ["src/main.tsx", "src/**/*.test.tsx", "src/test-setup.ts", "src/vite-env.d.ts"],
+      // Everything that ships counts; only the tests themselves are left out.
+      exclude: ["src/**/*.test.tsx", "src/test-*"],
       reporter: ["text", "lcov"],
-      thresholds: { lines: 90 },
+      thresholds: { lines: 99, branches: 99, functions: 99, statements: 99 },
     },
   },
 });

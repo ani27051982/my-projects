@@ -15,7 +15,6 @@ From the repository root:
 ```bash
 cd frontend
 npm ci
-cp .env.example .env
 npm run dev
 ```
 
@@ -23,17 +22,19 @@ Open `http://localhost:3000`. The dev server is fixed to port 3000 because that 
 
 ## Configuration
 
-Set `VITE_API_URL` and `VITE_OIDC_URL` in `.env`. `VITE_OIDC_REALM` and `VITE_OIDC_CLIENT_ID` have local defaults documented in `.env.example`. The browser uses OIDC Authorization Code flow with PKCE; the API remains responsible for validating tokens and enforcing tenant and role permissions.
+The console reads `/config.js` when it starts. The container writes that file from `OIDC_URL`, `OIDC_REALM` and `OIDC_CLIENT_ID`, so one image fits every environment. The API has the same address as the console; the gateway tells them apart. While developing, Vite serves [public/config.js](public/config.js) and passes `/api` on to the API on port 8080. Stop the gateway container first, because it uses port 3000 too, and publish the API with a Compose override (`ports: ["127.0.0.1:8080:8080"]`).
 
 ## Roles and actions
 
-The console reads realm roles from the signed-in token. `OPS_ANALYST` and `INCIDENT_COMMANDER` can open a new case (each form submission sends one `Idempotency-Key`, so a retry or double click does not create a second case) and run investigations. `APPROVER` gets a Decide panel per case that records an approval or rejection; the API enforces maker/checker separation and policy checks, and the console shows its reasons. Every signed-in user can open a case's event timeline; a user with none of these roles sees a read-only list. Investigation options show the what-if simulation when the agents return one, marked as synthetic data. All API calls go through `src/api.ts`, which refreshes the token before each request.
+`OPS_ANALYST` and `INCIDENT_COMMANDER` open cases (each form sends one `Idempotency-Key`, so a double click makes one case), run investigations and record outcomes. `APPROVER` sees the evidence and decides; the API keeps the two persons apart and checks the policy, and the console shows its reasons. `KNOWLEDGE_EDITOR` and `INCIDENT_COMMANDER` upload documents and watch them come into use. Everyone signed in can open a case's timeline.
+
+Steps of an investigation arrive live. If the connection is lost, the console connects again and continues where it was. All calls go through `src/api.ts`, which refreshes the token before each request.
 
 ## Checks
 
 ```bash
 npm test            # unit tests
-npm run coverage    # unit tests with the 90% line-coverage gate
+npm run coverage    # unit tests with the 99% gate on lines and branches
 npm run build       # type check and production build
 ```
 

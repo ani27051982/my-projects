@@ -33,6 +33,19 @@ spec:
             - {name: PROCTORING_RETENTION_DAYS, value: {{ .Values.proctoring.retentionDays | quote }}}
             - {name: MONGODB_URI, valueFrom: {secretKeyRef: {name: {{ .Values.secretName }}, key: mongodb-uri}}}
             - {name: KAFKA_BOOTSTRAP_SERVERS, valueFrom: {secretKeyRef: {name: {{ .Values.secretName }}, key: kafka-bootstrap-servers}}}
+            {{- with .Values.kafka }}
+            {{- if .securityProtocol }}
+            - {name: SPRING_KAFKA_PROPERTIES_SECURITY_PROTOCOL, value: {{ .securityProtocol }}}
+            - {name: SPRING_KAFKA_PROPERTIES_SASL_MECHANISM, value: SCRAM-SHA-512}
+            - name: KAFKA_PASSWORD
+              {{- include "online-exam.kafkaPassword" $c | nindent 14 }}
+            - name: SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG
+              value: >-
+                org.apache.kafka.common.security.scram.ScramLoginModule required
+                username="{{ .users.exam }}" password="$(KAFKA_PASSWORD)";
+            {{- end }}
+            {{- end }}
+            {{- include "online-exam.telemetry" . | nindent 12 }}
           resources: {{- toYaml .Values.resources.exam | nindent 12 }}
           startupProbe: {httpGet: {path: /actuator/health/liveness, port: http}, failureThreshold: 60, periodSeconds: 3}
           readinessProbe: {httpGet: {path: /actuator/health/readiness, port: http}, periodSeconds: 5, timeoutSeconds: 3}

@@ -1,7 +1,12 @@
 # Author: Animesh Kumar Dubey
-# The whole platform on one computer, for development only. Every port is bound to this computer.
+# The whole platform on one computer, for development only. Every port is bound to this computer, and
+# people come in through the gateway alone: http://localhost:5173.
 # Sign-in with Keycloak instead of the demo users: add -f docker-compose.auth.yml, see README.md.
 name: proctored-exam-local
+x-telemetry: &telemetry
+  OTEL_ENABLED: "true"
+  OTEL_LOGS_ENABLED: "true"
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
 services:
   mongodb:
     image: mongo:8.0
@@ -22,7 +27,8 @@ services:
     command: ["mongosh", "mongodb://mongodb:27017/admin?directConnection=true", "--quiet", "/init.js"]
   kafka:
     image: redpandadata/redpanda:v24.3.9
-    command: ["redpanda", "start", "--overprovisioned", "--smp", "1", "--memory", "1G", "--reserve-memory", "0M", "--node-id", "0", "--check=false", "--kafka-addr", "PLAINTEXT://0.0.0.0:9092,OUTSIDE://0.0.0.0:19092", "--advertise-kafka-addr", "PLAINTEXT://kafka:9092,OUTSIDE://localhost:19092"]
+    # FAULTY is for the failure tests only: it sends clients back through Toxiproxy.
+    command: ["redpanda", "start", "--overprovisioned", "--smp", "1", "--memory", "1G", "--reserve-memory", "0M", "--node-id", "0", "--check=false", "--kafka-addr", "PLAINTEXT://0.0.0.0:9092,OUTSIDE://0.0.0.0:19092,FAULTY://0.0.0.0:9093", "--advertise-kafka-addr", "PLAINTEXT://kafka:9092,OUTSIDE://localhost:19092,FAULTY://toxiproxy:9093"]
     ports: ["127.0.0.1:19092:19092"]
     healthcheck:
       test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
@@ -39,33 +45,33 @@ services:
     volumes: ["./infra/kafka-topics.sh:/kafka-topics.sh:ro"]
     entrypoint: ["/bin/sh", "/kafka-topics.sh"]
   qdrant:
-    image: qdrant/qdrant:v1.13.4
+    image: qdrant/qdrant:v1.20.4
     volumes: ["qdrant_data:/qdrant/storage"]
   exam-api:
     build: ./services/exam-service
     environment:
+      <<: *telemetry
       SPRING_PROFILES_ACTIVE: local
       MONGODB_URI: mongodb://mongodb:27017/exam_platform?replicaSet=rs0
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       AI_RISK_URL: http://ai-risk:8081
-    ports: ["127.0.0.1:8000:8080"]
     depends_on:
       mongo-init: {condition: service_completed_successfully}
       kafka-init: {condition: service_completed_successfully}
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8080/actuator/health/readiness"]
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /actuator/health/readiness HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q UP <&3'"]
       interval: 5s
       timeout: 3s
       retries: 30
   ai-risk:
     build: .
     environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
       ENABLE_KAFKA_CONSUMER: "true"
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       MONGODB_URI: mongodb://mongodb:27017/?replicaSet=rs0
       MONGODB_DATABASE: exam_platform
       QDRANT_URL: http://qdrant:6333
-    ports: ["127.0.0.1:8081:8081"]
     depends_on:
       mongo-init: {condition: service_completed_successfully}
       kafka-init: {condition: service_completed_successfully}
@@ -73,26 +79,63 @@ services:
   web:
     build: ./frontend
     environment:
-      EXAM_API_UPSTREAM: http://exam-api:8080
       AUTH_MODE: local
+  gateway:
+    build: ./services/gateway
+    environment:
+      <<: *telemetry
+      SPRING_PROFILES_ACTIVE: local
+      EXAM_API_URL: http://exam-api:8080
+      WEB_URL: http://web:8080
     ports: ["127.0.0.1:5173:8080"]
     depends_on:
       exam-api: {condition: service_healthy}
+      web: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/9080 && printf \"GET /actuator/health/readiness HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q UP <&3'"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  # Receives traces and logs from every service. Traces go to Jaeger, logs to Loki.
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes: ["./monitoring/otel-collector.yaml:/etc/otelcol/config.yaml:ro"]
+    depends_on: [jaeger, loki]
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports: ["127.0.0.1:16686:16686"]
+  loki:
+    image: grafana/loki:3.7.11
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes: ["./monitoring/loki.yaml:/etc/loki/loki.yaml:ro", "loki_data:/loki"]
+    ports: ["127.0.0.1:3100:3100"]
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml"]
+    volumes: ["./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro"]
+    ports: ["127.0.0.1:9093:9093"]
+    depends_on: [mailpit]
+  # A mailbox for alerts that never sends anything out: http://localhost:8025
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    ports: ["127.0.0.1:8025:8025"]
   prometheus:
-    image: prom/prometheus:v3.2.1
+    image: prom/prometheus:v3.17.0
     command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=7d"]
     volumes: ["./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro", "./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro"]
     ports: ["127.0.0.1:9090:9090"]
   grafana:
-    image: grafana/grafana:11.5.2
+    image: grafana/grafana:13.3.3
     environment:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: local-development-only
       GF_USERS_ALLOW_SIGN_UP: "false"
     volumes: ["./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro", "./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro", "grafana_data:/var/lib/grafana"]
     ports: ["127.0.0.1:3000:3000"]
-    depends_on: [prometheus]
+    depends_on: [prometheus, jaeger, loki]
 volumes:
   mongodb_data:
   qdrant_data:
   grafana_data:
+  loki_data:

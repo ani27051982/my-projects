@@ -1,29 +1,29 @@
 # Author: Animesh Kumar Dubey
-# CI for education/online-proctored-exam: tests with 90% line-coverage gates and live badges, the Python
-# worker against a real Kafka and MongoDB, the Helm chart installed in a kind cluster, and an end-to-end
-# check of the whole Docker Compose platform with a small load test and its monitoring.
-# Runs only when this project changes.
+# CI for education/online-proctored-exam. Every push: tests of the four parts with a 99% gate on lines and
+# branches, the Python worker against a real Kafka and MongoDB, a security scan of every image, the Helm
+# chart in a kind cluster, the whole Docker Compose platform end to end with demo users and with real
+# sign-in, and the same in a browser. The load tests and the failure tests run on main. Every Monday the
+# images are scanned again.
 name: online-proctored-exam
 
 on:
   push:
     branches: [main]
-    paths:
+    paths: &paths
       - "education/online-proctored-exam/**"
       - ".github/workflows/online-proctored-exam.yml"
       - ".github/scripts/**"
   pull_request:
-    paths:
-      - "education/online-proctored-exam/**"
-      - ".github/workflows/online-proctored-exam.yml"
-      - ".github/scripts/**"
+    paths: *paths
+  schedule:
+    - cron: "50 3 * * 1"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: online-proctored-exam-${{ github.ref }}
+  group: online-proctored-exam-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 env:
@@ -31,7 +31,8 @@ env:
 
 jobs:
   java:
-    name: Java exam service, tests and 90% coverage
+    name: Java exam service, tests and 99% coverage
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -49,15 +50,15 @@ jobs:
       # Testcontainers starts a real MongoDB in the runner's Docker.
       - name: Build, test and enforce coverage
         run: |
+          # Only a failed download is worth another try; a failed test is not.
           for attempt in 1 2 3; do
-            mvn --batch-mode --no-transfer-progress -Dmaven.wagon.http.retryHandler.count=3 verify && exit 0
-            echo "Maven attempt $attempt failed; retrying in $((attempt * 20))s"
+            mvn --batch-mode --no-transfer-progress dependency:go-offline && break
             sleep $((attempt * 20))
           done
-          exit 1
-      - name: Coverage gate (90%) and badge
+          mvn --batch-mode --no-transfer-progress verify
+      - name: Coverage gate (99%) and badge
         run: >-
-          python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py"
+          python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --fail-under 99
           --report target/site/jacoco/jacoco.xml --name online-proctored-exam-java
           --label "java coverage" --out "$GITHUB_WORKSPACE/.coverage-badges"
       - name: Publish coverage badge
@@ -66,8 +67,45 @@ jobs:
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
+  gateway:
+    name: API gateway, tests and 99% coverage
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: education/online-proctored-exam/services/gateway
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: education/online-proctored-exam/services/gateway/pom.xml
+      - name: Build, test and enforce coverage
+        run: |
+          # Only a failed download is worth another try; a failed test is not.
+          for attempt in 1 2 3; do
+            mvn --batch-mode --no-transfer-progress dependency:go-offline && break
+            sleep $((attempt * 20))
+          done
+          mvn --batch-mode --no-transfer-progress verify
+      - name: Coverage gate (99%) and badge
+        run: >-
+          python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --fail-under 99
+          --report target/site/jacoco/jacoco.xml --name online-proctored-exam-gateway
+          --label "gateway coverage" --out "$GITHUB_WORKSPACE/.coverage-badges"
+      - name: Publish coverage badge
+        working-directory: ${{ github.workspace }}
+        run: bash .github/scripts/publish_coverage_badges.sh
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+
   python:
-    name: Python AI risk service, tests and 90% coverage
+    name: Python AI risk service, tests and 99% coverage
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -97,9 +135,9 @@ jobs:
           KAFKA_BOOTSTRAP_SERVERS_TEST: localhost:19092
           MONGODB_URI_TEST: mongodb://localhost:27017
       - run: coverage xml
-      - name: Coverage gate (90%) and badge
+      - name: Coverage gate (99%) and badge
         run: >-
-          python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py"
+          python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --fail-under 99
           --report coverage.xml --name online-proctored-exam-python
           --label "python coverage" --out "$GITHUB_WORKSPACE/.coverage-badges"
       - name: Publish coverage badge
@@ -112,7 +150,8 @@ jobs:
         run: docker compose down -v
 
   frontend:
-    name: React web app, tests, 90% coverage and build
+    name: React web app, tests, 99% coverage and build
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -129,9 +168,9 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run coverage
       - run: npm run build
-      - name: Coverage gate (90%) and badge
+      - name: Coverage gate (99%) and badge
         run: >-
-          python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py"
+          python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" --fail-under 99
           --report coverage/coverage-summary.json --name online-proctored-exam-frontend
           --label "frontend coverage" --out "$GITHUB_WORKSPACE/.coverage-badges"
       - name: Publish coverage badge
@@ -140,10 +179,35 @@ jobs:
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
-  helm:
-    name: Helm chart, lint, schema check and kind install
+  scan:
+    name: Security scan of every image and library
     runs-on: ubuntu-latest
-    needs: [java, python, frontend]
+    defaults:
+      run:
+        working-directory: education/online-proctored-exam
+    steps:
+      - uses: actions/checkout@v4
+      - name: Accepted findings have a reason and are not out of date
+        run: python3 infra/scan/check_ignores.py infra/scan/grype.yaml
+      - name: Build the images
+        run: |
+          docker build -t exam-gateway:scan services/gateway
+          docker build -t exam-service:scan services/exam-service
+          docker build -t exam-ai-risk:scan .
+          docker build -t exam-web:scan frontend
+      - name: List what is inside, then compare with known weaknesses
+        run: bash infra/scan/scan.sh exam-{gateway,service,ai-risk,web}:scan
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: software-lists-and-findings
+          path: education/online-proctored-exam/scan-results
+
+  helm:
+    name: Helm chart, schema check and kind install
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    needs: [java, gateway, python, frontend]
     defaults:
       run:
         working-directory: education/online-proctored-exam
@@ -154,12 +218,15 @@ jobs:
         run: |
           curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.7.0/kubeconform-linux-amd64.tar.gz \
             | tar -xz -C "$RUNNER_TEMP" kubeconform
+          crds='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
           chart=deploy/helm/online-exam
           for values in "$chart/values.yaml" deploy/kind/values-kind.yaml; do
             echo "::group::$values"
             helm lint --strict "$chart" -f "$values"
-            helm template ci "$chart" -f "$values" --set ingress.enabled=true --set ingress.tlsSecretName=exam-tls \
-              | "$RUNNER_TEMP/kubeconform" -strict -summary -kubernetes-version 1.31.0
+            helm template ci "$chart" -f "$values" --set publicRoute.tlsSecretName=exam-tls \
+              --set telemetry.otlpEndpoint=http://collector:4318 --set qdrantUrl=http://qdrant:6333 \
+              | "$RUNNER_TEMP/kubeconform" -strict -summary -kubernetes-version 1.31.0 \
+                  -schema-location default -schema-location "$crds"
             echo "::endgroup::"
           done
       - uses: helm/kind-action@v1
@@ -167,17 +234,19 @@ jobs:
           cluster_name: kind
       - name: Build and load images
         run: |
+          docker build -t online-exam-gateway:ci services/gateway
           docker build -t online-exam-service:ci services/exam-service
           docker build -t online-exam-ai-risk:ci .
           docker build -t online-exam-web:ci frontend
-          kind load docker-image online-exam-service:ci online-exam-ai-risk:ci online-exam-web:ci --name kind
-      - name: Install the chart and check sign-in, Kafka and the network policies
+          kind load docker-image online-exam-{gateway,service,ai-risk,web}:ci --name kind
+      - name: Install the chart and check the public address, sign-in, Kafka and the network policies
         run: bash deploy/kind/ci-install.sh
 
   stack-e2e:
-    name: Platform end to end (exam, proctoring, review, load, monitoring)
+    name: Whole platform end to end, over the API and in a browser
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
-    needs: [java, python, frontend]
+    needs: [java, gateway, python, frontend]
     defaults:
       run:
         working-directory: education/online-proctored-exam
@@ -186,22 +255,183 @@ jobs:
       - name: Test the alert rules
         run: >-
           docker run --rm -v "$PWD/monitoring:/monitoring:ro" -w /monitoring --entrypoint promtool
-          prom/prometheus:v3.2.1 test rules alerts_test.yml
+          prom/prometheus:v3.17.0 test rules alerts_test.yml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: education/online-proctored-exam/frontend/package-lock.json
+      - name: Install the browser
+        working-directory: education/online-proctored-exam/frontend
+        run: npm ci --no-audit --no-fund && npx playwright install --with-deps chromium
       - name: Build and start the whole platform
         run: docker compose up --build -d --wait --wait-timeout 600
       - name: Run the end-to-end check
         run: python3 infra/e2e/check_stack.py
-      - name: A small exam day, and a look in MongoDB that no answer was lost
-        run: |
-          docker run --rm --network host -v "$PWD/load:/load:ro" grafana/k6:2.4.0 run --quiet -e STUDENTS=15 /load/exam_day.js
-          docker compose exec -T mongodb mongosh --quiet "mongodb://localhost/exam_platform?directConnection=true" /dev/stdin < load/check_saves.js
+      - name: The whole story in the browser, from the question bank to the appeal
+        working-directory: education/online-proctored-exam/frontend
+        run: npm run e2e -- journey
+        env:
+          BASE_URL: http://localhost:5173
       - name: Every scrape target is up and every dashboard panel has data
         run: python3 monitoring/check_monitoring.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-pictures
+          path: education/online-proctored-exam/frontend/e2e/artifacts
+          if-no-files-found: ignore
       - name: Show service logs
         if: failure()
         run: |
           docker compose ps -a
-          docker compose logs --tail=300 exam-api ai-risk web kafka mongodb prometheus
+          docker compose logs --tail=300
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v
+
+  auth-e2e:
+    name: The same with Keycloak sign-in and a password on Kafka
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    needs: [java, gateway, python, frontend]
+    defaults:
+      run:
+        working-directory: education/online-proctored-exam
+    env:
+      COMPOSE_FILE: docker-compose.yml:docker-compose.auth.yml
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: education/online-proctored-exam/frontend/package-lock.json
+      - name: Install the browser
+        working-directory: education/online-proctored-exam/frontend
+        run: npm ci --no-audit --no-fund && npx playwright install --with-deps chromium
+      - name: Build and start the whole platform
+        run: docker compose up --build -d --wait --wait-timeout 600
+      - name: Run the end-to-end check with real accounts
+        run: python3 infra/e2e/check_stack.py
+        env:
+          AUTH: "1"
+      - name: Every role signs in with the browser
+        working-directory: education/online-proctored-exam/frontend
+        run: npm run e2e -- keycloak
+        env:
+          BASE_URL: http://localhost:5173
+          AUTH_MODE: oidc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-pictures-sign-in
+          path: education/online-proctored-exam/frontend/e2e/artifacts
+          if-no-files-found: ignore
+      - name: Show service logs
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --tail=300
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v
+
+  browser:
+    name: Every page in a browser, lost connections and accessibility
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    needs: [frontend]
+    defaults:
+      run:
+        working-directory: education/online-proctored-exam/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: education/online-proctored-exam/frontend/package-lock.json
+      - name: Install the browser
+        working-directory: education/online-proctored-exam/frontend
+        run: npm ci --no-audit --no-fund && npx playwright install --with-deps chromium
+      - run: npm run build
+      - name: Start the mock API, and the app with demo users and with sign-in
+        run: |
+          node e2e/mock-api.mjs > mock.log 2>&1 &
+          export GATEWAY_URL=http://localhost:8000
+          npx vite preview --port 4173 --strictPort > preview.log 2>&1 &
+          AUTH_MODE=oidc OIDC_AUTHORITY=http://localhost:9000/realms/exam OIDC_CLIENT_ID=exam-web \
+            npx vite preview --port 4174 --strictPort > preview-oidc.log 2>&1 &
+          timeout 60 bash -c 'until curl -sf localhost:4173 && curl -sf localhost:4174; do sleep 1; done' > /dev/null
+      - name: Failure paths and an accessibility check of every page
+        run: npm run e2e -- mock
+        env:
+          BASE_URL: http://localhost:4173
+          MOCK_URL: http://localhost:8000
+      - name: Sign in, renew, refresh and sign out
+        run: npm run e2e -- oidc
+        env:
+          BASE_URL: http://localhost:4174
+          MOCK_URL: http://localhost:8000
+          AUTH_MODE: oidc
+      - name: Show the servers' logs
+        if: failure()
+        run: tail -n 100 ./*.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-pictures-every-page
+          path: education/online-proctored-exam/frontend/e2e/artifacts
+          if-no-files-found: ignore
+
+  load:
+    name: Load tests with real sign-in, exam day, overload and 500 submits at once
+    if: github.ref == 'refs/heads/main' && github.event_name != 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    needs: [java, gateway, python, frontend]
+    defaults:
+      run:
+        working-directory: education/online-proctored-exam
+    env:
+      COMPOSE_FILE: docker-compose.yml:docker-compose.auth.yml
+      AUTH: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start the whole platform
+        run: docker compose up --build -d --wait --wait-timeout 600
+      - run: python3 -u infra/load/run_load.py
+      - name: Show service logs
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --tail=300
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v
+
+  faults:
+    name: Failure tests, database, Kafka, AI service and policy search
+    if: github.ref == 'refs/heads/main' && github.event_name != 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    needs: [java, gateway, python, frontend]
+    defaults:
+      run:
+        working-directory: education/online-proctored-exam
+    env:
+      COMPOSE_FILE: docker-compose.yml:docker-compose.faults.yml
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start the whole platform
+        run: docker compose up --build -d --wait --wait-timeout 600
+      - name: Break one thing at a time
+        run: python3 -u infra/faults/run_faults.py
+        timeout-minutes: 45
+      - name: Show service logs
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --tail=300
       - name: Stop the stack
         if: always()
         run: docker compose down -v

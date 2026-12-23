@@ -6,7 +6,7 @@ metadata:
   name: {{ .Release.Name }}
   labels: {{- include "online-exam.labels" (dict "root" $ "component" "shared") | nindent 4 }}
 automountServiceAccountToken: false
-{{- range $component, $port := dict "exam" 8080 "ai" 8081 "web" 80 }}
+{{- range $component, $port := dict "exam" 8080 "ai" 8081 "web" 80 "gateway" 80 }}
 {{- $c := dict "root" $ "component" $component }}
 ---
 apiVersion: v1

@@ -1,5 +1,5 @@
 # Author: Animesh Kumar Dubey
-# MongoDB and Kafka for a throwaway test cluster: one copy each, no password, nothing kept. Never for real data.
+# MongoDB and Kafka for a throwaway test cluster: one copy each, nothing kept, made-up passwords. Never for real data.
 # ci-install.sh creates the two config maps from infra/, so the set-up is the same as in docker-compose.yml.
 apiVersion: apps/v1
 kind: Deployment
@@ -36,8 +36,9 @@ spec:
         - name: kafka
           image: redpandadata/redpanda:v24.3.9
           args: [redpanda, start, --overprovisioned, --smp, "1", --memory, 1G, --reserve-memory, 0M, --node-id, "0",
-                 --check=false, --kafka-addr, "0.0.0.0:9092", --advertise-kafka-addr, "kafka:9092"]
-          ports: [{containerPort: 9092}]
+                 --check=false, --kafka-addr, "0.0.0.0:9092", --advertise-kafka-addr, "kafka:9092",
+                 --set, redpanda.enable_sasl=true, --set, 'redpanda.superusers=["admin"]']
+          ports: [{containerPort: 9092}, {containerPort: 9644}]
           readinessProbe: {tcpSocket: {port: 9092}, periodSeconds: 3}
 ---
 apiVersion: v1
@@ -45,7 +46,7 @@ kind: Service
 metadata: {name: kafka}
 spec:
   selector: {app: kafka}
-  ports: [{port: 9092}]
+  ports: [{name: kafka, port: 9092}, {name: admin, port: 9644}]
 ---
 apiVersion: batch/v1
 kind: Job
@@ -75,6 +76,10 @@ spec:
         - name: init
           image: redpandadata/redpanda:v24.3.9
           command: [/bin/sh, /init/kafka-topics.sh]
-          env: [{name: BROKERS, value: "kafka:9092"}]
+          env:
+            - {name: BROKERS, value: "kafka:9092"}
+            - {name: KAFKA_ADMIN_PASSWORD, value: kind-only-admin}
+            - {name: KAFKA_EXAM_API_PASSWORD, value: kind-only-api}
+            - {name: KAFKA_AI_RISK_PASSWORD, value: kind-only-ai}
           volumeMounts: [{name: init, mountPath: /init}]
       volumes: [{name: init, configMap: {name: kafka-init}}]

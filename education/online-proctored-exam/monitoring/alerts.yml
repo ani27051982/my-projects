@@ -12,14 +12,31 @@ groups:
           summary: "{{ $labels.job }} on {{ $labels.instance }} does not answer"
           description: Prometheus could not read its metrics for a minute. Check that the container runs and is ready.
       - alert: HighServerErrorRate
+        # The priority guard refuses before the path is known (uri="UNKNOWN"). It has alerts of its own.
         expr: >-
-          sum(rate(http_server_requests_seconds_count{status=~"5..", uri!~"/actuator.*"}[5m]))
-          / sum(rate(http_server_requests_seconds_count{uri!~"/actuator.*"}[5m])) > 0.02
-        for: 5m
+          sum(rate(http_server_requests_seconds_count{job="exam-service", status=~"5..", uri!~"/actuator.*|UNKNOWN"}[5m]))
+          / sum(rate(http_server_requests_seconds_count{job="exam-service", uri!~"/actuator.*"}[5m])) > 0.02
+        for: 1m
         labels: {severity: critical}
         annotations:
           summary: "{{ $value | humanizePercentage }} of exam API calls fail"
           description: Look at the exam service's log and at MongoDB first. Nearly every call needs MongoDB.
+      - alert: DatabaseServerDown
+        expr: max(exam_database_servers_unreachable) > 0
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value }} of the MongoDB servers can't be reached"
+          description: >-
+            Saves go on with a new main server after about ten seconds. Start the stopped one again soon: with one more
+            gone, nothing can be saved.
+      - alert: NoMainDatabaseServer
+        expr: max(exam_database_main_server) == 0
+        for: 20s
+        labels: {severity: critical}
+        annotations:
+          summary: No MongoDB server takes changes, so no answer can be saved
+          description: Browsers keep the answers and send them again. More than half of the MongoDB servers must run.
       - alert: SlowAnswerSaves
         expr: >-
           histogram_quantile(0.95, sum by (le) (
@@ -29,10 +46,37 @@ groups:
         annotations:
           summary: "One in twenty answer saves takes longer than {{ $value | humanizeDuration }}"
           description: Check MongoDB write times and the connection pool, then the processor load of the exam service.
+      - alert: AnswersRefused
+        expr: sum(rate(exam_guard_refused_total{lane="answers"}[5m])) > 0.1
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: The exam service is so busy that students have to wait for their saves
+          description: Browsers keep the answers and send them again. Start more copies, then look for the slow part.
+      - alert: ServiceBusy
+        expr: sum(rate(exam_guard_refused_total{lane!="answers"}[5m])) > 1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: Lists, searches or measurements are refused to keep room for answers
+          description: Exams go on normally. Start more copies of the exam service if this lasts.
+      - alert: PeopleOverTheirLimit
+        expr: sum by (lane) (rate(exam_gateway_refused_total[5m])) > 1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "The gateway keeps refusing {{ $labels.lane }} because somebody asks too often"
+          description: Usually one program in a loop. If students see it too, the limits in the gateway are too low.
+      - alert: PolicySearchBreakerOpen
+        expr: max(max_over_time(resilience4j_circuitbreaker_state{name="policy-search", state="open"}[1m])) == 1
+        labels: {severity: warning}
+        annotations:
+          summary: The policy search does not answer, so the exam service has stopped asking it
+          description: Reviewing goes on without it. Check the AI service.
       - alert: OutboxNotDraining
         # Every replica counts the same collection, so take the highest and don't add them up.
-        expr: max(min_over_time(exam_outbox_waiting[5m])) > 100
-        for: 5m
+        expr: max(min_over_time(exam_outbox_waiting[2m])) > 100
+        for: 1m
         labels: {severity: warning}
         annotations:
           summary: "{{ $value }} events have been waiting for Kafka"

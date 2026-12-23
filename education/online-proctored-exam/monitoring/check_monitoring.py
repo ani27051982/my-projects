@@ -13,12 +13,13 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-PROMETHEUS = os.getenv("PROMETHEUS_URL", "http://localhost:9090")
+PROMETHEUS = os.getenv("PROMETHEUS_URL", "http://localhost:9090") + "/api/v1/"
+LOKI = os.getenv("LOKI_URL", "http://localhost:3100") + "/loki/api/v1/"
 DASHBOARDS = Path(__file__).parent / "grafana" / "dashboards"
 
 
-def get(path, **query):
-    url = f"{PROMETHEUS}/api/v1/{path}?{urllib.parse.urlencode(query)}"
+def get(path, base=PROMETHEUS, **query):
+    url = f"{base}{path}?{urllib.parse.urlencode(query)}"
     with urllib.request.urlopen(url, timeout=10) as answer:
         return json.load(answer)["data"]
 
@@ -34,6 +35,9 @@ def problems():
         for panel in json.loads(file.read_text())["panels"]:
             for target in panel["targets"]:
                 expression = target["expr"].replace("$__rate_interval", "5m")
+                if target["datasource"]["type"] == "loki":  # no warnings at all is a good sign
+                    get("query_range", LOKI, query=expression, limit=1)
+                    continue
                 result = get("query", query=expression)["result"]
                 if all(series["value"][1] == "NaN" for series in result):
                     found.append(f"{file.stem}, {panel['title']}: no data for {expression}")

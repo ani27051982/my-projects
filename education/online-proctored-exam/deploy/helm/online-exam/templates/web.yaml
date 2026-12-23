@@ -21,7 +21,6 @@ spec:
           {{- include "online-exam.image" $c | nindent 10 }}
           ports: [{name: http, containerPort: 8080}]
           env:
-            - {name: EXAM_API_UPSTREAM, value: "http://{{ .Release.Name }}-exam:8080"}
             - {name: AUTH_MODE, value: oidc}
             - {name: OIDC_AUTHORITY, value: {{ .Values.oidc.authority | quote }}}
             - {name: OIDC_CLIENT_ID, value: {{ .Values.oidc.clientId | quote }}}

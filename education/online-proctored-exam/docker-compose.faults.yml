@@ -1,0 +1,37 @@
+# Author: Animesh Kumar Dubey
+# For infra/faults/run_faults.py: MongoDB with three members, so that one can be stopped, and Toxiproxy in
+# front of Kafka and the AI service, which cuts one connection at a time.
+x-member: &member
+  image: mongo:8.0
+  command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+  healthcheck:
+    test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+    interval: 5s
+    timeout: 5s
+    retries: 20
+services:
+  mongodb-2: *member
+  mongodb-3: *member
+  mongo-init:
+    environment:
+      MONGO_MEMBERS: mongodb:27017,mongodb-2:27017,mongodb-3:27017
+    depends_on:
+      mongodb-2: {condition: service_healthy}
+      mongodb-3: {condition: service_healthy}
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.13.0
+    command: ["-host=0.0.0.0", "-config=/toxiproxy.json"]
+    volumes: ["./infra/faults/toxiproxy.json:/toxiproxy.json:ro"]
+    ports: ["127.0.0.1:8474:8474"]
+    depends_on:
+      kafka: {condition: service_healthy}
+  exam-api:
+    environment:
+      MONGODB_URI: mongodb://mongodb:27017,mongodb-2:27017,mongodb-3:27017/exam_platform?replicaSet=rs0
+      KAFKA_BOOTSTRAP_SERVERS: toxiproxy:9093
+      AI_RISK_URL: http://toxiproxy:8081
+    depends_on:
+      toxiproxy: {condition: service_started}
+  ai-risk:
+    environment:
+      MONGODB_URI: mongodb://mongodb:27017,mongodb-2:27017,mongodb-3:27017/?replicaSet=rs0

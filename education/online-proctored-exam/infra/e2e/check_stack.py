@@ -3,6 +3,8 @@
 Uses only the Python standard library. Start the stack with `docker compose up --build -d`, then run
 `python infra/e2e/check_stack.py`. It takes a little over a minute, because the server refuses
 measurements that cover more time than has really passed.
+
+With docker-compose.auth.yml running, set AUTH=1: every person then signs in at Keycloak first.
 """
 
 import concurrent.futures
@@ -11,10 +13,19 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
-API = os.getenv("API_URL", "http://localhost:5173/api")  # through the web proxy, like a browser
+from people import identity
+
+SITE = os.getenv("SITE_URL", "http://localhost:5173")  # the gateway, the only way in
+API = f"{SITE}/api"
+JAEGER = "http://localhost:16686"
+LOKI = "http://localhost:3100"
+PROMETHEUS = "http://localhost:9090"
+ALERTMANAGER = "http://localhost:9093"
+AUTH = os.getenv("AUTH") == "1"
 TENANT = "demo-tenant"
 RUN = uuid.uuid4().hex[:8]
 QUIET = {
@@ -37,28 +48,36 @@ WORTH_A_LOOK = {**QUIET, "multiple_faces_seconds": 40, "voice_seconds": 45, "gaz
 
 
 def call(method, path, user, role, body=None, tenant=TENANT, headers=None):
+    status, answer, _ = send(
+        method, API + path, body, {**identity(user, role, tenant), **(headers or {})}
+    )
+    return status, answer
+
+
+def send(method, url, body=None, headers=None):
+    """One HTTP call. Returns the status, the body and the headers of the answer."""
     request = urllib.request.Request(
-        API + path,
+        url,
         method=method,
         data=None if body is None else json.dumps(body).encode(),
-        headers={
-            "Content-Type": "application/json",
-            "X-Tenant-ID": tenant,
-            "X-User-ID": user,
-            "X-User-Role": role,
-            **(headers or {}),
-        },
+        headers={"Content-Type": "application/json", **(headers or {})},
     )
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
-            text = response.read()
-            return response.status, json.loads(text) if text else None
+            return response.status, parsed(response.read()), response.headers
     except urllib.error.HTTPError as error:
-        text = error.read()
-        try:
-            return error.code, json.loads(text)
-        except ValueError:
-            return error.code, text.decode(errors="replace")
+        return error.code, parsed(error.read()), error.headers
+
+
+def parsed(text):
+    try:
+        return json.loads(text) if text else None
+    except ValueError:
+        return text.decode(errors="replace")
+
+
+def get(url):
+    return send("GET", url)[1]
 
 
 def expect(what, actual, wanted):
@@ -116,7 +135,61 @@ def create_exam():
     return exam_id
 
 
-def start(exam_id, student):
+def check_question_bank():
+    """Three students get different papers of the same length from one bank."""
+    questions = [
+        {
+            "id": f"q{n}",
+            "prompt": f"Number {n}",
+            "type": "multiple_choice",
+            "options": ["1", "2", "3", "4"],
+            "points": 2,
+            "correct_option": "1",
+        }
+        for n in range(12)
+    ]
+    bank = {"name": f"Bank {RUN}", "questions": questions}
+    status, created = call("POST", "/v1/question-banks", "instructor-1", "instructor", bank)
+    expect("a question bank is stored", (status, created["version"]), (201, 1))
+    path = f"/v1/question-banks/{created['bank_id']}"
+    expect("a student can't read it", call("GET", path, "s", "student")[0], 403)
+    now = time.time()
+    exam = {
+        "title": f"Drawn {RUN}",
+        "duration_minutes": 10,
+        "draws": [{"bank_id": created["bank_id"], "count": 5}],
+        "shuffle_questions": True,
+        "shuffle_options": True,
+        "opens_at": iso(now - 60),
+        "closes_at": iso(now + 3600),
+    }
+    exam_id = call("POST", "/v1/exams", "instructor-1", "instructor", exam)[1]["exam_id"]
+    call("POST", f"/v1/exams/{exam_id}/publish", "instructor-1", "instructor")
+    papers = []
+    for n in range(3):
+        paper = start(exam_id, f"drawn-{n}-{RUN}", whole=True)["questions"]
+        expect("the paper has five questions and no solutions", len(paper), 5)
+        expect("nothing gives an answer away", "correct_option" in json.dumps(paper), False)
+        papers.append([question["prompt"] for question in paper])
+    expect("the papers differ", len({tuple(paper) for paper in papers}), 3)
+    later = {**exam, "opens_at": iso(now + 600), "closes_at": None}
+    exam_id = call("POST", "/v1/exams", "instructor-1", "instructor", later)[1]["exam_id"]
+    call("POST", f"/v1/exams/{exam_id}/publish", "instructor-1", "instructor")
+    early = call(
+        "POST",
+        f"/v1/exams/{exam_id}/attempts",
+        f"early-{RUN}",
+        "student",
+        headers={"Idempotency-Key": f"early-{RUN}"},
+    )
+    expect("nobody starts before the exam opens", early[0], 409)
+
+
+def iso(seconds):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
+def start(exam_id, student, whole=False):
     status, attempt = call(
         "POST",
         f"/v1/exams/{exam_id}/attempts",
@@ -125,7 +198,7 @@ def start(exam_id, student):
         headers={"Idempotency-Key": f"key-{RUN}-{student}"},
     )
     expect(f"{student} starts", status, 201)
-    return attempt["attempt_id"]
+    return attempt if whole else attempt["attempt_id"]
 
 
 def consent(attempt_id, student):
@@ -163,9 +236,10 @@ def check_answers(exam_id, attempt_id, student):
     expect("the same save again is fine", save("mc", "B", 1), 200)
     expect("a late, older save is refused", save("mc", "A", 1), 409)
     expect("an unknown question is refused", save("nope", "B", 2), 400)
-    with concurrent.futures.ThreadPoolExecutor(20) as pool:
-        codes = list(pool.map(lambda n: save("text", f"version {n}", 100 + n), range(20)))
-    expect("20 saves at once give only 200 or 409", set(codes) <= {200, 409}, True)
+    with concurrent.futures.ThreadPoolExecutor(10) as pool:
+        codes = list(pool.map(lambda n: save("text", f"version {n}", 100 + n), range(10)))
+    time.sleep(3)  # until this person's allowance has filled up again
+    expect("10 saves at once give only 200 or 409", set(codes) <= {200, 409}, True)
     expect(
         "saving the final text works",
         save("text", "Because both happen or neither does.", 500),
@@ -173,9 +247,9 @@ def check_answers(exam_id, attempt_id, student):
     )
     resumed = call("GET", f"/v1/exams/{exam_id}/attempts/current", student, "student")[1]
     expect(
-        "a refresh finds the same attempt and answers",
-        (resumed["attempt_id"], resumed["answers"]["mc"]),
-        (attempt_id, "B"),
+        "a refresh finds the same attempt, answers and questions",
+        (resumed["attempt_id"], resumed["answers"]["mc"], len(resumed["questions"])),
+        (attempt_id, "B", 2),
     )
     expect(
         "another student can't read it",
@@ -279,8 +353,94 @@ def check_marking(attempt_id, student):
     )
 
 
+def check_gateway():
+    greedy = f"greedy-{RUN}"
+    who = identity(greedy, "student", TENANT)
+    with concurrent.futures.ThreadPoolExecutor(20) as pool:
+        answers = list(pool.map(lambda _: send("GET", f"{API}/v1/exams", None, who), range(60)))
+    refused = [headers["Retry-After"] for status, _, headers in answers if status == 429]
+    expect("one person who asks 60 times at once is slowed down", 0 < len(refused) < 40, True)
+    expect("and hears when to come back", all(refused), True)
+    expect(
+        "their answers have an allowance of their own",
+        call("GET", "/v1/attempts/none", greedy, "student")[0],
+        404,
+    )
+    expect(
+        "the neighbour isn't slowed down",
+        call("GET", "/v1/exams", f"calm-{RUN}", "student")[0],
+        200,
+    )
+    if AUTH:
+        forged = {"X-Tenant-ID": TENANT, "X-User-ID": "x", "X-User-Role": "admin"}
+        expect(
+            "without a token there is no way in",
+            send("GET", f"{API}/v1/exams", None, forged)[0],
+            401,
+        )
+    page = send("GET", SITE)
+    expect("the gateway serves the app", (page[0], 'id="root"' in page[1]), (200, True))
+    expect(
+        "with a content security policy", "default-src" in page[2]["Content-Security-Policy"], True
+    )
+
+
+def check_trace_and_logs():
+    """One request can be followed from the gateway through Kafka to the model and back."""
+    student = f"traced-{RUN}"
+    exam = {
+        "title": f"Traced {RUN}",
+        "duration_minutes": 10,
+        "proctored": True,
+        "questions": [{"id": "q", "prompt": "?", "type": "short_text", "points": 1}],
+    }
+    exam_id = call("POST", "/v1/exams", "instructor-1", "instructor", exam)[1]["exam_id"]
+    call("POST", f"/v1/exams/{exam_id}/publish", "instructor-1", "instructor")
+    attempt_id = start(exam_id, student)
+    consent(attempt_id, student)
+    window = {**QUIET, "camera_seconds": 5, "microphone_seconds": 5, "typing_seconds": 0}
+    body = {
+        "sequence": 1,
+        "started_at": iso(time.time()),
+        "duration_seconds": 5,
+        **window,
+    }
+    who = identity(student, "student", TENANT)
+    path = f"{API}/v1/attempts/{attempt_id}/proctor/windows"
+    trace_id = send("POST", path, body, who)[2]["X-Trace-Id"]
+    expect("the browser gets a trace id", len(trace_id or ""), 32)
+    wanted = {"exam-gateway", "exam-service", "exam-ai-risk"}
+
+    def services():
+        found = get(f"{JAEGER}/api/v3/traces/{trace_id}")
+        if not isinstance(found, dict) or "result" not in found:
+            return False
+        spans = found["result"]["resourceSpans"]
+        names = {
+            attribute["value"]["stringValue"]
+            for span in spans
+            for attribute in span["resource"]["attributes"]
+            if attribute["key"] == "service.name"
+        }
+        return names >= wanted
+
+    wait_for("the trace goes through the gateway, the API, Kafka and the model", services)
+
+    def logged():
+        query = urllib.parse.quote('{service_name=~"exam-.+"}')
+        streams = get(f"{LOKI}/loki/api/v1/query_range?query={query}&limit=1000")["data"]["result"]
+        names = {stream["stream"]["service_name"] for stream in streams}
+        return streams if names >= wanted else False
+
+    lines = json.dumps(wait_for("every service's log lines are in one place", logged))
+    expect("no log line names a student", student in lines, False)
+    for name, url in (("Prometheus", PROMETHEUS), ("Alertmanager", ALERTMANAGER)):
+        expect(f"{name} is ready", send("GET", f"{url}/-/ready")[0], 200)
+
+
 def main():
     wait_for("the stack answers", lambda: call("GET", "/v1/exams", "s", "student")[0] == 200, 120)
+    check_question_bank()
     exam_id = create_exam()
     honest, flagged = f"honest-{RUN}", f"flagged-{RUN}"
     attempts = {student: start(exam_id, student) for student in (honest, flagged)}
@@ -334,6 +494,8 @@ def main():
         call("GET", "/actuator/prometheus", "s", "student")[0],
         404,
     )
+    check_gateway()
+    check_trace_and_logs()
     print("\nEverything works end to end.")
 
 

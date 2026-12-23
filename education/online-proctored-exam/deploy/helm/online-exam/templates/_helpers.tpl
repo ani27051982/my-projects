@@ -1,6 +1,6 @@
 {{/* Author: Animesh Kumar Dubey */}}
 
-{{/* Call these with (dict "root" $ "component" "exam"). Components are exam, ai and web. */}}
+{{/* Call these with (dict "root" $ "component" "exam"). Components are gateway, exam, ai and web. */}}
 {{- define "online-exam.name" -}}
 {{ .root.Release.Name }}-{{ .component }}
 {{- end -}}
@@ -65,4 +65,19 @@ annotations:
 {{- define "online-exam.dns" -}}
 ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
 to: {{- toYaml .Values.networkPolicy.dnsTo | nindent 2 }}
+{{- end -}}
+
+{{/* Traces and logs of the Java services. */}}
+{{- define "online-exam.telemetry" -}}
+{{- with .Values.telemetry.otlpEndpoint -}}
+- {name: OTEL_ENABLED, value: "true"}
+- {name: OTEL_LOGS_ENABLED, value: "true"}
+- {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ . | quote }}}
+- {name: TRACE_SAMPLING, value: {{ $.Values.telemetry.traceSampling | quote }}}
+{{- end }}
+{{- end -}}
+
+{{/* One password for each service, so that one can't write what only the other may. */}}
+{{- define "online-exam.kafkaPassword" -}}
+valueFrom: {secretKeyRef: {name: {{ .root.Values.secretName }}, key: kafka-{{ .component }}-password}}
 {{- end -}}

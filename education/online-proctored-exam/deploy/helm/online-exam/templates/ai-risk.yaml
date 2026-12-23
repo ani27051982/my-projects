@@ -30,6 +30,17 @@ spec:
             - {name: MONGODB_DATABASE, value: exam_platform}
             - {name: MONGODB_URI, valueFrom: {secretKeyRef: {name: {{ .Values.secretName }}, key: mongodb-uri}}}
             - {name: KAFKA_BOOTSTRAP_SERVERS, valueFrom: {secretKeyRef: {name: {{ .Values.secretName }}, key: kafka-bootstrap-servers}}}
+            {{- with .Values.kafka }}
+            {{- if .securityProtocol }}
+            - {name: KAFKA_SECURITY_PROTOCOL, value: {{ .securityProtocol }}}
+            - {name: KAFKA_SASL_USERNAME, value: {{ .users.ai }}}
+            - name: KAFKA_SASL_PASSWORD
+              {{- include "online-exam.kafkaPassword" $c | nindent 14 }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.telemetry.otlpEndpoint }}
+            - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ . | quote }}}
+            {{- end }}
           resources: {{- toYaml .Values.resources.ai | nindent 12 }}
           startupProbe: {httpGet: {path: /health/live, port: http}, failureThreshold: 30, periodSeconds: 3}
           # Ready means that the Kafka worker runs. Restarting the pod wouldn't bring a broker back,

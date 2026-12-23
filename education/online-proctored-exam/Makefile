@@ -1,13 +1,14 @@
 # Author: Animesh Kumar Dubey
-.PHONY: install test python-test java-test frontend-test lint train up up-auth check down logs load
+.PHONY: install test python-test java-test frontend-test lint train up up-auth check down logs load faults
 install:
 	python -m pip install -e '.[test]'
 	cd frontend && npm ci
 test: python-test java-test frontend-test
 python-test:
-	coverage run -m pytest -q && coverage report --fail-under=90
+	coverage run -m pytest -q && coverage report
 java-test:
 	cd services/exam-service && mvn --batch-mode verify
+	cd services/gateway && mvn --batch-mode verify
 frontend-test:
 	cd frontend && npm run coverage && npm run build
 lint:
@@ -25,4 +26,9 @@ down:
 logs:
 	docker compose logs -f --tail=100
 load:
-	k6 run load/exam_day.js
+	python3 infra/load/run_load.py
+faults: export COMPOSE_FILE = docker-compose.yml:docker-compose.faults.yml
+faults:
+	docker compose down
+	docker compose up --build -d --wait
+	python3 infra/faults/run_faults.py

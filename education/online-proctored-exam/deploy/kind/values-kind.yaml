@@ -2,16 +2,20 @@
 # One small copy of each service, with images that were built and loaded by hand.
 images:
   pullPolicy: Never
+  gateway: {repository: online-exam-gateway, tag: ci}
   exam: {repository: online-exam-service, tag: ci}
   ai: {repository: online-exam-ai-risk, tag: ci}
   web: {repository: online-exam-web, tag: ci}
 oidc:
   # Nobody signs in during the test, so this address is never opened.
   authority: https://login.example.com/realms/exam
-replicas: {exam: 1, ai: 1, web: 1}
+replicas: {gateway: 1, exam: 1, ai: 1, web: 1}
 autoscaling:
-  maxReplicas: {exam: 2, ai: 2, web: 2}
+  maxReplicas: {gateway: 2, exam: 2, ai: 2, web: 2}
 resources:
+  gateway:
+    requests: {cpu: 50m, memory: 256Mi}
+    limits: {cpu: "2", memory: 512Mi}
   exam:
     requests: {cpu: 100m, memory: 512Mi}
     limits: {cpu: "2", memory: 768Mi}
@@ -21,4 +25,5 @@ resources:
   web:
     requests: {cpu: 10m, memory: 32Mi}
     limits: {cpu: 250m, memory: 64Mi}
-ingress: {enabled: false}
+publicRoute: {host: exam.kind.test}
+kafka: {securityProtocol: SASL_PLAINTEXT}  # dependencies.yaml asks for a password

@@ -15,7 +15,9 @@ Steps:
 5. The last 20% evaluates the new policy, the static rule and the logging policy
    with IPS, SNIPS and doubly robust estimates; the simulator also gives each
    policy's true value, which a real system never has.
-6. The model is written as policy.npz and policy.onnx with fx_forecaster.joblib
+6. With --data, steps 1 and 2 use real traffic exported by app/dataset.py instead of
+   the simulator, and there is no true value to compare with.
+7. The model is written as policy.npz and policy.onnx with fx_forecaster.joblib
    and report.json, and optionally logged and registered in MLflow.
 """
 
@@ -31,6 +33,7 @@ from sklearn.isotonic import IsotonicRegression
 
 from app import fx
 from app.catalog import CATALOG_VERSION
+from app.dataset import load_decisions, load_spreads
 from app.features import Context, Route, encode_candidates
 from app.model import TrainConfig, train_policy
 from app.onnx_export import export as export_onnx
@@ -39,9 +42,10 @@ from app.policy import NeuralLinearPolicy
 from app.simulator import CorridorSimulator, rules_choice
 
 LOGGING_EPSILON = 0.4
-MAX_ROUTES = 4
 TRAIN_SHARE = 0.7
 CALIBRATION_SHARE = 0.1
+MIN_REAL_DECISIONS = 2000
+MIN_REAL_SPREADS = 500
 
 
 def spread_history(rows: int, seed: int) -> tuple[list[tuple[Context, Route]], np.ndarray]:
@@ -58,7 +62,13 @@ def spread_history(rows: int, seed: int) -> tuple[list[tuple[Context, Route]], n
 
 
 def train_forecaster(rows: int, seed: int, version: str) -> fx.FxSpreadForecaster:
-    pairs, spreads = spread_history(rows, seed)
+    return fit_forecaster(*spread_history(rows, seed), seed, version)
+
+
+def fit_forecaster(
+    pairs: list[tuple[Context, Route]], spreads: np.ndarray, seed: int, version: str
+) -> fx.FxSpreadForecaster:
+    """Learn from the first 80% and measure on the rest."""
     cut = int(len(pairs) * 0.8)
     x = np.stack([fx.spread_features(c, r) for c, r in pairs[:cut]])
     model = fx.FxSpreadForecaster.fit(x, spreads[:cut], version=version, seed=seed)
@@ -102,7 +112,7 @@ def log_traffic(rows: int, seed: int, forecaster: fx.FxSpreadForecaster) -> dict
     }
 
 
-def _pad(rows: list[np.ndarray], width: int = MAX_ROUTES) -> np.ndarray:
+def _pad(rows: list[np.ndarray], width: int) -> np.ndarray:
     out = np.zeros((len(rows), width))
     for i, r in enumerate(rows):
         out[i, : len(r)] = r
@@ -159,6 +169,7 @@ def fit_and_evaluate(
     new_probs, rule_probs, q_hat = [], [], []
     true_new, true_rules, true_logging, true_best = [], [], [], []
     sim = log["sim"]
+    width = max(len(r) for r in log["candidates"][te])
     for x, ctx, routes, lp in zip(
         log["feats"][te], log["contexts"][te], log["candidates"][te], log["probs"][te], strict=True
     ):
@@ -168,6 +179,8 @@ def fit_and_evaluate(
         new_probs.append(p_new)
         rule_probs.append(p_rule)
         q_hat.append(policy.predict(x).expected_reward())
+        if sim is None:
+            continue
         truth = np.array([sim.expected_reward(ctx, r) for r in routes])
         true_new.append(float(p_new @ truth))
         true_rules.append(float(p_rule @ truth))
@@ -180,10 +193,10 @@ def fit_and_evaluate(
         "logged_action": actions,
         "logged_prob": logged_prob,
         "reward": log["rewards"][te],
-        "q_hat": _pad(q_hat),
+        "q_hat": _pad(q_hat, width),
     }
-    est_new = evaluate(LoggedBatch(target_probs=_pad(new_probs), **common))
-    est_rules = evaluate(LoggedBatch(target_probs=_pad(rule_probs), **common))
+    est_new = evaluate(LoggedBatch(target_probs=_pad(new_probs, width), **common))
+    est_rules = evaluate(LoggedBatch(target_probs=_pad(rule_probs, width), **common))
     live_value = float(log["rewards"][te].mean())  # on-policy value of the logging policy
     report = {
         "version": version,
@@ -200,7 +213,9 @@ def fit_and_evaluate(
         "calibration": calibration,
         "offline_estimates": {"candidate": est_new.as_dict(), "static_rule": est_rules.as_dict()},
         "logging_policy_value": round(live_value, 5),
-        "simulator_truth": {
+        "simulator_truth": {}
+        if sim is None
+        else {
             "candidate": round(float(np.mean(true_new)), 5),
             "static_rule": round(float(np.mean(true_rules)), 5),
             "logging_policy": round(float(np.mean(true_logging)), 5),
@@ -211,6 +226,19 @@ def fit_and_evaluate(
     return policy, report
 
 
+def real_traffic(data: Path, seed: int, version: str) -> tuple[fx.FxSpreadForecaster, dict]:
+    """Exported decisions and spreads; refuses to train on too little of either."""
+    pairs, spreads = load_spreads(data)
+    log = load_decisions(data)
+    for name, found, needed in (
+        ("decisions", len(log["actions"]), MIN_REAL_DECISIONS),
+        ("spreads", len(spreads), MIN_REAL_SPREADS),
+    ):
+        if found < needed:
+            raise ValueError(f"{found} {name} in {data}; at least {needed} are needed to train")
+    return fit_forecaster(pairs, spreads, seed, version), log
+
+
 def run(
     rows: int = 20000,
     out_dir: Path = Path("models"),
@@ -218,12 +246,17 @@ def run(
     epochs: int = 30,
     config: TrainConfig | None = None,
     mlflow_uri: str | None = None,
+    data: Path | None = None,
 ) -> dict:
     stamp = f"{datetime.now(UTC):%Y%m%d%H%M%S}"
-    forecaster = train_forecaster(rows // 2, seed + 10, version=f"fx-{stamp}")
-    log = log_traffic(rows, seed, forecaster)
+    if data is None:
+        forecaster = train_forecaster(rows // 2, seed + 10, version=f"fx-{stamp}")
+        log = log_traffic(rows, seed, forecaster)
+    else:
+        forecaster, log = real_traffic(data, seed, f"fx-{stamp}")
     cfg = config or TrainConfig(epochs=epochs, seed=seed)
     policy, report = fit_and_evaluate(log, cfg, version=f"bandit-{stamp}")
+    report["data"] = "simulator" if data is None else "real traffic"
     report["trained_at"] = datetime.now(UTC).isoformat(timespec="seconds")
     report["fx_forecaster"] = {"version": forecaster.version, **forecaster.metrics}
     policy.metadata = {"report": report, "fx_version": forecaster.version}
@@ -247,11 +280,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--out", type=Path, default=Path("models"))
     parser.add_argument("--mlflow-uri", default=None, help="MLflow tracking URI to register in")
+    parser.add_argument("--data", type=Path, default=None, help="Parquet from app.dataset")
     args = parser.parse_args(argv)
-    report = run(args.rows, args.out, args.seed, args.epochs, mlflow_uri=args.mlflow_uri)
+    report = run(
+        args.rows, args.out, args.seed, args.epochs, mlflow_uri=args.mlflow_uri, data=args.data
+    )
     print(json.dumps(report, indent=2))
     return 0 if report["promote"] else 1
 
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     raise SystemExit(main())

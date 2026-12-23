@@ -91,7 +91,8 @@ public class PolicyClient {
             @JsonProperty("propensities") Map<String, Double> propensities,
             @JsonProperty("policy_version") String policyVersion,
             @JsonProperty("mode") String mode,
-            @JsonProperty("explored") boolean explored) {
+            @JsonProperty("explored") boolean explored,
+            @JsonProperty("inputs") Map<String, Object> inputs) {
     }
 
     public record OutcomeRequest(

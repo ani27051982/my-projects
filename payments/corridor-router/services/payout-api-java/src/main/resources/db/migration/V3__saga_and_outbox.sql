@@ -15,6 +15,8 @@ ALTER TABLE attempt ALTER COLUMN updated_at SET NOT NULL;
 ALTER TABLE attempt ADD CONSTRAINT attempt_once UNIQUE (payout_id, attempt_no);
 CREATE UNIQUE INDEX attempt_message ON attempt (message_id) WHERE message_id NOT LIKE 'MSG-%';
 ALTER TABLE route_decision ADD CONSTRAINT decision_once UNIQUE (payout_id, attempt_no);
+-- What the policy saw when it decided (partner health and forecast spread), for training.
+ALTER TABLE route_decision ADD COLUMN inputs TEXT NOT NULL DEFAULT '{}';
 
 CREATE TABLE held_resolution (
     payout_id         UUID PRIMARY KEY REFERENCES payout (id),

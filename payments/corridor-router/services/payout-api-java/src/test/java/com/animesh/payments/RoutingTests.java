@@ -45,11 +45,13 @@ class RoutingTests {
     void selectorUsesPolicyDecision() {
         PolicyGuard policy = mock(PolicyGuard.class);
         when(policy.choose(any())).thenReturn(Optional.of(new PolicyDecision("atlas-swift",
-                Map.of("atlas-swift", 0.9, "summit-sepa", 0.1), "bandit-1", "bandit", true)));
+                Map.of("atlas-swift", 0.9, "summit-sepa", 0.1), "bandit-1", "bandit", true,
+                Map.of("health", 1.0))));
         RouteSelection s = new RouteSelector(policy).select(request(List.of())).orElseThrow();
         assertThat(s.routeId()).isEqualTo("atlas-swift");
         assertThat(s.policyVersion()).isEqualTo("bandit-1");
         assertThat(s.explored()).isTrue();
+        assertThat(s.inputs()).containsKey("health");
     }
 
     @Test
@@ -63,7 +65,7 @@ class RoutingTests {
 
         PolicyGuard rogue = mock(PolicyGuard.class);
         when(rogue.choose(any())).thenReturn(Optional.of(
-                new PolicyDecision("not-allowed", Map.of(), "v", "bandit", false)));
+                new PolicyDecision("not-allowed", Map.of(), "v", "bandit", false, null)));
         assertThat(new RouteSelector(rogue).select(request(List.of("summit-sepa"))).orElseThrow().routeId())
                 .isEqualTo("atlas-swift");
     }

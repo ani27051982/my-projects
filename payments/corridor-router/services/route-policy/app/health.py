@@ -80,6 +80,12 @@ class HealthMonitor:
             return "degraded"
         return "ok"
 
+    def restore(self, saved: dict[str, RouteHealth]) -> None:
+        """Continue from health saved elsewhere, for routes not seen here yet."""
+        with self._lock:
+            for route_id, health in saved.items():
+                self._routes.setdefault(route_id, health)
+
     def get(self, route_id: str) -> RouteHealth:
         with self._lock:
             return self._routes.get(route_id, RouteHealth(route_id))

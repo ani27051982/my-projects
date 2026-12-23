@@ -94,7 +94,7 @@ class PayoutSagaTest {
         when(routes.allowedRoutes(anyString(), any())).thenReturn(List.of(route("a", "pa", 10), route("b", "pb", 1)));
         when(partners.available(anyString())).thenReturn(true);
         when(selector.select(any())).thenReturn(
-                Optional.of(new RouteSelection("a", Map.of("a", 1.0), "v", "bandit", false)));
+                Optional.of(new RouteSelection("a", Map.of("a", 1.0), "v", "bandit", false, Map.of())));
     }
 
     private RouteRequest asked() {

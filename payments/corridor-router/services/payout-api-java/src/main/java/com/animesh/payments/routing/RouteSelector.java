@@ -44,7 +44,8 @@ public class RouteSelector {
             PolicyDecision decision = answer.get();
             if (remaining.stream().anyMatch(c -> c.routeId().equals(decision.routeId()))) {
                 return Optional.of(new RouteSelection(decision.routeId(), decision.propensities(),
-                        decision.policyVersion(), decision.mode(), decision.explored()));
+                        decision.policyVersion(), decision.mode(), decision.explored(),
+                        decision.inputs() == null ? Map.of() : decision.inputs()));
             }
             LOG.warn("Policy returned a route outside the allowed set; using the static rule");
         }
@@ -58,10 +59,11 @@ public class RouteSelector {
                 .orElseThrow();
         Map<String, Double> propensities = new LinkedHashMap<>();
         candidates.forEach(c -> propensities.put(c.routeId(), c == best ? 1.0 : 0.0));
-        return new RouteSelection(best.routeId(), propensities, FALLBACK_VERSION, "fallback", false);
+        return new RouteSelection(best.routeId(), propensities, FALLBACK_VERSION, "fallback", false, Map.of());
     }
 
+    /** @param inputs what the policy saw when it decided, kept so that training sees the same */
     public record RouteSelection(String routeId, Map<String, Double> propensities, String policyVersion,
-            String mode, boolean explored) {
+            String mode, boolean explored, Map<String, Object> inputs) {
     }
 }

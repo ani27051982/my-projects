@@ -14,6 +14,7 @@ joblib files can run code when loaded.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -23,6 +24,8 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 
 from app.catalog import CORRIDORS, PARTNERS, RAILS
 from app.features import Context, Route
+
+log = logging.getLogger("route-policy.fx")
 
 # Last month's published average spread per partner: the fallback when no model is loaded.
 PUBLISHED_SPREAD_BPS = {
@@ -114,6 +117,13 @@ class FxSpreadForecaster:
     def load(cls, path: Path) -> FxSpreadForecaster:
         data = joblib.load(path)
         return cls(data["median"], data["upper"], data["version"], data["metrics"])
+
+
+def load_forecaster(path: Path | None) -> FxSpreadForecaster:
+    if path is not None and path.exists():
+        return FxSpreadForecaster.load(path)
+    log.warning("No FX model at %s; using published average spreads", path)
+    return FxSpreadForecaster()
 
 
 def evaluate(

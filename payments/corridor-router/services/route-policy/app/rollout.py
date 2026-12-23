@@ -49,8 +49,11 @@ class Rollout:
         if not 0 <= canary_percent <= 100:
             raise ValueError("canary_percent must be between 0 and 100")
         with self._lock:
+            percent = canary_percent if mode == "canary" else 0
+            if (mode, percent) == (self.mode, self.canary_percent):
+                return  # nothing new: keep the counts
             self.mode = mode
-            self.canary_percent = canary_percent if mode == "canary" else 0
+            self.canary_percent = percent
             self.stats = RolloutStats()
 
     def use_candidate(self, request_id: str) -> bool:

@@ -164,7 +164,7 @@ class SagaIntegrationTest extends PlatformTest {
                 "FAMILY", "STANDARD", "Asha Rao", "DE89370400440532013000", longAgo));
         if (sent) {
             RouteDecision decision = decisions.save(new RouteDecision(payout.getId(), 1, "v", "bandit",
-                    "atlas-swift", "{}", false, longAgo));
+                    "atlas-swift", "{}", false, "{}", longAgo));
             Attempt attempt = attempts.save(new Attempt(payout.getId(), decision.getId(), 1, "atlas-swift",
                     payout.getId().toString().replace("-", "") + "-1", longAgo));
             sql.update("UPDATE payouts.attempt SET status = 'SENT' WHERE id = ?", attempt.getId());

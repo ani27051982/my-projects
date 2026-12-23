@@ -18,6 +18,7 @@ import numpy as np
 
 from app.features import Context, Route, encode_candidates
 from app.fx import FxSpreadForecaster
+from app.fx_feed import LiveSpread
 from app.health import RouteHealth
 from app.policy import NeuralLinearPolicy, Predictions
 from app.rollout import Rollout
@@ -41,6 +42,7 @@ class RouteChoice:
     dropped: list[dict[str, str]] = field(default_factory=list)
     fx_forecast: dict[str, dict[str, float]] = field(default_factory=dict)
     shadow: dict | None = None
+    inputs: dict = field(default_factory=dict)  # stored with the decision, for training
 
 
 class NoRouteAvailable(Exception):
@@ -62,6 +64,7 @@ def choose_route(
     forecaster: FxSpreadForecaster | None = None,
     candidate: NeuralLinearPolicy | None = None,
     rollout: Rollout | None = None,
+    live_spread: LiveSpread | None = None,
 ) -> RouteChoice:
     status = health.lookup([r.route_id for r in candidates])
     dropped: list[dict[str, str]] = []
@@ -77,7 +80,16 @@ def choose_route(
         raise NoRouteAvailable("no allowed route is available")
 
     forecasts = (forecaster or FxSpreadForecaster()).forecast(ctx, routes)
+    if live_spread is not None:
+        forecasts = live_spread.adjust(ctx.corridor, forecasts)
     fx_out = {k: v.as_dict() for k, v in forecasts.items()}
+    scores = {r.route_id: status[r.route_id].score() for r in routes}
+    inputs = {
+        "hour": ctx.hour,
+        "weekday": ctx.weekday,
+        "health": scores,
+        "spread_bps": {k: round(v.p50, 2) for k, v in forecasts.items()},
+    }
 
     if kill_switch or policy is None:
         idx = cheapest(ctx, routes)
@@ -90,12 +102,13 @@ def choose_route(
             explored=False,
             dropped=dropped,
             fx_forecast=fx_out,
+            inputs=inputs,
         )
 
     x = encode_candidates(
         ctx,
         routes,
-        {r.route_id: status[r.route_id].score() for r in routes},
+        scores,
         {k: v.p50 for k, v in forecasts.items()},
     )
     rollout = rollout or Rollout()
@@ -126,6 +139,7 @@ def choose_route(
         dropped=dropped,
         fx_forecast=fx_out,
         shadow=shadow,
+        inputs=inputs,
     )
 
 

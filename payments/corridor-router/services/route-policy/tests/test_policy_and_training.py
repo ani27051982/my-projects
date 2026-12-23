@@ -91,5 +91,5 @@ def test_cli_main(tmp_path, capsys):
 
 @pytest.mark.parametrize("rows", [10])
 def test_pad(rows):
-    padded = train._pad([np.ones(2), np.ones(4)])
-    assert padded.shape == (2, train.MAX_ROUTES) and padded[0, 2] == 0
+    padded = train._pad([np.ones(2), np.ones(4)], 4)
+    assert padded.shape == (2, 4) and padded[0, 2] == 0

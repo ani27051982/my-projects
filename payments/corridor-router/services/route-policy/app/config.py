@@ -27,7 +27,10 @@ class Settings:
     feature_server_url: str | None = None
     hf_model: str = "sentence-transformers/all-MiniLM-L6-v2"
     otel_endpoint: str | None = None
-    admin_token: str | None = None
+    redis_url: str | None = None
+    oidc_jwks_url: str | None = None
+    oidc_issuer: str | None = None
+    oidc_audience: str = "route-policy"
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -49,5 +52,8 @@ class Settings:
             feature_server_url=os.getenv("FEATURE_SERVER_URL") or None,
             hf_model=os.getenv("HF_REASON_MODEL", "sentence-transformers/all-MiniLM-L6-v2"),
             otel_endpoint=os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT") or None,
-            admin_token=os.getenv("ADMIN_TOKEN") or None,
+            redis_url=os.getenv("REDIS_URL") or None,
+            oidc_jwks_url=os.getenv("OIDC_JWK_SET_URI") or None,
+            oidc_issuer=os.getenv("OIDC_ISSUER_URI") or None,
+            oidc_audience=os.getenv("OIDC_AUDIENCE", "route-policy"),
         )

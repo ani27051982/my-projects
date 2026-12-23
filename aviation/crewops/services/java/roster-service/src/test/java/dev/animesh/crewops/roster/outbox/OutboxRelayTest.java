@@ -14,8 +14,10 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -85,5 +87,37 @@ class OutboxRelayTest {
         relay(true).poll();
         verify(repo).markSent(5);
         assertThat(meters.counter("crewops.outbox.sent").count()).isEqualTo(1);
+    }
+
+    @Test
+    void pollSurvivesADatabaseOutageAndSendsOnceItIsBack() {
+        when(repo.lockUnsent(anyInt()))
+                .thenThrow(new DataAccessResourceFailureException("connection refused"))
+                .thenReturn(List.of(new OutboxRow(7, "t", "k", "{}")));
+        when(kafka.send("t", "k", "{}")).thenReturn(CompletableFuture.completedFuture(null));
+        OutboxRelay relay = relay(true);
+
+        relay.poll();
+        verify(repo, never()).markSent(7);
+        verify(kafka, never()).send("t", "k", "{}");
+
+        relay.poll();
+        verify(repo).markSent(7);
+        assertThat(meters.counter("crewops.outbox.sent").count()).isEqualTo(1);
+    }
+
+    @Test
+    void pollSurvivesATransactionThatCannotStart() {
+        PlatformTransactionManager ptm = mock(PlatformTransactionManager.class);
+        when(ptm.getTransaction(any())).thenThrow(new CannotCreateTransactionException("pool exhausted"));
+        var props = new RosterProperties("t", false, Duration.ofHours(24), null,
+                new RosterProperties.Outbox(true, 10, Duration.ofMillis(200)));
+        OutboxRelay relay = new OutboxRelay(repo, kafka, new TransactionTemplate(ptm), props, meters);
+
+        relay.poll();
+
+        verify(repo, never()).lockUnsent(anyInt());
+        assertThat(meters.counter("crewops.outbox.sent").count()).isZero();
+        assertThat(meters.counter("crewops.outbox.failed").count()).isZero();
     }
 }

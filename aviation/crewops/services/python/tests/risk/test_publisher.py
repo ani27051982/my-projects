@@ -1,4 +1,5 @@
 """Tests for the risk board publisher and the risk-engine app."""
+
 # Author: Animesh Kumar Dubey
 import json
 import random
@@ -46,8 +47,11 @@ def test_app_runs_and_serves_the_board(engine, forecast, fake_redis):
     latest = client.get("/board/latest").json()
     assert latest["run_id"] == forecast["run_id"] and latest["stale"] is False
     assert client.post("/runs", json={"run_id": "x"}).status_code == 422
-    bad = {"run_id": "x", "model_version": "m", "forecasts": [{"leg_id": "nope", "horizon_min": 120, "p10": 0,
-                                                                 "p50": 0, "p90": 0}]}
+    bad = {
+        "run_id": "x",
+        "model_version": "m",
+        "forecasts": [{"leg_id": "nope", "horizon_min": 120, "p10": 0, "p50": 0, "p90": 0}],
+    }
     assert client.post("/runs", json=bad).status_code == 422
     assert client.get("/health/ready").json() == {"status": "UP"}
     no_store = TestClient(create_app(engine, pub.RiskPublisher(MemoryBus())))

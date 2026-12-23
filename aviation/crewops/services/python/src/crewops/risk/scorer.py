@@ -13,6 +13,7 @@ delayed block times. The rule arithmetic below mirrors crewops.common.rules.Rule
 A missed connection is a change of aircraft inside a duty where the next leg departs before the
 delayed arrival plus the minimum crew connection time.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -47,9 +48,15 @@ class LegTable:
         def secs(col: str) -> np.ndarray:
             return pd.to_datetime(legs[col], utc=True).dt.as_unit("ns").astype("int64").to_numpy() / 1e9
 
-        return cls(ids, {x: i for i, x in enumerate(ids)}, secs("sched_dep"), secs("sched_arr"),
-                   legs["tail_no"].astype(str).to_numpy(), legs["origin"].astype(str).to_numpy(),
-                   legs["dest"].astype(str).to_numpy())
+        return cls(
+            ids,
+            {x: i for i, x in enumerate(ids)},
+            secs("sched_dep"),
+            secs("sched_arr"),
+            legs["tail_no"].astype(str).to_numpy(),
+            legs["origin"].astype(str).to_numpy(),
+            legs["dest"].astype(str).to_numpy(),
+        )
 
     def __len__(self) -> int:
         return len(self.leg_ids)
@@ -88,8 +95,16 @@ def _ts(dt) -> float:
     return dt.timestamp()
 
 
-def make_spec(rules: RuleSet, table: LegTable, crew_id: str, pairing_id: str, legs: list[Leg],
-              history: list[Duty], next_duty: Duty | None, base: str = "") -> DutySpec:
+def make_spec(
+    rules: RuleSet,
+    table: LegTable,
+    crew_id: str,
+    pairing_id: str,
+    legs: list[Leg],
+    history: list[Duty],
+    next_duty: Duty | None,
+    base: str = "",
+) -> DutySpec:
     """Build a spec from the planned legs (in duty order), the crew's earlier duties and its next duty."""
     planned = Duty(tuple(legs), rules.report_before, rules.release_after)
     idx = np.array([table.index[leg.leg_id] for leg in legs], dtype=np.int64)
@@ -110,14 +125,23 @@ def make_spec(rules: RuleSet, table: LegTable, crew_id: str, pairing_id: str, le
     tails = table.tail[idx]
     conns = [(i, i + 1) for i in range(len(legs) - 1) if tails[i] != tails[i + 1]]
     return DutySpec(
-        crew_id=crew_id, pairing_id=pairing_id, leg_ids=tuple(leg.leg_id for leg in legs), idx=idx,
-        deadhead=np.array([leg.deadhead for leg in legs], dtype=bool), report_s=_ts(planned.report),
-        fdp_limit=rules.fdp_limit(planned), ft_limit=rules.flight_time_limit(planned),
+        crew_id=crew_id,
+        pairing_id=pairing_id,
+        leg_ids=tuple(leg.leg_id for leg in legs),
+        idx=idx,
+        deadhead=np.array([leg.deadhead for leg in legs], dtype=bool),
+        report_s=_ts(planned.report),
+        fdp_limit=rules.fdp_limit(planned),
+        ft_limit=rules.flight_time_limit(planned),
         rest_before_violation=rest_violation,
         hist_report_s=np.array([_ts(d.report) for d in history], dtype=float),
         hist_fdp=np.array([d.fdp_hours for d in history], dtype=float),
         hist_ft=np.array([d.flight_hours for d in history], dtype=float),
-        next_report_s=next_report, hist_release_before_next_s=rel_before, connections=conns, base=base)
+        next_report_s=next_report,
+        hist_release_before_next_s=rel_before,
+        connections=conns,
+        base=base,
+    )
 
 
 class BreachScorer:
@@ -152,8 +176,9 @@ class BreachScorer:
                     hit = hit | (rest < rule["hours"] - EPS)
             else:  # cumulative_fdp | cumulative_flight_time
                 start = last_arr - rule["window_hours"] * HOUR
-                inside = (spec.hist_report_s[None, :] >= start[:, None]) & (spec.hist_report_s[None, :]
-                                                                            <= last_arr[:, None])
+                inside = (spec.hist_report_s[None, :] >= start[:, None]) & (
+                    spec.hist_report_s[None, :] <= last_arr[:, None]
+                )
                 hist = spec.hist_fdp if kind == "cumulative_fdp" else spec.hist_ft
                 today = fdp if kind == "cumulative_fdp" else ft
                 hit = (inside * hist[None, :]).sum(axis=1) + today > rule["max_hours"] + EPS
@@ -169,8 +194,10 @@ class BreachScorer:
 
 def delayed_duty(rules: RuleSet, legs: list[Leg], dep_delay: list[float], arr_delay: list[float]) -> Duty:
     """The duty with delayed legs and the report kept at its scheduled time (for RuleSet.check)."""
-    moved = tuple(Leg(leg.dep + timedelta(minutes=float(dd)), leg.arr + timedelta(minutes=float(ad)), leg.deadhead,
-                      leg.leg_id) for leg, dd, ad in zip(legs, dep_delay, arr_delay, strict=True))
+    moved = tuple(
+        Leg(leg.dep + timedelta(minutes=float(dd)), leg.arr + timedelta(minutes=float(ad)), leg.deadhead, leg.leg_id)
+        for leg, dd, ad in zip(legs, dep_delay, arr_delay, strict=True)
+    )
     return Duty(moved, rules.report_before + timedelta(minutes=float(dep_delay[0])), rules.release_after)
 
 

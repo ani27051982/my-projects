@@ -9,6 +9,7 @@
 The delays to plan against are the forecast the risk run scored (risk:forecast:{runId}, the run named in the
 request's risk_ids); without one the simulated storm day answers.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -91,32 +92,51 @@ class SolveConsumer:
         out = self.worker.handle(event, raise_if_locked=True)
         if out is not None:
             self.last = {"scenario_id": out["scenario_id"], "status": out["status"], "options": len(out["options"])}
-            log.info("options for %s: %s, %d plan(s)", out["scenario_id"], out["status"], len(out["options"]),
-                     extra={"scenario_id": out["scenario_id"]})
+            log.info(
+                "options for %s: %s, %d plan(s)",
+                out["scenario_id"],
+                out["status"],
+                len(out["options"]),
+                extra={"scenario_id": out["scenario_id"]},
+            )
         return out
+
 
 # A recovery solve request is never shed; health and metrics are exempt anyway; every read is LOW.
 SHED_RULES = PriorityRules(critical=[("POST", r"^/solve$")], low=[("GET", r"^/")])
 DEFAULT_MAX_CONCURRENCY = 16
 
 
-def create_app(worker: SolveWorker, shedder: LoadShedder | None = None,
-               idempotency: IdempotencyStore | None = None, consumer: SolveConsumer | None = None,
-               consumers: list[ConsumerRunner] | None = None) -> FastAPI:
+def create_app(
+    worker: SolveWorker,
+    shedder: LoadShedder | None = None,
+    idempotency: IdempotencyStore | None = None,
+    consumer: SolveConsumer | None = None,
+    consumers: list[ConsumerRunner] | None = None,
+) -> FastAPI:
     shedder = shedder or shedder_from_env("recovery-solver", DEFAULT_MAX_CONCURRENCY, worker.metrics)
     idempotency = idempotency or IdempotencyStore("recovery-solver", worker.redis, metrics=worker.metrics)
     runners = consumers or []
-    app = base_app("recovery-solver", worker.metrics, ready=lambda: runners_ready(runners),
-                   breakers=lambda: [*worker.breakers, idempotency.redis], shedder=shedder, shed_rules=SHED_RULES,
-                   lifespan=consumer_lifespan(runners))
+    app = base_app(
+        "recovery-solver",
+        worker.metrics,
+        ready=lambda: runners_ready(runners),
+        breakers=lambda: [*worker.breakers, idempotency.redis],
+        shedder=shedder,
+        shed_rules=SHED_RULES,
+        lifespan=consumer_lifespan(runners),
+    )
     app.state.worker, app.state.idempotency, app.state.consumers = worker, idempotency, runners
 
     @app.get("/consumer")
     def consumer_state() -> dict[str, Any]:
         if consumer is None:
             raise HTTPException(status_code=404, detail="no bus consumer (KAFKA_BOOTSTRAP unset)")
-        return {"last": consumer.last, "roster": consumer.sync.status() if consumer.sync else None,
-                "consumers": [r.status() for r in runners]}
+        return {
+            "last": consumer.last,
+            "roster": consumer.sync.status() if consumer.sync else None,
+            "consumers": [r.status() for r in runners],
+        }
 
     def run(body: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -128,27 +148,32 @@ def create_app(worker: SolveWorker, shedder: LoadShedder | None = None,
         return out
 
     @app.post("/solve")
-    def solve(body: dict[str, Any] = Body(...),
-              idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")) -> JSONResponse:
+    def solve(
+        body: dict[str, Any] = Body(...), idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")
+    ) -> JSONResponse:
         """recovery.requested.v1 body. With an Idempotency-Key, a repeated request gets the first answer back."""
         return respond(idempotency, idempotency_key, body, lambda: run(body))
 
     return app
 
 
-def build_consumers(consumer: SolveConsumer, env: dict[str, str] | None = None,
-                    consume: ConsumeFn | None = None) -> list[ConsumerRunner]:
+def build_consumers(
+    consumer: SolveConsumer, env: dict[str, str] | None = None, consume: ConsumeFn | None = None
+) -> list[ConsumerRunner]:
     retry = {"retry_on": (ClusterLocked, CircuitOpenError), "pause_s": 2.0}
     specs: list[tuple[str, str, list[str], Any, dict[str, Any]]] = [
-        ("requests", group_id("recovery-solver", env), [IN_TOPIC], consumer.handle, retry)]
+        ("requests", group_id("recovery-solver", env), [IN_TOPIC], consumer.handle, retry)
+    ]
     if consumer.sync is not None:  # this replica's own feed of approved roster changes
-        specs.append(("roster", broadcast_group("recovery-solver"), [ROSTER_TOPIC], consumer.sync.handle,
-                      {"commit": False}))
+        specs.append(
+            ("roster", broadcast_group("recovery-solver"), [ROSTER_TOPIC], consumer.sync.handle, {"commit": False})
+        )
     return kafka_consumers("recovery-solver", specs, consumer.worker.metrics, env, consume)
 
 
-def build_default(redis_client: Any = None, env: dict[str, str] | None = None,
-                  consume: ConsumeFn | None = None) -> FastAPI:
+def build_default(
+    redis_client: Any = None, env: dict[str, str] | None = None, consume: ConsumeFn | None = None
+) -> FastAPI:
     """App factory for `crewops serve solver`: one simulated storm day (SIM_SEED, SIM_STORM_HUB) until the
     PostgreSQL roster provider is wired, Redis from REDIS_URL behind a circuit breaker, Kafka when
     KAFKA_BOOTSTRAP is set."""
@@ -172,8 +197,14 @@ def build_default(redis_client: Any = None, env: dict[str, str] | None = None,
     run_id = f"sim-{seed}"
     engine = RiskEngine(build_world(net), paths=settings.paths, threshold=settings.risk_threshold)
     fallback = InMemoryProvider(engine, forecast_payload(sim.forecasts, run_id), sim.service_date, run_id)
-    worker = SolveWorker(fallback, bus_from_env(), redis_client, workers=int(os.environ.get("WORKERS", "8")),
-                         max_plans=int(os.environ.get("MAX_PLANS", "3")), paths=settings.paths)
+    worker = SolveWorker(
+        fallback,
+        bus_from_env(),
+        redis_client,
+        workers=int(os.environ.get("WORKERS", "8")),
+        max_plans=int(os.environ.get("MAX_PLANS", "3")),
+        paths=settings.paths,
+    )
     worker.provider = StoredForecastProvider(engine, worker.redis, fallback)
     consumer = SolveConsumer(worker, RosterSync(engine))
     runners = build_consumers(consumer, env, consume)

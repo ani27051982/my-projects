@@ -1,5 +1,6 @@
 # Author: Animesh Kumar Dubey
 """The consumer runner (restart, counts, readiness), the debouncer and the consumer lifespan."""
+
 from __future__ import annotations
 
 import threading
@@ -48,8 +49,9 @@ def test_runner_counts_restarts_and_stops():
     def handle(topic, event):
         handled.append(event["ok"])
 
-    runner = cs.ConsumerRunner("feed", "g", ["t"], handle, consume, "k:9092", metrics, restart_s=0.01,
-                               options={"commit": False})
+    runner = cs.ConsumerRunner(
+        "feed", "g", ["t"], handle, consume, "k:9092", metrics, restart_s=0.01, options={"commit": False}
+    )
     assert not runner.alive and not cs.runners_ready([runner])
     runner.start()
     runner.start()  # already running: no second thread
@@ -58,8 +60,9 @@ def test_runner_counts_restarts_and_stops():
     status = runner.status()
     assert status["handled"] == 1 and status["failed"] == 1 and status["restarts"] == 2
     assert "returned before it was stopped" in status["last_error"] and handled == [1]
-    sample = metrics.registry.get_sample_value("crewops_events_total",
-                                               {"service": "test-consumers", "topic": "t", "outcome": "consumed"})
+    sample = metrics.registry.get_sample_value(
+        "crewops_events_total", {"service": "test-consumers", "topic": "t", "outcome": "consumed"}
+    )
     assert sample == 1
     runner.stop()
     assert not runner.alive
@@ -129,11 +132,15 @@ def test_debouncer_quiet_window_max_wait_and_failures():
 def test_debouncer_thread_and_lifespan():
     done = threading.Event()
     d = cs.Debouncer("work", lambda k, v: done.set(), quiet_s=0.01, max_wait_s=1, tick_s=0.01)
-    runner = cs.ConsumerRunner("feed", "g", ["t"], lambda t, e: None,
-                               lambda *a, stop, **k: [time.sleep(0.005) for _ in iter(stop, True)])
+    runner = cs.ConsumerRunner(
+        "feed", "g", ["t"], lambda t, e: None, lambda *a, stop, **k: [time.sleep(0.005) for _ in iter(stop, True)]
+    )
     started, stopped = [], []
-    app = FastAPI(lifespan=cs.consumer_lifespan([runner], on_start=lambda: (started.append(1), d.start()),
-                                                on_stop=lambda: (stopped.append(1), d.stop())))
+    app = FastAPI(
+        lifespan=cs.consumer_lifespan(
+            [runner], on_start=lambda: (started.append(1), d.start()), on_stop=lambda: (stopped.append(1), d.stop())
+        )
+    )
     with TestClient(app):
         d.start()  # already running: no second thread
         d.offer("k", 1)
@@ -142,3 +149,35 @@ def test_debouncer_thread_and_lifespan():
     plain = FastAPI(lifespan=cs.consumer_lifespan([]))
     with TestClient(plain):
         pass
+
+
+def test_runner_without_metrics_still_counts_what_it_handles():
+    def handle(topic, event):
+        if event.get("bad"):
+            raise ValueError("bad event")
+
+    runner = cs.ConsumerRunner("plain", "g", ["t"], handle, consume=lambda *a, **k: None)
+    runner.handle("t", {"ok": 1})
+    with pytest.raises(ValueError):
+        runner.handle("t", {"bad": True})
+    assert (runner.handled, runner.failed) == (1, 1) and runner.last_at is not None
+
+
+def test_runner_stopped_before_it_runs_never_consumes_and_stop_without_a_thread_is_safe():
+    calls = []
+    runner = cs.ConsumerRunner("idle", "g", ["t"], lambda t, e: None, consume=lambda *a, **k: calls.append(a))
+    runner.stop()  # no thread yet: nothing to join
+    runner._run()  # the stop flag is already set, so the loop never starts
+    assert calls == [] and runner.restarts == 0 and runner.alive is False
+
+
+def test_debouncer_without_metrics_counts_failures_and_stops_without_a_thread():
+    def action(key, value):
+        raise RuntimeError(f"cannot run {key}")
+
+    deb = cs.Debouncer("plain", action, quiet_s=0.0, clock=lambda: 0.0)
+    deb.offer("ATL", 1)
+    assert deb.flush(force=True) == []
+    assert deb.failures == 1 and deb.runs == 0 and deb.last_error == "RuntimeError: cannot run ATL"
+    assert deb.pending == 0  # the key is dropped; the next event offers it again
+    deb.stop()  # never started: nothing to join

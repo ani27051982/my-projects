@@ -1,4 +1,5 @@
 """Pydantic schema for a parsed NOTAM, and the JSON Schema the language model must follow."""
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -93,6 +94,17 @@ def llm_json_schema() -> dict[str, Any]:
             "capacity_reduction_pct": {"type": "integer", "minimum": 0, "maximum": 100},
             "confidence": {"type": "number", "minimum": 0, "maximum": 1},
         },
-        "required": ["notam_id", "airport", "type", "runway", "taxiway", "start", "end", "end_estimated",
-                     "capacity_effect", "capacity_reduction_pct", "confidence"],
+        "required": [
+            "notam_id",
+            "airport",
+            "type",
+            "runway",
+            "taxiway",
+            "start",
+            "end",
+            "end_estimated",
+            "capacity_effect",
+            "capacity_reduction_pct",
+            "confidence",
+        ],
     }

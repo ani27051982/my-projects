@@ -8,6 +8,7 @@ at the projected (p50, propagated) delays with the report kept at its scheduled 
 legal only if both pass. Each legal choice also gets its breach probability over the Monte Carlo
 delay paths, which becomes the risk penalty and the plan's robustness.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -71,21 +72,17 @@ class Option:
     fail: np.ndarray | None = None
     code_probs: dict[str, float] = field(default_factory=dict)
 
-    @property
-    def key(self) -> tuple[str, str, str, str | None]:
-        return (self.crew_id, self.pairing_id, self.variant, self.deadhead_leg)
-
 
 @dataclass
 class Compiled:
     day: date
     options: list[Option]
     pairings: dict[str, PairingScope]
-    crews: dict[str, str]                       # crew -> rank
-    own_pairing: dict[str, str]                 # crew -> its pairing in scope
+    crews: dict[str, str]  # crew -> rank
+    own_pairing: dict[str, str]  # crew -> its pairing in scope
     affected: list[str]
-    rejected: dict[str, Counter]                # pairing -> codes of rejected choices
-    original_codes: dict[str, list[str]]        # crew -> codes its own pairing breaks (projected)
+    rejected: dict[str, Counter]  # pairing -> codes of rejected choices
+    original_codes: dict[str, list[str]]  # crew -> codes its own pairing breaks (projected)
     n_paths: int
     checks: int = 0
 
@@ -94,8 +91,16 @@ class Compiled:
 
 
 class RuleCompiler:
-    def __init__(self, engine: RiskEngine, day: date, projected: DelayPaths, paths: DelayPaths | None = None,
-                 now_s: float | None = None, max_partners: int = 12, partner_window_h: float = 4.0) -> None:
+    def __init__(
+        self,
+        engine: RiskEngine,
+        day: date,
+        projected: DelayPaths,
+        paths: DelayPaths | None = None,
+        now_s: float | None = None,
+        max_partners: int = 12,
+        partner_window_h: float = 4.0,
+    ) -> None:
         self.engine = engine
         self.world: CrewWorld = engine.world
         self.rules = engine.rules
@@ -143,8 +148,10 @@ class RuleCompiler:
                 partners.append((gap, pid))
         partner_ids = [pid for _, pid in sorted(partners)[: self.max_partners]]
         pairings = affected_p + partner_ids
-        crews = sorted({c for p in pairings for c in self.world.crew_on(p).values()}
-                       | {r for b in bases for r in self.world.reserves(b)})
+        crews = sorted(
+            {c for p in pairings for c in self.world.crew_on(p).values()}
+            | {r for b in bases for r in self.world.reserves(b)}
+        )
         return pairings, crews
 
     def _today_legs(self, pairing_id: str) -> tuple[str, ...]:
@@ -187,8 +194,11 @@ class RuleCompiler:
 
     def fixed_after(self, crew_id: str, scope: set[str]) -> list[DutyPlan]:
         world = self.world
-        return [DutyPlan(r.leg_ids, world.pairings[r.pairing_id].deadhead) for r in world.duty_refs(crew_id)
-                if r.service_date >= self.day and r.pairing_id not in scope]
+        return [
+            DutyPlan(r.leg_ids, world.pairings[r.pairing_id].deadhead)
+            for r in world.duty_refs(crew_id)
+            if r.service_date >= self.day and r.pairing_id not in scope
+        ]
 
     def projected_duty(self, plan: DutyPlan) -> Duty:
         legs = [self.world.leg(x, x in plan.deadhead) for x in plan.leg_ids]
@@ -215,8 +225,7 @@ class RuleCompiler:
         today = ((deadhead,) if deadhead else ()) + variant.today
         dh = frozenset({deadhead}) if deadhead else frozenset()
         pairing_dh = self.world.pairings[scope_p.pairing_id].deadhead
-        return [DutyPlan(today, dh | pairing_dh, True),
-                *[DutyPlan(f, pairing_dh) for f in scope_p.future]]
+        return [DutyPlan(today, dh | pairing_dh, True), *[DutyPlan(f, pairing_dh) for f in scope_p.future]]
 
     def _station(self, crew_id: str) -> str:
         hit = self._today.get(crew_id)
@@ -243,8 +252,9 @@ class RuleCompiler:
                 best = i
         return None if best is None else str(t.leg_ids[best])
 
-    def risk(self, crew_id: str, pairing_id: str, plans: list[DutyPlan], scope: set[str]) -> tuple[
-            float, np.ndarray | None, dict[str, float]]:
+    def risk(
+        self, crew_id: str, pairing_id: str, plans: list[DutyPlan], scope: set[str]
+    ) -> tuple[float, np.ndarray | None, dict[str, float]]:
         if self.paths is None:
             return 0.0, None, {}
         today = plans[0]
@@ -267,8 +277,15 @@ class RuleCompiler:
         for pid in pairing_ids:
             p = self.world.pairings[pid]
             k = p.dates.index(self.day)
-            pairings[pid] = PairingScope(pid, p.base, k, list(p.duties[k + 1:]), self.variants(pid),
-                                         self.world.crew_on(pid), pid in affected_set)
+            pairings[pid] = PairingScope(
+                pid,
+                p.base,
+                k,
+                list(p.duties[k + 1 :]),
+                self.variants(pid),
+                self.world.crew_on(pid),
+                pid in affected_set,
+            )
         rank_of = {c: self.world.crews[c].rank for c in crews}
         own = {c: self.today_pairing(c) for c in crews if self.today_pairing(c) in scope}
         options: list[Option] = []
@@ -286,8 +303,11 @@ class RuleCompiler:
                     move = "KEEP" if orig else ("RESERVE" if self.world.crews[c].is_reserve else "SWAP")
                     if move == "SWAP" and c not in own:
                         continue
-                    if not orig and self.now_s is not None and (
-                            first_dep < self.now_s + CALLOUT_S[move] or self._started(c)):
+                    if (
+                        not orig
+                        and self.now_s is not None
+                        and (first_dep < self.now_s + CALLOUT_S[move] or self._started(c))
+                    ):
                         continue
                     deadhead = None
                     if not orig and self._station(c) != start:
@@ -305,6 +325,15 @@ class RuleCompiler:
                     prob, fail, probs = self.risk(c, pid, plans, scope)
                     cost = COSTS[move] + (COSTS["DEADHEAD"] if deadhead else 0) + int(round(RISK_WEIGHT * prob))
                     options.append(Option(c, rank, pid, variant.name, move, deadhead, cost, prob, fail, probs))
-        return Compiled(self.day, options, pairings, rank_of, {c: p for c, p in own.items() if p},
-                        list(crew_ids), rejected, original_codes, self.paths.n if self.paths is not None else 0,
-                        self.checks)
+        return Compiled(
+            self.day,
+            options,
+            pairings,
+            rank_of,
+            {c: p for c, p in own.items() if p},
+            list(crew_ids),
+            rejected,
+            original_codes,
+            self.paths.n if self.paths is not None else 0,
+            self.checks,
+        )

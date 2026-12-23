@@ -8,6 +8,7 @@ Edge types, all pointing forward in time so no node receives a feature computed 
   edge_attr = minutes earlier / 30;
 - (airport_hour, informs, leg): the origin's hour node to the leg, edge_attr = minutes from the hour to T / 60.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -30,8 +31,9 @@ EDGE_TYPES = (ROTATION, PEER, INFORMS)
 
 
 class SnapshotBuilder:
-    def __init__(self, encoder: FeatureEncoder, seq_len: int = 6, peer_window: float = PEER_WINDOW_MIN,
-                 max_peers: int = 8) -> None:
+    def __init__(
+        self, encoder: FeatureEncoder, seq_len: int = 6, peer_window: float = PEER_WINDOW_MIN, max_peers: int = 8
+    ) -> None:
         self.encoder = encoder
         self.seq_len = seq_len
         self.peer_window = peer_window
@@ -82,10 +84,21 @@ class SnapshotBuilder:
     def _rotation(frame: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         if len(frame) == 0:
             return np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0)
-        nodes = pd.DataFrame({"leg_id": frame["leg_id"].to_numpy(), "horizon_min": frame["horizon_min"].to_numpy(),
-                              "src": np.arange(len(frame))})
-        want = pd.DataFrame({"leg_id": frame["prev_leg_id"].to_numpy(), "horizon_min": frame["horizon_min"].to_numpy(),
-                             "dst": np.arange(len(frame)), "gap": frame["turn_gap_min"].to_numpy(dtype=float)})
+        nodes = pd.DataFrame(
+            {
+                "leg_id": frame["leg_id"].to_numpy(),
+                "horizon_min": frame["horizon_min"].to_numpy(),
+                "src": np.arange(len(frame)),
+            }
+        )
+        want = pd.DataFrame(
+            {
+                "leg_id": frame["prev_leg_id"].to_numpy(),
+                "horizon_min": frame["horizon_min"].to_numpy(),
+                "dst": np.arange(len(frame)),
+                "gap": frame["turn_gap_min"].to_numpy(dtype=float),
+            }
+        )
         want = want[want["leg_id"].notna()]
         hit = want.merge(nodes, on=["leg_id", "horizon_min"], how="inner")
         return hit["src"].to_numpy(np.int64), hit["dst"].to_numpy(np.int64), hit["gap"].to_numpy(float)
@@ -115,8 +128,9 @@ class SnapshotBuilder:
 
 
 def _edges(src: np.ndarray, dst: np.ndarray) -> torch.Tensor:
-    return torch.tensor(np.stack([np.asarray(src, np.int64), np.asarray(dst, np.int64)]).reshape(2, -1),
-                        dtype=torch.long)
+    return torch.tensor(
+        np.stack([np.asarray(src, np.int64), np.asarray(dst, np.int64)]).reshape(2, -1), dtype=torch.long
+    )
 
 
 def _attr(values: np.ndarray) -> torch.Tensor:
@@ -127,12 +141,19 @@ def snapshot_payload(run_id: str, as_of: datetime | str, lake_path: str, legs: i
     """A network.snapshot.v1 event body (event_id and occurred_at included)."""
     stamp = pd.Timestamp(as_of)
     stamp = stamp.tz_localize("UTC") if stamp.tzinfo is None else stamp.tz_convert("UTC")
-    return {"event_id": str(uuid.uuid4()), "occurred_at": datetime.now(UTC).isoformat(), "run_id": run_id,
-            "as_of": stamp.isoformat(), "lake_path": lake_path, "legs": int(legs)}
+    return {
+        "event_id": str(uuid.uuid4()),
+        "occurred_at": datetime.now(UTC).isoformat(),
+        "run_id": run_id,
+        "as_of": stamp.isoformat(),
+        "lake_path": lake_path,
+        "legs": int(legs),
+    }
 
 
-def write_snapshot(graph: HeteroData, frame: pd.DataFrame, lake_dir: str | Path, run_id: str,
-                   as_of: datetime | str) -> dict[str, Any]:
+def write_snapshot(
+    graph: HeteroData, frame: pd.DataFrame, lake_dir: str | Path, run_id: str, as_of: datetime | str
+) -> dict[str, Any]:
     """Write the features as Parquet and the graph as a PyTorch file, then return the event that announces them.
 
     The event is built only after both files are fully written, so a consumer never sees half a snapshot.

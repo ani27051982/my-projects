@@ -1,4 +1,5 @@
 """A tiny synthetic dataset and a bundle trained on it in a few seconds."""
+
 # Author: Animesh Kumar Dubey
 import pytest
 

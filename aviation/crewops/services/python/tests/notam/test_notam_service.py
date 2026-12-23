@@ -38,8 +38,7 @@ def make(fake_db, backend=None, redis=None):
     bus = MemoryBus()
     settings = Settings(prompt_version="notam-v1", confidence_min=0.8)
     cache = NotamCache(redis, settings.prompt_version, backend.model_id) if redis is not None else None
-    svc = NotamService(backend, NotamRepository(fake_db), ReviewQueue(fake_db), bus=bus, cache=cache,
-                       settings=settings)
+    svc = NotamService(backend, NotamRepository(fake_db), ReviewQueue(fake_db), bus=bus, cache=cache, settings=settings)
     return svc, bus
 
 

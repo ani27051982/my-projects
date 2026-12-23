@@ -1,4 +1,5 @@
 """BriefingWriter: asks the chat backend for a short briefing written from the fact sheet alone."""
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 

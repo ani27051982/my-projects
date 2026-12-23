@@ -34,17 +34,20 @@ def bad(field, value, text=RWY):
     return standin.parse(text) | {field: value}
 
 
-@pytest.mark.parametrize("field,value,expect", [
-    ("notam_id", "A9999/26", "notam_id"),
-    ("airport", "KXYZ", "known ICAO"),
-    ("airport", "KLGA", "item A"),
-    ("runway", "13L/31R", "not named"),
-    ("runway", "04L/22L", "does not belong"),
-    ("runway", None, "needs a runway"),
-    ("start", "2026-12-23T15:00:00Z", "item B"),
-    ("end", "2026-12-23T13:00:00Z", "not after start"),
-    ("type", "AD_CLOSED", "CLOSED"),
-])
+@pytest.mark.parametrize(
+    "field,value,expect",
+    [
+        ("notam_id", "A9999/26", "notam_id"),
+        ("airport", "KXYZ", "known ICAO"),
+        ("airport", "KLGA", "item A"),
+        ("runway", "13L/31R", "not named"),
+        ("runway", "04L/22L", "does not belong"),
+        ("runway", None, "needs a runway"),
+        ("start", "2026-12-23T15:00:00Z", "item B"),
+        ("end", "2026-12-23T13:00:00Z", "not after start"),
+        ("type", "AD_CLOSED", "CLOSED"),
+    ],
+)
 def test_each_check_can_fail(v, field, value, expect):
     result = v.validate(bad(field, value), RWY)
     assert any(expect in issue for issue in result.issues), result.issues

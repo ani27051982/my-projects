@@ -1,4 +1,5 @@
 """Shared fixtures for the recovery-solver tests."""
+
 # Author: Animesh Kumar Dubey
 import pytest
 from solver_helpers import make_scenario

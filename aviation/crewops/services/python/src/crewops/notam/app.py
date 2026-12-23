@@ -4,6 +4,7 @@
   circuit open) the message is read again after a pause, not dead-lettered; an LLM outage queues the NOTAM for
   review as on the HTTP path; a malformed message goes to notam.raw.v1.dlq.
 - HTTP: POST /notams/parse with the same fields, and the review endpoints below."""
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -53,30 +54,39 @@ class CorrectRequest(BaseModel):
     fields: dict[str, Any]
 
 
-def create_app(service: NotamService, idempotency: IdempotencyStore | None = None,
-               consumers: list[ConsumerRunner] | None = None) -> FastAPI:
+def create_app(
+    service: NotamService, idempotency: IdempotencyStore | None = None, consumers: list[ConsumerRunner] | None = None
+) -> FastAPI:
     """MongoDB is the system of record (and holds the review queue), so while it is unreachable the API answers
     503 with Retry-After at once (its breaker is open) instead of parsing into memory: a NOTAM that came from
     the bus is then redelivered, and the LLM answer already sits in the Redis cache, so the retry is cheap."""
     idempotency = idempotency or IdempotencyStore("notam-service", service.cache.redis, metrics=service.metrics)
     runners = consumers or []
-    app = base_app("notam-service", service.metrics, ready=lambda: runners_ready(runners),
-                   breakers=lambda: service.breakers, shedder=shedder_from_env("notam-service", 0, service.metrics),
-                   shed_rules=SHED_RULES, lifespan=consumer_lifespan(runners))
+    app = base_app(
+        "notam-service",
+        service.metrics,
+        ready=lambda: runners_ready(runners),
+        breakers=lambda: service.breakers,
+        shedder=shedder_from_env("notam-service", 0, service.metrics),
+        shed_rules=SHED_RULES,
+        lifespan=consumer_lifespan(runners),
+    )
     app.state.service, app.state.idempotency, app.state.consumers = service, idempotency, runners
 
     @app.exception_handler(CircuitOpenError)
     async def store_circuit_open(request: Request, exc: CircuitOpenError) -> JSONResponse:
         retry = max(math.ceil(exc.retry_in), 1)
         service.metrics.count("notam.store", "unavailable")
-        return JSONResponse({"detail": f"NOTAM store unavailable: {exc}"}, status_code=503,
-                            headers={"Retry-After": str(retry)})
+        return JSONResponse(
+            {"detail": f"NOTAM store unavailable: {exc}"}, status_code=503, headers={"Retry-After": str(retry)}
+        )
 
     @app.exception_handler(ConnectionFailure)
     async def store_down(request: Request, exc: ConnectionFailure) -> JSONResponse:
         service.metrics.count("notam.store", "unavailable")
-        return JSONResponse({"detail": "NOTAM store unavailable"}, status_code=503,
-                            headers={"Retry-After": str(STORE_RETRY_AFTER_S)})
+        return JSONResponse(
+            {"detail": "NOTAM store unavailable"}, status_code=503, headers={"Retry-After": str(STORE_RETRY_AFTER_S)}
+        )
 
     @app.post("/notams/parse")
     def parse(body: ParseRequest) -> dict[str, Any]:
@@ -105,19 +115,28 @@ def create_app(service: NotamService, idempotency: IdempotencyStore | None = Non
             raise HTTPException(code, {"error": str(exc), "issues": exc.issues, "action": action}) from exc
 
     @app.post("/notams/{notam_id:path}/confirm")
-    def confirm(notam_id: str, body: ConfirmRequest,
-                idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")) -> JSONResponse:
+    def confirm(
+        notam_id: str, body: ConfirmRequest, idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")
+    ) -> JSONResponse:
         request = {"action": "confirm", "notam_id": notam_id, **body.model_dump()}
-        return respond(idempotency, idempotency_key, request,
-                       lambda: _review("confirm", notam_id, lambda: service.confirm(notam_id, body.reviewer)))
+        return respond(
+            idempotency,
+            idempotency_key,
+            request,
+            lambda: _review("confirm", notam_id, lambda: service.confirm(notam_id, body.reviewer)),
+        )
 
     @app.post("/notams/{notam_id:path}/correct")
-    def correct(notam_id: str, body: CorrectRequest,
-                idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")) -> JSONResponse:
+    def correct(
+        notam_id: str, body: CorrectRequest, idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")
+    ) -> JSONResponse:
         request = {"action": "correct", "notam_id": notam_id, **body.model_dump()}
-        return respond(idempotency, idempotency_key, request,
-                       lambda: _review("correct", notam_id,
-                                       lambda: service.correct(notam_id, body.reviewer, body.fields)))
+        return respond(
+            idempotency,
+            idempotency_key,
+            request,
+            lambda: _review("correct", notam_id, lambda: service.correct(notam_id, body.reviewer, body.fields)),
+        )
 
     return app
 
@@ -136,29 +155,49 @@ def build_service(settings: Settings | None = None, bus: Bus | None = None) -> N
 
     settings = settings or Settings()
     timeout_ms = int(os.environ.get("MONGO_TIMEOUT_MS", "2000"))
-    client: MongoClient = MongoClient(settings.mongo_url, serverSelectionTimeoutMS=timeout_ms,
-                                      connectTimeoutMS=timeout_ms, socketTimeoutMS=timeout_ms * 2, tz_aware=True)
+    client: MongoClient = MongoClient(
+        settings.mongo_url,
+        serverSelectionTimeoutMS=timeout_ms,
+        connectTimeoutMS=timeout_ms,
+        socketTimeoutMS=timeout_ms * 2,
+        tz_aware=True,
+    )
     db = client.get_default_database(default="crewops")
     plain_repo, plain_review = NotamRepository(db), ReviewQueue(db)
     plain_repo.ensure_indexes()
     plain_review.ensure_indexes()
     metrics = Metrics("notam-service")
-    repo, review = guard_stores(plain_repo, plain_review, metrics, failure_threshold=settings.breaker_failures,
-                                reset_timeout=settings.breaker_reset_s)
+    repo, review = guard_stores(
+        plain_repo,
+        plain_review,
+        metrics,
+        failure_threshold=settings.breaker_failures,
+        reset_timeout=settings.breaker_reset_s,
+    )
     backend = make_backend(settings, metrics)
-    cache = NotamCache(redis.Redis.from_url(settings.redis_url, socket_timeout=1), settings.prompt_version,
-                       backend.model_id, metrics=metrics)
+    cache = NotamCache(
+        redis.Redis.from_url(settings.redis_url, socket_timeout=1),
+        settings.prompt_version,
+        backend.model_id,
+        metrics=metrics,
+    )
     return NotamService(backend, repo, review, bus=bus, cache=cache, settings=settings, metrics=metrics)
 
 
-def build_consumers(service: NotamService, env: dict[str, str] | None = None,
-                    consume: ConsumeFn | None = None) -> list[ConsumerRunner]:
+def build_consumers(
+    service: NotamService, env: dict[str, str] | None = None, consume: ConsumeFn | None = None
+) -> list[ConsumerRunner]:
     def handle(topic: str, event: dict[str, Any]) -> None:
         service.handle_raw(event)
 
     retry = {"retry_on": (CircuitOpenError, ConnectionFailure), "pause_s": 5.0}
-    return kafka_consumers("notam-service", [("raw", group_id("notam-service", env), [RAW_TOPIC], handle, retry)],
-                           service.metrics, env, consume)
+    return kafka_consumers(
+        "notam-service",
+        [("raw", group_id("notam-service", env), [RAW_TOPIC], handle, retry)],
+        service.metrics,
+        env,
+        consume,
+    )
 
 
 def build_default() -> FastAPI:  # pragma: no cover - needs MongoDB; crewops serve notam

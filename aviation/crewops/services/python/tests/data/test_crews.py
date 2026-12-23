@@ -1,4 +1,5 @@
 """Tests for synthetic pairings, crew members and histories."""
+
 # Author: Animesh Kumar Dubey
 import copy
 import json
@@ -62,8 +63,9 @@ def test_some_duties_change_aircraft_and_histories_matter(world):
     loaded = [c for c, h in world.history.items() if sum(d.fdp_hours for d in h[-7:]) > 40]
     assert loaded
     refs_one = world.duty_refs(refs[0].crew_id)
-    assert [world.leg_objs[r.leg_ids[0]].dep for r in refs_one] == sorted(world.leg_objs[r.leg_ids[0]].dep
-                                                                          for r in refs_one)
+    assert [world.leg_objs[r.leg_ids[0]].dep for r in refs_one] == sorted(
+        world.leg_objs[r.leg_ids[0]].dep for r in refs_one
+    )
     duties = world.planned_duties(refs[0].crew_id)
     assert len(duties) == len(refs_one)
     leg = world.leg(refs[0].leg_ids[0], deadhead=True)

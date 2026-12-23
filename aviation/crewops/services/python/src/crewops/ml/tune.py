@@ -1,4 +1,5 @@
 """A small Ray Tune search over layer size, learning rate and dropout, scored on validation pinball loss only."""
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -24,8 +25,14 @@ def _trial(config: dict[str, Any], ds: Dataset, base: TrainConfig) -> dict[str, 
     return {"val_pinball": float(report["best_val_pinball"]), "epochs": report["epochs_run"]}
 
 
-def tune_gnn(ds: Dataset, base: TrainConfig, num_samples: int = 4, space: dict[str, Any] | None = None,
-             storage_path: str | Path | None = None, cpus: int = 2) -> dict[str, Any]:
+def tune_gnn(
+    ds: Dataset,
+    base: TrainConfig,
+    num_samples: int = 4,
+    space: dict[str, Any] | None = None,
+    storage_path: str | Path | None = None,
+    cpus: int = 2,
+) -> dict[str, Any]:
     """Run the search and return the best configuration (merged into `base`) with every trial's score."""
     os.environ.setdefault("RAY_USAGE_STATS_ENABLED", "0")
     import ray
@@ -45,8 +52,12 @@ def tune_gnn(ds: Dataset, base: TrainConfig, num_samples: int = 4, space: dict[s
         grid = tuner.fit()
         best = grid.get_best_result()
         trials = [{"config": r.config, "val_pinball": r.metrics.get("val_pinball")} for r in grid if r.metrics]
-        return {"best_config": best.config, "best_val_pinball": best.metrics["val_pinball"],
-                "trials": trials, "train_config": replace(base, **best.config)}
+        return {
+            "best_config": best.config,
+            "best_val_pinball": best.metrics["val_pinball"],
+            "trials": trials,
+            "train_config": replace(base, **best.config),
+        }
     finally:
         if started_here:
             ray.shutdown()

@@ -7,6 +7,7 @@ is covered by exactly one crew; each crew flies at most one pairing; a crew move
 crew's pairing is a swap, so that crew must take the first crew's pairing in return. The objective
 adds move costs, cancellation costs and the risk penalty carried by each choice.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -18,8 +19,13 @@ from ortools.sat.python import cp_model
 from crewops.data.crews import RANKS
 from crewops.solver.compiler import COSTS, Compiled, Option
 
-STATUS = {cp_model.OPTIMAL: "OPTIMAL", cp_model.FEASIBLE: "FEASIBLE", cp_model.INFEASIBLE: "INFEASIBLE",
-          cp_model.MODEL_INVALID: "MODEL_INVALID", cp_model.UNKNOWN: "UNKNOWN"}
+STATUS = {
+    cp_model.OPTIMAL: "OPTIMAL",
+    cp_model.FEASIBLE: "FEASIBLE",
+    cp_model.INFEASIBLE: "INFEASIBLE",
+    cp_model.MODEL_INVALID: "MODEL_INVALID",
+    cp_model.UNKNOWN: "UNKNOWN",
+}
 
 
 @dataclass
@@ -127,5 +133,10 @@ class RecoveryModel:
 
     def size(self) -> dict[str, int]:
         proto = self.model.proto
-        return {"variables": len(proto.variables), "constraints": len(proto.constraints),
-                "choices": len(self.compiled.options), "variants": len(self.y), "cancel_vars": len(self.z)}
+        return {
+            "variables": len(proto.variables),
+            "constraints": len(proto.constraints),
+            "choices": len(self.compiled.options),
+            "variants": len(self.y),
+            "cancel_vars": len(self.z),
+        }

@@ -1,4 +1,5 @@
 """SnapshotBuilder edges, LegState and the network.snapshot.v1 helper."""
+
 # Author: Animesh Kumar Dubey
 import numpy as np
 import pandas as pd
@@ -83,11 +84,19 @@ def test_snapshot_payload_and_files(tmp_path, syn):
     assert back["leg"].num_nodes == len(frame)
     assert pd.read_parquet(out / "legs.parquet").shape[0] == len(frame)
     bus = MemoryBus()
-    bus.publish("network.snapshot.v1", "run-2", snapshot_payload("run-2", pd.Timestamp("2013-01-01", tz="UTC"),
-                                                                 "s3://lake/x", 0))
+    bus.publish(
+        "network.snapshot.v1",
+        "run-2",
+        snapshot_payload("run-2", pd.Timestamp("2013-01-01", tz="UTC"), "s3://lake/x", 0),
+    )
     assert bus.messages["network.snapshot.v1"][0]["legs"] == 0
-    empty = write_snapshot(SnapshotBuilder(enc).build(frame.iloc[:0], table), frame.iloc[:0], tmp_path, "run-3",
-                           "2013-01-01T00:00:00+00:00")
+    empty = write_snapshot(
+        SnapshotBuilder(enc).build(frame.iloc[:0], table),
+        frame.iloc[:0],
+        tmp_path,
+        "run-3",
+        "2013-01-01T00:00:00+00:00",
+    )
     assert empty["legs"] == 0
 
 
@@ -96,9 +105,19 @@ def test_leg_state_events_and_masking(hand_legs, hand_weather):
     assert state.frame().empty and state.weather().empty
     state.load(hand_legs)
     assert len(state) == 5
-    state.handle("flight.status.v1", {"leg_id": "A3", "tail_no": "N1", "origin": "EWR", "dest": "ORD",
-                                      "sched_dep": "2013-01-02T19:00:00Z", "sched_arr": "2013-01-02T21:00:00Z",
-                                      "act_dep": None, "status": "SCHEDULED"})
+    state.handle(
+        "flight.status.v1",
+        {
+            "leg_id": "A3",
+            "tail_no": "N1",
+            "origin": "EWR",
+            "dest": "ORD",
+            "sched_dep": "2013-01-02T19:00:00Z",
+            "sched_arr": "2013-01-02T21:00:00Z",
+            "act_dep": None,
+            "status": "SCHEDULED",
+        },
+    )
     assert state.frame().set_index("leg_id").loc["A3", "dep_delay"] == 40  # a null does not erase what is known
     state.handle("flight.status.v1", {"leg_id": "C1", "status": "CANCELLED"})
     assert len(state) == 4

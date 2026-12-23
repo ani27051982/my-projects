@@ -5,6 +5,7 @@ T = S - h: an actual time counts only when it is at or before T, a weather repor
 observed at or before T, and the leg's own outcome is never read. Times are handled as float minutes
 since the Unix epoch so the whole year can be encoded with NumPy in a few seconds.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -25,19 +26,61 @@ WX_FIELDS = ("wind_kt", "gust_kt", "visibility_mi", "precip_in", "temp_c")
 EPOCH = pd.Timestamp("1970-01-01", tz="UTC")
 
 LEG_NUMERIC = [
-    "horizon_h", "block_min", "sched_peers",
-    "prev_exists", "prev_connects", "turn_gap_min", "turn_slack_min",
-    "prev_dep_known", "prev_dep_delay", "prev_dep_lb", "prev_arr_known", "prev_arr_delay", "prev_arr_est",
+    "horizon_h",
+    "block_min",
+    "sched_peers",
+    "prev_exists",
+    "prev_connects",
+    "turn_gap_min",
+    "turn_slack_min",
+    "prev_dep_known",
+    "prev_dep_delay",
+    "prev_dep_lb",
+    "prev_arr_known",
+    "prev_arr_delay",
+    "prev_arr_est",
     "prop_point",
-    "origin_recent_mean", "origin_recent_count", "origin_backlog",
-    *WX_FIELDS, "wx_age_min", "wx_missing",
-    "hour_local", "hour_sin", "hour_cos", "dow", "dow_sin", "dow_cos", "month", "month_sin", "month_cos",
+    "origin_recent_mean",
+    "origin_recent_count",
+    "origin_backlog",
+    *WX_FIELDS,
+    "wx_age_min",
+    "wx_missing",
+    "hour_local",
+    "hour_sin",
+    "hour_cos",
+    "dow",
+    "dow_sin",
+    "dow_cos",
+    "month",
+    "month_sin",
+    "month_cos",
 ]
 AIRPORT_NUMERIC = [
-    "recent_mean", "recent_count", "backlog", *WX_FIELDS, "wx_missing", "hour_sin", "hour_cos", "dow_sin", "dow_cos",
+    "recent_mean",
+    "recent_count",
+    "backlog",
+    *WX_FIELDS,
+    "wx_missing",
+    "hour_sin",
+    "hour_cos",
+    "dow_sin",
+    "dow_cos",
 ]
-META = ["leg_id", "horizon_min", "t_min", "sched_dep_min", "origin", "dest", "tail_no", "carrier", "service_date",
-        "prev_leg_id", "turn_gap_min", "y"]
+META = [
+    "leg_id",
+    "horizon_min",
+    "t_min",
+    "sched_dep_min",
+    "origin",
+    "dest",
+    "tail_no",
+    "carrier",
+    "service_date",
+    "prev_leg_id",
+    "turn_gap_min",
+    "y",
+]
 
 
 def to_minutes(values: pd.Series) -> np.ndarray:
@@ -94,9 +137,14 @@ def calendar(stamps_min: np.ndarray, codes: np.ndarray) -> dict[str, np.ndarray]
         dow[idx] = local.dt.day_of_week.to_numpy()
         month[idx] = local.dt.month.to_numpy()
     return {
-        "hour_local": hour, "hour_sin": np.sin(2 * np.pi * hour / 24), "hour_cos": np.cos(2 * np.pi * hour / 24),
-        "dow": dow, "dow_sin": np.sin(2 * np.pi * dow / 7), "dow_cos": np.cos(2 * np.pi * dow / 7),
-        "month": month, "month_sin": np.sin(2 * np.pi * (month - 1) / 12),
+        "hour_local": hour,
+        "hour_sin": np.sin(2 * np.pi * hour / 24),
+        "hour_cos": np.cos(2 * np.pi * hour / 24),
+        "dow": dow,
+        "dow_sin": np.sin(2 * np.pi * dow / 7),
+        "dow_cos": np.cos(2 * np.pi * dow / 7),
+        "month": month,
+        "month_sin": np.sin(2 * np.pi * (month - 1) / 12),
         "month_cos": np.cos(2 * np.pi * (month - 1) / 12),
     }
 
@@ -104,8 +152,14 @@ def calendar(stamps_min: np.ndarray, codes: np.ndarray) -> dict[str, np.ndarray]
 class AirportIndex:
     """Departures per airport, sorted, to answer 'what had happened at this airport by time t' quickly."""
 
-    def __init__(self, origins: np.ndarray, sched_min: np.ndarray, act_min: np.ndarray, dep_delay: np.ndarray,
-                 window: float = RECENT_WINDOW_MIN) -> None:
+    def __init__(
+        self,
+        origins: np.ndarray,
+        sched_min: np.ndarray,
+        act_min: np.ndarray,
+        dep_delay: np.ndarray,
+        window: float = RECENT_WINDOW_MIN,
+    ) -> None:
         self.window = window
         self._by_airport: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         origins = pd.Series(origins, dtype=object)
@@ -226,8 +280,13 @@ class FeatureEncoder:
     min_turn: float = MIN_TURN_MIN
 
     # ---- rows -------------------------------------------------------------------------------------------
-    def leg_features(self, legs: pd.DataFrame, weather: pd.DataFrame | None = None,
-                     horizons: tuple[int, ...] = HORIZONS, targets: list[str] | None = None) -> pd.DataFrame:
+    def leg_features(
+        self,
+        legs: pd.DataFrame,
+        weather: pd.DataFrame | None = None,
+        horizons: tuple[int, ...] = HORIZONS,
+        targets: list[str] | None = None,
+    ) -> pd.DataFrame:
         """One row per (target leg, horizon): META columns plus LEG_NUMERIC, all known at T = sched_dep - h."""
         df = normalise_legs(legs).sort_values(["sched_dep", "leg_id"], kind="stable").reset_index(drop=True)
         n = len(df)
@@ -264,45 +323,48 @@ class FeatureEncoder:
             arr_lb = np.where(hp & ~arr_known, np.maximum(t - sched_arr[pr], 0.0), 0.0)
             prev_dep = np.where(dep_known, dep_delay[pr], 0.0)
             prev_arr = np.where(arr_known, arr_delay[pr], 0.0)
-            arr_est = np.where(arr_known, prev_arr, np.where(dep_known, np.maximum(prev_dep, arr_lb),
-                                                              np.maximum(dep_lb, arr_lb)))
+            arr_est = np.where(
+                arr_known, prev_arr, np.where(dep_known, np.maximum(prev_dep, arr_lb), np.maximum(dep_lb, arr_lb))
+            )
             slack_r = slack[r]
             prop = np.where(hp, np.maximum(arr_est - np.nan_to_num(slack_r, nan=1e9), 0.0), 0.0)
             ap = airport_index.state(origin[r], t)
             wx = weather_index.at(origin[r], t)
             gap_r = np.clip(np.nan_to_num(gap[r], nan=2880.0), -60.0, 2880.0)
-            frame = pd.DataFrame({
-                "leg_id": df["leg_id"].to_numpy()[r],
-                "horizon_min": np.full(len(r), h, dtype=np.int64),
-                "t_min": t,
-                "sched_dep_min": sched_dep[r],
-                "origin": origin[r],
-                "dest": dest[r],
-                "tail_no": df["tail_no"].to_numpy(dtype=object)[r],
-                "carrier": df["carrier"].to_numpy(dtype=object)[r],
-                "service_date": df["service_date"].to_numpy(dtype=object)[r],
-                "prev_leg_id": np.where(hp, df["leg_id"].to_numpy(dtype=object)[pr], None),
-                "y": np.where(np.isfinite(act_dep[r]), dep_delay[r], np.nan),
-                "horizon_h": np.full(len(r), h / 60.0),
-                "block_min": block[r],
-                "sched_peers": peers[r],
-                "prev_exists": hp.astype(float),
-                "prev_connects": connects[r].astype(float),
-                "turn_gap_min": gap_r,
-                "turn_slack_min": np.clip(np.nan_to_num(slack_r, nan=2880.0), -600.0, 2880.0),
-                "prev_dep_known": dep_known.astype(float),
-                "prev_dep_delay": prev_dep,
-                "prev_dep_lb": dep_lb,
-                "prev_arr_known": arr_known.astype(float),
-                "prev_arr_delay": prev_arr,
-                "prev_arr_est": arr_est,
-                "prop_point": prop,
-                "origin_recent_mean": ap["recent_mean"],
-                "origin_recent_count": ap["recent_count"],
-                "origin_backlog": ap["backlog"],
-                **{k: wx[k] for k in (*WX_FIELDS, "wx_age_min", "wx_missing")},
-                **{k: v[r] for k, v in cal.items()},
-            })
+            frame = pd.DataFrame(
+                {
+                    "leg_id": df["leg_id"].to_numpy()[r],
+                    "horizon_min": np.full(len(r), h, dtype=np.int64),
+                    "t_min": t,
+                    "sched_dep_min": sched_dep[r],
+                    "origin": origin[r],
+                    "dest": dest[r],
+                    "tail_no": df["tail_no"].to_numpy(dtype=object)[r],
+                    "carrier": df["carrier"].to_numpy(dtype=object)[r],
+                    "service_date": df["service_date"].to_numpy(dtype=object)[r],
+                    "prev_leg_id": np.where(hp, df["leg_id"].to_numpy(dtype=object)[pr], None),
+                    "y": np.where(np.isfinite(act_dep[r]), dep_delay[r], np.nan),
+                    "horizon_h": np.full(len(r), h / 60.0),
+                    "block_min": block[r],
+                    "sched_peers": peers[r],
+                    "prev_exists": hp.astype(float),
+                    "prev_connects": connects[r].astype(float),
+                    "turn_gap_min": gap_r,
+                    "turn_slack_min": np.clip(np.nan_to_num(slack_r, nan=2880.0), -600.0, 2880.0),
+                    "prev_dep_known": dep_known.astype(float),
+                    "prev_dep_delay": prev_dep,
+                    "prev_dep_lb": dep_lb,
+                    "prev_arr_known": arr_known.astype(float),
+                    "prev_arr_delay": prev_arr,
+                    "prev_arr_est": arr_est,
+                    "prop_point": prop,
+                    "origin_recent_mean": ap["recent_mean"],
+                    "origin_recent_count": ap["recent_count"],
+                    "origin_backlog": ap["backlog"],
+                    **{k: wx[k] for k in (*WX_FIELDS, "wx_age_min", "wx_missing")},
+                    **{k: v[r] for k, v in cal.items()},
+                }
+            )
             frames.append(frame)
         return pd.concat(frames, ignore_index=True)
 
@@ -333,16 +395,26 @@ class FeatureEncoder:
         return out
 
     # ---- airport-hour table -------------------------------------------------------------------------------
-    def airport_hours(self, legs: pd.DataFrame, weather: pd.DataFrame | None, start_min: float, end_min: float,
-                      airport_codes: list[str] | None = None) -> AirportHourTable:
+    def airport_hours(
+        self,
+        legs: pd.DataFrame,
+        weather: pd.DataFrame | None,
+        start_min: float,
+        end_min: float,
+        airport_codes: list[str] | None = None,
+    ) -> AirportHourTable:
         """Airport state at the top of every hour in [start, end], computed with the same rules as leg rows."""
         df = normalise_legs(legs)
         codes = sorted(set(df["origin"].dropna().astype(str))) if airport_codes is None else list(airport_codes)
         start = np.floor(start_min / 60) * 60
         hours = int(max(np.floor(end_min / 60) * 60 - start, 0) // 60) + 1
         hour_t = start + 60 * np.arange(hours)
-        ap_index = AirportIndex(df["origin"].to_numpy(dtype=object), to_minutes(df["sched_dep"]),
-                                to_minutes(df["act_dep"]), df["dep_delay"].to_numpy(dtype=float))
+        ap_index = AirportIndex(
+            df["origin"].to_numpy(dtype=object),
+            to_minutes(df["sched_dep"]),
+            to_minutes(df["act_dep"]),
+            df["dep_delay"].to_numpy(dtype=float),
+        )
         wx_index = WeatherIndex(normalise_weather(weather))
         values = np.zeros((len(codes), hours, len(AIRPORT_NUMERIC)), dtype=np.float32)
         for i, code in enumerate(codes):
@@ -355,8 +427,9 @@ class FeatureEncoder:
         return AirportHourTable(codes, float(start), hours, values)
 
     # ---- fitting and matrices -----------------------------------------------------------------------------
-    def fit(self, frame: pd.DataFrame, table: AirportHourTable | None = None,
-            max_categories: int = 30) -> FeatureEncoder:
+    def fit(
+        self, frame: pd.DataFrame, table: AirportHourTable | None = None, max_categories: int = 30
+    ) -> FeatureEncoder:
         self.carriers = list(frame["carrier"].astype(str).value_counts().index[:max_categories])
         self.origins = list(frame["origin"].astype(str).value_counts().index[:max_categories])
         for col in LEG_NUMERIC:
@@ -372,8 +445,13 @@ class FeatureEncoder:
         return self
 
     def feature_names(self) -> list[str]:
-        return [*LEG_NUMERIC, *(f"carrier={c}" for c in self.carriers), "carrier=other",
-                *(f"origin={o}" for o in self.origins), "origin=other"]
+        return [
+            *LEG_NUMERIC,
+            *(f"carrier={c}" for c in self.carriers),
+            "carrier=other",
+            *(f"origin={o}" for o in self.origins),
+            "origin=other",
+        ]
 
     def _one_hot(self, values: pd.Series, levels: list[str]) -> np.ndarray:
         pos = {v: i for i, v in enumerate(levels)}
@@ -385,8 +463,9 @@ class FeatureEncoder:
     def tabular(self, frame: pd.DataFrame) -> np.ndarray:
         """Raw features (missing kept as NaN) for the gradient-boosting baseline."""
         num = frame[LEG_NUMERIC].to_numpy(dtype=np.float32)
-        return np.hstack([num, self._one_hot(frame["carrier"], self.carriers),
-                          self._one_hot(frame["origin"], self.origins)])
+        return np.hstack(
+            [num, self._one_hot(frame["carrier"], self.carriers), self._one_hot(frame["origin"], self.origins)]
+        )
 
     def matrix(self, frame: pd.DataFrame) -> np.ndarray:
         """Standardised features with missing values at the training mean, for the graph network."""
@@ -397,8 +476,9 @@ class FeatureEncoder:
         std = np.array([self.std[c] for c in LEG_NUMERIC])
         z = np.nan_to_num((num - mean) / std, nan=0.0)
         z = np.clip(z, -10, 10).astype(np.float32)
-        return np.hstack([z, self._one_hot(frame["carrier"], self.carriers),
-                          self._one_hot(frame["origin"], self.origins)])
+        return np.hstack(
+            [z, self._one_hot(frame["carrier"], self.carriers), self._one_hot(frame["origin"], self.origins)]
+        )
 
     def airport_matrix(self, seq: np.ndarray) -> np.ndarray:
         if not self.ah_mean:
@@ -407,8 +487,15 @@ class FeatureEncoder:
         return np.clip(z, -10, 10).astype(np.float32)
 
     def to_dict(self) -> dict:
-        return {"carriers": self.carriers, "origins": self.origins, "mean": self.mean, "std": self.std,
-                "ah_mean": self.ah_mean, "ah_std": self.ah_std, "min_turn": self.min_turn}
+        return {
+            "carriers": self.carriers,
+            "origins": self.origins,
+            "mean": self.mean,
+            "std": self.std,
+            "ah_mean": self.ah_mean,
+            "ah_std": self.ah_std,
+            "min_turn": self.min_turn,
+        }
 
     @classmethod
     def from_dict(cls, d: dict) -> FeatureEncoder:

@@ -11,6 +11,7 @@ with Retry-After.
 
     RATE_LIMIT_RPS=0 (off) RATE_LIMIT_BURST=2*RPS   SHED_MAX_CONCURRENCY  SHED_LOW_SHARE=0.5  SHED_RETRY_AFTER_S=1
 """
+
 from __future__ import annotations
 
 import enum
@@ -68,8 +69,9 @@ class RateLimitMiddleware:
         await self.app(scope, receive, send_with_headers)
 
 
-def limiter_from_env(service: str, metrics: Metrics | None = None,
-                     env: dict[str, str] | None = None) -> RateLimiter | None:
+def limiter_from_env(
+    service: str, metrics: Metrics | None = None, env: dict[str, str] | None = None
+) -> RateLimiter | None:
     """RATE_LIMIT_RPS > 0 turns the caller limit on (burst RATE_LIMIT_BURST, default twice the rate)."""
     env = dict(os.environ) if env is None else env
     rate = float(env.get("RATE_LIMIT_RPS", "0") or 0)
@@ -113,8 +115,14 @@ class PriorityRules:
 
 
 class LoadShedder:
-    def __init__(self, name: str, max_concurrent: int, low_share: float = 0.5, retry_after_s: int = 1,
-                 metrics: Metrics | None = None) -> None:
+    def __init__(
+        self,
+        name: str,
+        max_concurrent: int,
+        low_share: float = 0.5,
+        retry_after_s: int = 1,
+        metrics: Metrics | None = None,
+    ) -> None:
         if max_concurrent < 1:
             raise ValueError("max_concurrent must be at least 1")
         if not 0.0 < low_share <= 1.0:
@@ -148,8 +156,13 @@ class LoadShedder:
                 self.metrics.set("http_in_flight", self.in_flight)
 
     def snapshot(self) -> dict[str, Any]:
-        return {"name": self.name, "in_flight": self.in_flight, "max_concurrent": self.max_concurrent,
-                "low_limit": self.low_limit, "shed": dict(self.shed)}
+        return {
+            "name": self.name,
+            "in_flight": self.in_flight,
+            "max_concurrent": self.max_concurrent,
+            "low_limit": self.low_limit,
+            "shed": dict(self.shed),
+        }
 
 
 class LoadSheddingMiddleware:
@@ -165,8 +178,12 @@ class LoadSheddingMiddleware:
             return
         priority = self.rules.classify(scope.get("method", "GET"), path)
         if not self.shedder.admit(priority):
-            await _send_json(send, 503, {"detail": "overloaded: request shed", "priority": priority.name},
-                             {"Retry-After": str(self.shedder.retry_after_s)})
+            await _send_json(
+                send,
+                503,
+                {"detail": "overloaded: request shed", "priority": priority.name},
+                {"Retry-After": str(self.shedder.retry_after_s)},
+            )
             return
         try:
             await self.app(scope, receive, send)
@@ -174,12 +191,18 @@ class LoadSheddingMiddleware:
             self.shedder.release()
 
 
-def shedder_from_env(service: str, default_max: int, metrics: Metrics | None = None,
-                     env: dict[str, str] | None = None) -> LoadShedder | None:
+def shedder_from_env(
+    service: str, default_max: int, metrics: Metrics | None = None, env: dict[str, str] | None = None
+) -> LoadShedder | None:
     """SHED_MAX_CONCURRENCY (default `default_max`; 0 turns shedding off), SHED_LOW_SHARE, SHED_RETRY_AFTER_S."""
     env = dict(os.environ) if env is None else env
     limit = int(env.get("SHED_MAX_CONCURRENCY", "") or default_max)
     if limit <= 0:
         return None
-    return LoadShedder(service, limit, low_share=float(env.get("SHED_LOW_SHARE", "") or 0.5),
-                       retry_after_s=int(env.get("SHED_RETRY_AFTER_S", "") or 1), metrics=metrics)
+    return LoadShedder(
+        service,
+        limit,
+        low_share=float(env.get("SHED_LOW_SHARE", "") or 0.5),
+        retry_after_s=int(env.get("SHED_RETRY_AFTER_S", "") or 1),
+        metrics=metrics,
+    )

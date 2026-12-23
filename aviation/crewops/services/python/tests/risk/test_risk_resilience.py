@@ -1,5 +1,6 @@
 # Author: Animesh Kumar Dubey
 """Redis down: the risk event still goes out, the board is reported stale, and reads answer 503, not 500."""
+
 from fastapi.testclient import TestClient
 
 from crewops.common.bus import MemoryBus
@@ -39,7 +40,8 @@ def test_redis_down_publishes_event_and_marks_board_stale(engine, forecast):
     assert p.redis.breaker.state is BreakerState.OPEN
     assert client.get("/health/breakers").json()["breakers"][0]["name"] == "redis-risk-board"
     samples = p.metrics.registry.get_sample_value(
-        "crewops_events_total", {"service": "risk-engine", "topic": "risk.items.v1", "outcome": "board_write_failed"})
+        "crewops_events_total", {"service": "risk-engine", "topic": "risk.items.v1", "outcome": "board_write_failed"}
+    )
     assert samples == 4
     redis.down = False
     p.redis.breaker.reset()
@@ -54,3 +56,20 @@ def test_build_parts_and_default_factory(fake_redis, monkeypatch):
     assert engine.n_paths == 100 and publisher.redis.client is fake_redis
     app = build_default()
     assert TestClient(app).get("/health/breakers").json()["breakers"][0]["name"] == "redis-risk-board"
+
+
+def test_forecast_is_kept_only_when_the_board_went_out_and_redis_is_there(engine, forecast, fake_redis):
+    from crewops.common.bus import envelope
+    from crewops.risk.service import RiskService, forecast_key
+
+    forecast = envelope(forecast)
+    bus = MemoryBus()
+    no_redis = RiskService(engine, pub.RiskPublisher(bus, None, seed=1))
+    out = no_redis.handle_forecast(forecast)
+    assert out["published"] is True and len(bus.messages["risk.items.v1"]) == 1
+
+    late = RiskService(engine, pub.RiskPublisher(bus, fake_redis, budget_s=0.0, seed=1))
+    out = late.handle_forecast(forecast)
+    assert out["published"] is False and late.publisher.stale
+    assert fake_redis.get(forecast_key(out["run_id"])) is None  # nothing for the solver to read
+    assert len(bus.messages["risk.items.v1"]) == 1  # the late run was not announced

@@ -1,5 +1,6 @@
 # Author: Animesh Kumar Dubey
 """Circuit breaker, bulkhead, retry, timeout, rate limiter and their composition."""
+
 import asyncio
 import random
 import threading
@@ -54,8 +55,9 @@ def ok():
 
 
 def gauge(metrics: Metrics, name: str) -> float:
-    return metrics.registry.get_sample_value("crewops_circuit_breaker_state",
-                                             {"service": metrics.service, "breaker": name})
+    return metrics.registry.get_sample_value(
+        "crewops_circuit_breaker_state", {"service": metrics.service, "breaker": name}
+    )
 
 
 # Circuit breaker ----------------------------------------------------------------------------------------------
@@ -74,16 +76,21 @@ def test_breaker_opens_after_consecutive_failures_and_rejects_fast():
     assert time.perf_counter() - started < 0.05 and calls == []
     assert err.value.retry_in == pytest.approx(10) and "open" in str(err.value)
     assert breaker.rejected == 1
-    assert metrics.registry.get_sample_value("crewops_resilience_rejected_total",
-                                             {"service": "t", "guard": "breaker", "name": "svc"}) == 1
+    assert (
+        metrics.registry.get_sample_value(
+            "crewops_resilience_rejected_total", {"service": "t", "guard": "breaker", "name": "svc"}
+        )
+        == 1
+    )
     snap = breaker.snapshot()
     assert snap["state"] == "OPEN" and snap["retry_in_s"] == 10 and "Boom" in snap["last_error"]
 
 
 def test_breaker_half_open_after_cool_down_then_closes_on_success():
     clock, metrics = Clock(), Metrics("t")
-    breaker = CircuitBreaker("svc", failure_threshold=1, reset_timeout=5, success_threshold=2, clock=clock,
-                             metrics=metrics)
+    breaker = CircuitBreaker(
+        "svc", failure_threshold=1, reset_timeout=5, success_threshold=2, clock=clock, metrics=metrics
+    )
     with pytest.raises(Boom):
         breaker.call(fail)
     clock.advance(4.9)
@@ -226,8 +233,12 @@ def test_bulkhead_rejects_when_full_sync():
         t.join()
     assert results == ["done", "done"] and bulkhead.in_flight == 0 and bulkhead.call(ok) == "ok"
     assert bulkhead.snapshot() == {"name": "db", "in_flight": 0, "max_concurrent": 2, "rejected": 1}
-    assert metrics.registry.get_sample_value("crewops_resilience_rejected_total",
-                                             {"service": "t", "guard": "bulkhead", "name": "db"}) == 1
+    assert (
+        metrics.registry.get_sample_value(
+            "crewops_resilience_rejected_total", {"service": "t", "guard": "bulkhead", "name": "db"}
+        )
+        == 1
+    )
 
 
 def test_bulkhead_waits_for_a_slot_within_max_wait():
@@ -275,8 +286,7 @@ def test_bulkhead_async_waits_and_decorates():
 # Retry --------------------------------------------------------------------------------------------------------
 def test_retry_respects_max_attempts_and_reraises_last_error():
     sleeps, calls, metrics = [], [], Metrics("t")
-    retry = Retry(max_attempts=3, base_delay=1, sleep=sleeps.append, rng=random.Random(1), metrics=metrics,
-                  name="api")
+    retry = Retry(max_attempts=3, base_delay=1, sleep=sleeps.append, rng=random.Random(1), metrics=metrics, name="api")
 
     def always():
         calls.append(1)
@@ -319,8 +329,9 @@ def test_retry_if_predicate_and_eventual_success():
             raise reply
         return reply
 
-    retry = Retry(max_attempts=3, retry_on=(), retry_if=lambda e: isinstance(e, OSError | TimeoutError),
-                  sleep=lambda s: None)
+    retry = Retry(
+        max_attempts=3, retry_on=(), retry_if=lambda e: isinstance(e, OSError | TimeoutError), sleep=lambda s: None
+    )
     assert retry.call(flaky) == "fine"
 
 
@@ -436,8 +447,12 @@ def test_policy_retries_until_breaker_opens_then_stops():
         calls.append(1)
         raise Boom("down")
 
-    policy = Policy(breaker=breaker, bulkhead=Bulkhead("api", 2), retry=Retry(max_attempts=5, sleep=lambda s: None),
-                    timeout=Timeout(1.0, "api"))
+    policy = Policy(
+        breaker=breaker,
+        bulkhead=Bulkhead("api", 2),
+        retry=Retry(max_attempts=5, sleep=lambda s: None),
+        timeout=Timeout(1.0, "api"),
+    )
     with pytest.raises(CircuitOpenError):
         policy.call(down)
     assert len(calls) == 2  # third attempt refused by the open breaker, which is not retried
@@ -452,8 +467,12 @@ def test_policy_retries_until_breaker_opens_then_stops():
 
 def test_policy_async():
     breaker = CircuitBreaker("api", failure_threshold=1)
-    policy = Policy(breaker=breaker, bulkhead=Bulkhead("api", 1), timeout=Timeout(1.0, "api"),
-                    retry=Retry(max_attempts=2, async_sleep=_no_sleep))
+    policy = Policy(
+        breaker=breaker,
+        bulkhead=Bulkhead("api", 1),
+        timeout=Timeout(1.0, "api"),
+        retry=Retry(max_attempts=2, async_sleep=_no_sleep),
+    )
 
     async def answer(x):
         return x * 3
@@ -502,8 +521,12 @@ def test_guarded_client_degrades_and_short_circuits():
     with pytest.raises(CircuitOpenError):
         guarded.get("k")
     assert guarded.degraded == 2
-    assert metrics.registry.get_sample_value("crewops_events_total",
-                                             {"service": "t", "topic": "redis-test.get", "outcome": "degraded"}) == 2
+    assert (
+        metrics.registry.get_sample_value(
+            "crewops_events_total", {"service": "t", "topic": "redis-test.get", "outcome": "degraded"}
+        )
+        == 2
+    )
     plain = GuardedClient(store, CircuitBreaker("no-metrics"))
     assert plain.safe("get", "k") is None
 
@@ -529,7 +552,14 @@ def test_health_breakers_endpoint():
     assert body["status"] == "DEGRADED" and body["breakers"][0]["state"] == "OPEN"
     assert client.get("/health/ready").status_code == 200  # an open breaker never fails readiness
     assert 'crewops_circuit_breaker_state{breaker="llm",service="svc"} 1.0' in client.get("/metrics").text
-    assert TestClient(base_app("x", Metrics("x"))).get("/health/breakers").json() == {"status": "UP",
-                                                                                     "breakers": []}
+    assert TestClient(base_app("x", Metrics("x"))).get("/health/breakers").json() == {"status": "UP", "breakers": []}
     single = TestClient(base_app("y", Metrics("y"), breakers=breaker)).get("/health/breakers").json()
     assert single["breakers"][0]["name"] == "llm"
+
+
+def test_rate_limiter_rejects_without_metrics():
+    limiter = RateLimiter("bare", rate=1.0, burst=1, max_wait=0.0, clock=lambda: 0.0)
+    limiter.acquire()
+    with pytest.raises(RateLimitedError):
+        limiter.acquire()
+    assert limiter.rejected == 1 and limiter.retry_after() == 1

@@ -3,6 +3,7 @@
 It is BTS on-time data with tail numbers plus hourly airport weather, packaged on PyPI. Local
 times are converted to UTC with each airport's time zone.
 """
+
 # Author: Animesh Kumar Dubey
 import importlib.util
 from datetime import timedelta
@@ -44,7 +45,9 @@ def frame_to_legs(df: pd.DataFrame) -> pd.DataFrame:
     """Rows with year, month, day, sched_dep_time, sched_arr_time (local HHMM), delays, carrier, flight,
     tailnum, origin and dest become legs with UTC times."""
     df = df.dropna(subset=["tailnum", "dep_delay", "arr_delay"])
-    df = df[df["dest"].map(airports.known) & df["origin"].map(airports.known)].copy()
+    # astype(bool): on an empty frame map() keeps the string dtype, and "&" of two string columns fails.
+    known = df["dest"].map(airports.known).astype(bool) & df["origin"].map(airports.known).astype(bool)
+    df = df[known].copy()
     date = pd.to_datetime(dict(year=df.year, month=df.month, day=df.day))
     df["sched_dep"] = _local(date, df.sched_dep_time, df.origin.map(lambda a: airports.info(a)["tz"]))
     arr = _local(date, df.sched_arr_time, df.dest.map(lambda a: airports.info(a)["tz"]))
@@ -56,8 +59,9 @@ def frame_to_legs(df: pd.DataFrame) -> pd.DataFrame:
     df["service_date"] = date.loc[df.index].dt.date
     df["tail_no"] = df["tailnum"]
     df["flight_no"] = df["carrier"] + df["flight"].astype(str)
-    df["leg_id"] = (df["carrier"] + df["flight"].astype(str) + "-" + df["origin"] + "-"
-                    + df["sched_dep"].dt.strftime("%Y%m%dT%H%M"))
+    df["leg_id"] = (
+        df["carrier"] + df["flight"].astype(str) + "-" + df["origin"] + "-" + df["sched_dep"].dt.strftime("%Y%m%dT%H%M")
+    )
     df = df.drop_duplicates("leg_id")
     return df[LEG_COLUMNS].sort_values("sched_dep").reset_index(drop=True)
 
@@ -65,8 +69,9 @@ def frame_to_legs(df: pd.DataFrame) -> pd.DataFrame:
 def load_weather() -> pd.DataFrame:
     w = pd.read_csv(_data("weather.csv"))
     stamp = pd.to_datetime(dict(year=w.year, month=w.month, day=w.day, hour=w.hour))
-    w["observed_at"] = stamp.dt.tz_localize("America/New_York", ambiguous="NaT",
-                                            nonexistent="shift_forward").dt.tz_convert("UTC")
+    w["observed_at"] = stamp.dt.tz_localize(
+        "America/New_York", ambiguous="NaT", nonexistent="shift_forward"
+    ).dt.tz_convert("UTC")
     w = w.dropna(subset=["observed_at"])
     w["station"] = w["origin"]
     w["temp_c"] = (w["temp"] - 32) * 5 / 9

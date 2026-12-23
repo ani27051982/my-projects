@@ -5,6 +5,7 @@ Every service that reads the bus builds its consumers with `kafka_consumers` (no
 unset, so tests and local runs without a broker stay HTTP-only), starts them in `consumer_lifespan`, and folds
 `runners_ready` into its readiness probe, so a pod whose consumer has died is taken out of service.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -42,9 +43,18 @@ class ConsumerRunner:
     """Runs one consumer on a daemon thread and restarts it with back-off when it fails. Counts what it handles,
     so /state and the readiness probe can tell a live consumer from a dead one."""
 
-    def __init__(self, name: str, group: str, topics: Iterable[str], handle: Handle, consume: ConsumeFn,
-                 bootstrap: str = "", metrics: Metrics | None = None, restart_s: float = 5.0,
-                 options: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        name: str,
+        group: str,
+        topics: Iterable[str],
+        handle: Handle,
+        consume: ConsumeFn,
+        bootstrap: str = "",
+        metrics: Metrics | None = None,
+        restart_s: float = 5.0,
+        options: dict[str, Any] | None = None,
+    ) -> None:
         self.name, self.group, self.topics = name, group, list(topics)
         self.handle_fn, self.consume = handle, consume
         self.bootstrap = bootstrap
@@ -89,8 +99,9 @@ class ConsumerRunner:
         try:
             while not self._stop.is_set():
                 try:
-                    self.consume(self.bootstrap, self.group, self.topics, self.handle, stop=self._stop.is_set,
-                                 **self.options)
+                    self.consume(
+                        self.bootstrap, self.group, self.topics, self.handle, stop=self._stop.is_set, **self.options
+                    )
                     if self._stop.is_set():
                         break
                     raise RuntimeError("consumer returned before it was stopped")
@@ -109,18 +120,30 @@ class ConsumerRunner:
             self._thread.join(timeout)
 
     def status(self) -> dict[str, Any]:
-        return {"name": self.name, "group": self.group, "topics": self.topics, "alive": self.alive,
-                "handled": self.handled, "failed": self.failed, "restarts": self.restarts,
-                "last_error": self.last_error, "last_at": self.last_at}
+        return {
+            "name": self.name,
+            "group": self.group,
+            "topics": self.topics,
+            "alive": self.alive,
+            "handled": self.handled,
+            "failed": self.failed,
+            "restarts": self.restarts,
+            "last_error": self.last_error,
+            "last_at": self.last_at,
+        }
 
 
 def runners_ready(runners: Iterable[ConsumerRunner]) -> bool:
     return all(r.alive for r in runners)
 
 
-def kafka_consumers(service: str, specs: list[tuple[str, str, list[str], Handle, dict[str, Any]]],
-                    metrics: Metrics | None = None, env: dict[str, str] | None = None,
-                    consume: ConsumeFn | None = None) -> list[ConsumerRunner]:
+def kafka_consumers(
+    service: str,
+    specs: list[tuple[str, str, list[str], Handle, dict[str, Any]]],
+    metrics: Metrics | None = None,
+    env: dict[str, str] | None = None,
+    consume: ConsumeFn | None = None,
+) -> list[ConsumerRunner]:
     """One runner per (name, group, topics, handle, options) when KAFKA_BOOTSTRAP is set; [] otherwise.
     Failed messages go to <topic>.dlq through a producer on the same broker."""
     env = dict(os.environ) if env is None else env
@@ -132,8 +155,10 @@ def kafka_consumers(service: str, specs: list[tuple[str, str, list[str], Handle,
 
         dlq = KafkaBus(bootstrap)
         consume = _with_dlq(consume_forever, dlq)
-    return [ConsumerRunner(name, group, topics, handle, consume, bootstrap, metrics, options=options)
-            for name, group, topics, handle, options in specs]
+    return [
+        ConsumerRunner(name, group, topics, handle, consume, bootstrap, metrics, options=options)
+        for name, group, topics, handle, options in specs
+    ]
 
 
 def _with_dlq(consume: ConsumeFn, dlq: Any) -> ConsumeFn:  # pragma: no cover - wiring
@@ -144,8 +169,9 @@ def _with_dlq(consume: ConsumeFn, dlq: Any) -> ConsumeFn:  # pragma: no cover - 
     return run
 
 
-def consumer_lifespan(runners: list[ConsumerRunner], on_start: Callable[[], None] | None = None,
-                      on_stop: Callable[[], None] | None = None) -> Any:
+def consumer_lifespan(
+    runners: list[ConsumerRunner], on_start: Callable[[], None] | None = None, on_stop: Callable[[], None] | None = None
+) -> Any:
     """An app lifespan that starts the runners (and `on_start`) and stops them on shutdown."""
 
     @contextlib.asynccontextmanager
@@ -170,9 +196,16 @@ class Debouncer:
     background thread calls it every `tick_s`. A failing action is logged and counted; the key is dropped, so
     the next event offers it again."""
 
-    def __init__(self, name: str, action: Callable[[str, Any], Any], quiet_s: float = 5.0, max_wait_s: float = 30.0,
-                 clock: Callable[[], float] = time.monotonic, metrics: Metrics | None = None,
-                 tick_s: float = 0.5) -> None:
+    def __init__(
+        self,
+        name: str,
+        action: Callable[[str, Any], Any],
+        quiet_s: float = 5.0,
+        max_wait_s: float = 30.0,
+        clock: Callable[[], float] = time.monotonic,
+        metrics: Metrics | None = None,
+        tick_s: float = 0.5,
+    ) -> None:
         self.name, self.action = name, action
         self.quiet_s, self.max_wait_s = quiet_s, max_wait_s
         self.clock = clock
@@ -201,8 +234,11 @@ class Debouncer:
     def _due(self, force: bool) -> list[tuple[str, Any]]:
         now = self.clock()
         with self._lock:
-            keys = [k for k, (_, first, last) in self._pending.items()
-                    if force or now - last >= self.quiet_s or now - first >= self.max_wait_s]
+            keys = [
+                k
+                for k, (_, first, last) in self._pending.items()
+                if force or now - last >= self.quiet_s or now - first >= self.max_wait_s
+            ]
             return [(k, self._pending.pop(k)[0]) for k in keys]
 
     def flush(self, force: bool = False) -> list[Any]:
@@ -239,5 +275,12 @@ class Debouncer:
             self._thread.join(timeout)
 
     def status(self) -> dict[str, Any]:
-        return {"pending": self.pending, "offers": self.offers, "runs": self.runs, "failures": self.failures,
-                "last_error": self.last_error, "quiet_s": self.quiet_s, "max_wait_s": self.max_wait_s}
+        return {
+            "pending": self.pending,
+            "offers": self.offers,
+            "runs": self.runs,
+            "failures": self.failures,
+            "last_error": self.last_error,
+            "quiet_s": self.quiet_s,
+            "max_wait_s": self.max_wait_s,
+        }

@@ -1,5 +1,6 @@
 # Author: Animesh Kumar Dubey
 """briefing-service's consumer: facts from the bus, one briefing per shift after a burst, the wiring and readiness."""
+
 from __future__ import annotations
 
 import time
@@ -23,14 +24,17 @@ def _service(fake_db):
     return BriefingService(BriefingWriter(StandInLlm()), BriefingStore(fake_db), bus=bus), bus
 
 
-@pytest.mark.parametrize(("at", "shift"), [
-    (datetime(2026, 12, 23, 6, 0, tzinfo=UTC), "ops-20261223-AM"),
-    (datetime(2026, 12, 23, 13, 59, tzinfo=UTC), "ops-20261223-AM"),
-    (datetime(2026, 12, 23, 14, 0, tzinfo=UTC), "ops-20261223-PM"),
-    (datetime(2026, 12, 23, 22, 30, tzinfo=UTC), "ops-20261223-NT"),
-    (datetime(2026, 12, 24, 3, 0, tzinfo=UTC), "ops-20261223-NT"),
-    (datetime(2026, 12, 23, 15, 0), "ops-20261223-PM"),
-])
+@pytest.mark.parametrize(
+    ("at", "shift"),
+    [
+        (datetime(2026, 12, 23, 6, 0, tzinfo=UTC), "ops-20261223-AM"),
+        (datetime(2026, 12, 23, 13, 59, tzinfo=UTC), "ops-20261223-AM"),
+        (datetime(2026, 12, 23, 14, 0, tzinfo=UTC), "ops-20261223-PM"),
+        (datetime(2026, 12, 23, 22, 30, tzinfo=UTC), "ops-20261223-NT"),
+        (datetime(2026, 12, 24, 3, 0, tzinfo=UTC), "ops-20261223-NT"),
+        (datetime(2026, 12, 23, 15, 0), "ops-20261223-PM"),
+    ],
+)
 def test_shift_bands(at, shift):
     assert ba.shift_of(at) == shift
 
@@ -65,8 +69,9 @@ def test_consumer_wiring_readiness_and_state(fake_db):
         while not stop():
             time.sleep(0.01)
 
-    consumer, runners = ba.build_consumer(service, {"KAFKA_BOOTSTRAP": "k:9092", "BRIEFING_DEBOUNCE_S": "0.05",
-                                                    "BRIEFING_SHIFT_PREFIX": "e2e"}, consume)
+    consumer, runners = ba.build_consumer(
+        service, {"KAFKA_BOOTSTRAP": "k:9092", "BRIEFING_DEBOUNCE_S": "0.05", "BRIEFING_SHIFT_PREFIX": "e2e"}, consume
+    )
     with TestClient(ba.create_app(service, consumer=consumer, consumers=runners)) as client:
         deadline = time.monotonic() + 10
         while not bus.messages["briefing.ready.v1"] and time.monotonic() < deadline:
@@ -76,8 +81,9 @@ def test_consumer_wiring_readiness_and_state(fake_db):
         assert state["last"]["shift_id"].startswith("e2e-") and state["current_shift"].startswith("e2e-")
         shift = state["last"]["shift_id"]
         assert client.get("/briefings", params={"shift_id": shift}).json()[0]["version"] == 1
-    assert seen == [("briefing-service", ["risk.items.v1", "recovery.options.v1", "notam.parsed.v1",
-                                          "wx.observation.v1"])]
+    assert seen == [
+        ("briefing-service", ["risk.items.v1", "recovery.options.v1", "notam.parsed.v1", "wx.observation.v1"])
+    ]
     _, none = ba.build_consumer(service, {})
     assert none == []
     assert TestClient(ba.create_app(service)).get("/briefings/consumer").status_code == 404

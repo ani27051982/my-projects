@@ -1,4 +1,5 @@
 """The delay-forecaster FastAPI service."""
+
 # Author: Animesh Kumar Dubey
 import pandas as pd
 from fastapi.testclient import TestClient
@@ -17,8 +18,12 @@ def test_service_with_model_and_shadow(bundle_dir, request_body):
     client = TestClient(create_app(bus=bus, forecaster=service))
     assert client.get("/health/ready").status_code == 200
     info = client.get("/model").json()
-    assert info == {"ready": True, "model_version": "delay-gnn-test", "baseline": False,
-                    "shadow_version": "delay-gnn-test"}
+    assert info == {
+        "ready": True,
+        "model_version": "delay-gnn-test",
+        "baseline": False,
+        "shadow_version": "delay-gnn-test",
+    }
     resp = client.post("/forecast", json=body)
     assert resp.status_code == 200
     out = resp.json()

@@ -602,7 +602,7 @@ Each pattern was checked against the build on 23 December 2026 and kept only whe
 
 ## Build results
 
-The graph model clearly beats the propagation baseline and ties gradient boosting; all tests pass with 97% or more line coverage in every part. Every number below was measured on the build machine.
+The graph model clearly beats the propagation baseline and ties gradient boosting; all tests pass with more than 99% line coverage in every part. Every number below was measured on the build machine.
 
 **Delay forecast** on nycflights13 (2013 New York departures, CC0), test months Nov–Dec 2013 that no choice used. The target is departure delay; pinball loss is the mean over p10, p50 and p90, in minutes.
 
@@ -622,8 +622,8 @@ Against propagation the graph model is better by 1.20 minutes (95% interval −1
 
 | Part | Tests | Line coverage |
 | --- | --- | --- |
-| Java: Spring Boot 4.2.1, Java 25, Spring Cloud 2026.0.1, Gateway 5.1.1, Resilience4j 2.4.0 | 227, 0 failures | crewops-common 97.5%, roster-service 99.1%, crew-ops-api 98.7%, notification-service 99.1%, api-gateway 98.5% |
-| Python 3.13 | 313 passed, 1 skipped (the real-LLM test, CI only) | 98.9% total, lowest package 97.4% |
+| Java: Spring Boot 4.2.1, Java 25, Spring Cloud 2026.0.1, Gateway 5.1.1, Resilience4j 2.4.0 | 262, 0 failures | 100% in every module |
+| Python 3.13 | 408 passed, plus the real-LLM test that runs in CI only | 100% in every package (99.95% with branches) |
 | Console | 57 | 99.8%; production build OK |
 
 - **Run on the build machine:** the tests above; the Toxiproxy failure tests (6 Java, 5 Python) with `shopify/toxiproxy:2.1.4`; Compose config for every profile; the infrastructure and logging containers healthy; a log line found in Loki by `trace_id`; a test alert delivered to Mailpit.
@@ -633,7 +633,7 @@ Against propagation the graph model is better by 1.20 minutes (95% interval −1
 
 ## Testing
 
-CI runs every layer below on each push, and the build fails below 90% line coverage in Java and in Python, as in your other projects.
+CI runs every layer below on each push, and the build fails below 99% line coverage in every Java module, in Python and in the console.
 
 | Layer | Java | Python | What it proves |
 | --- | --- | --- | --- |

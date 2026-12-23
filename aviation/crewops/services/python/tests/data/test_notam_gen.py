@@ -40,3 +40,16 @@ def test_jsonl_round_trip(tmp_path):
 def test_committed_labelled_set_matches_the_generator():
     path = project_root() / "ml" / "data" / "notams-300.jsonl"
     assert read_jsonl(path) == generate(300, 7)
+
+
+def test_q_line_position_rounds_minutes_and_hemispheres(monkeypatch):
+    from crewops.data import notam_gen
+
+    fake = {
+        "KEDG": {"lat": "33.99999", "lon": "-84.99999"},  # 59.9994' rounds up to the next whole degree
+        "YSYD": {"lat": "-33.5", "lon": "151.25"},
+    }
+    monkeypatch.setattr(notam_gen, "_icao_db", lambda: fake)
+    assert notam_gen._coords("KEDG") == "3400N08500W"
+    assert notam_gen._coords("YSYD") == "3330S15115E"
+    assert notam_gen._coords("ZZZZ") == "0000N00000W"  # not in the database: a stand-in position

@@ -1,4 +1,5 @@
 """FeatureEncoder: hand-checked values, encodings, and the leakage guarantee."""
+
 # Author: Animesh Kumar Dubey
 import numpy as np
 import pandas as pd
@@ -53,14 +54,32 @@ def test_previous_leg_known_only_once_it_happened(hand_legs, hand_weather):
 
 
 def test_lower_bound_when_previous_leg_is_overdue():
-    legs = pd.DataFrame([
-        {"leg_id": "X1", "tail_no": "T", "carrier": "UA", "origin": "EWR", "dest": "EWR",
-         "sched_dep": "2013-01-02 10:00Z", "sched_arr": "2013-01-02 11:00Z",
-         "act_dep": "2013-01-02 13:30Z", "act_arr": "2013-01-02 14:30Z"},
-        {"leg_id": "X2", "tail_no": "T", "carrier": "UA", "origin": "EWR", "dest": "BOS",
-         "sched_dep": "2013-01-02 14:00Z", "sched_arr": "2013-01-02 15:00Z",
-         "act_dep": "2013-01-02 15:00Z", "act_arr": "2013-01-02 16:00Z"},
-    ])
+    legs = pd.DataFrame(
+        [
+            {
+                "leg_id": "X1",
+                "tail_no": "T",
+                "carrier": "UA",
+                "origin": "EWR",
+                "dest": "EWR",
+                "sched_dep": "2013-01-02 10:00Z",
+                "sched_arr": "2013-01-02 11:00Z",
+                "act_dep": "2013-01-02 13:30Z",
+                "act_arr": "2013-01-02 14:30Z",
+            },
+            {
+                "leg_id": "X2",
+                "tail_no": "T",
+                "carrier": "UA",
+                "origin": "EWR",
+                "dest": "BOS",
+                "sched_dep": "2013-01-02 14:00Z",
+                "sched_arr": "2013-01-02 15:00Z",
+                "act_dep": "2013-01-02 15:00Z",
+                "act_arr": "2013-01-02 16:00Z",
+            },
+        ]
+    )
     f = FeatureEncoder().leg_features(legs)
     r = row(f, "X2", 120)  # T = 12:00, X1 overdue by 120 min and not gone
     assert r.prev_dep_known == 0 and r.prev_dep_lb == 120
@@ -82,14 +101,32 @@ def test_lower_bound_when_previous_leg_is_overdue():
 
 
 def test_propagation_point_is_positive_on_a_tight_turn():
-    legs = pd.DataFrame([
-        {"leg_id": "Y1", "tail_no": "T", "carrier": "UA", "origin": "BOS", "dest": "EWR",
-         "sched_dep": "2013-01-02 08:00Z", "sched_arr": "2013-01-02 09:00Z",
-         "act_dep": "2013-01-02 09:30Z", "act_arr": "2013-01-02 10:30Z"},
-        {"leg_id": "Y2", "tail_no": "T", "carrier": "UA", "origin": "EWR", "dest": "ORD",
-         "sched_dep": "2013-01-02 13:00Z", "sched_arr": "2013-01-02 15:00Z",
-         "act_dep": "2013-01-02 13:10Z", "act_arr": "2013-01-02 15:00Z"},
-    ])
+    legs = pd.DataFrame(
+        [
+            {
+                "leg_id": "Y1",
+                "tail_no": "T",
+                "carrier": "UA",
+                "origin": "BOS",
+                "dest": "EWR",
+                "sched_dep": "2013-01-02 08:00Z",
+                "sched_arr": "2013-01-02 09:00Z",
+                "act_dep": "2013-01-02 09:30Z",
+                "act_arr": "2013-01-02 10:30Z",
+            },
+            {
+                "leg_id": "Y2",
+                "tail_no": "T",
+                "carrier": "UA",
+                "origin": "EWR",
+                "dest": "ORD",
+                "sched_dep": "2013-01-02 13:00Z",
+                "sched_arr": "2013-01-02 15:00Z",
+                "act_dep": "2013-01-02 13:10Z",
+                "act_arr": "2013-01-02 15:00Z",
+            },
+        ]
+    )
     f = FeatureEncoder(min_turn=40).leg_features(legs)
     r = row(f, "Y2", 120)  # T = 11:00, Y1 arrived 90 min late; gap 240, slack 200 -> 0
     assert r.prev_arr_delay == 90 and r.prop_point == 0
@@ -103,7 +140,11 @@ def test_propagation_point_is_positive_on_a_tight_turn():
     r = row(f, "Y2", 120)
     assert r.prev_arr_known == 1 and r.prop_point == 0  # early arrival
     legs.loc[0, ["sched_dep", "sched_arr", "act_dep", "act_arr"]] = [
-        "2013-01-02 05:00Z", "2013-01-02 06:00Z", "2013-01-02 06:30Z", "2013-01-02 07:30Z"]
+        "2013-01-02 05:00Z",
+        "2013-01-02 06:00Z",
+        "2013-01-02 06:30Z",
+        "2013-01-02 07:30Z",
+    ]
     f = FeatureEncoder(min_turn=40).leg_features(legs)
     r = row(f, "Y2", 120)  # 90 min late, gap 240 -> slack 200: still absorbed
     assert r.prop_point == 0
@@ -144,9 +185,12 @@ def test_origin_state_and_weather(hand_legs, hand_weather):
 
 
 def test_airport_index_counts_and_backlog():
-    idx = AirportIndex(np.array(["EWR", "EWR", "EWR", "JFK"], dtype=object),
-                       sched_min=np.array([0.0, 10.0, 20.0, 0.0]), act_min=np.array([5.0, np.nan, 50.0, 1.0]),
-                       dep_delay=np.array([5.0, np.nan, 30.0, 1.0]))
+    idx = AirportIndex(
+        np.array(["EWR", "EWR", "EWR", "JFK"], dtype=object),
+        sched_min=np.array([0.0, 10.0, 20.0, 0.0]),
+        act_min=np.array([5.0, np.nan, 50.0, 1.0]),
+        dep_delay=np.array([5.0, np.nan, 30.0, 1.0]),
+    )
     s = idx.state(np.array(["EWR", "EWR", "LGA"], dtype=object), np.array([30.0, 60.0, 30.0]))
     assert list(s["recent_count"]) == [1, 2, 0]
     assert list(s["recent_mean"]) == [5.0, 17.5, 0.0]
@@ -154,8 +198,9 @@ def test_airport_index_counts_and_backlog():
 
 
 def test_weather_index_staleness_and_empty():
-    w = pd.DataFrame({"station": ["EWR"], "observed_at": [pd.Timestamp("2013-01-01 00:00", tz="UTC")],
-                      "wind_kt": [950.0]})
+    w = pd.DataFrame(
+        {"station": ["EWR"], "observed_at": [pd.Timestamp("2013-01-01 00:00", tz="UTC")], "wind_kt": [950.0]}
+    )
     idx = WeatherIndex(w)
     t = to_minutes(pd.Series([pd.Timestamp("2013-01-01 01:00", tz="UTC"), pd.Timestamp("2013-01-01 06:00", tz="UTC")]))
     out = idx.at(np.array(["EWR", "EWR"], dtype=object), t)
@@ -174,8 +219,18 @@ def test_calendar_uses_local_time(hand_legs):
 
 
 def test_normalise_legs_fills_delays_and_dates():
-    legs = pd.DataFrame([{"leg_id": "Z", "origin": "EWR", "dest": "BOS", "sched_dep": "2013-01-02T10:00:00",
-                          "sched_arr": "2013-01-02T11:00:00", "act_dep": "2013-01-02T10:12:00"}])
+    legs = pd.DataFrame(
+        [
+            {
+                "leg_id": "Z",
+                "origin": "EWR",
+                "dest": "BOS",
+                "sched_dep": "2013-01-02T10:00:00",
+                "sched_arr": "2013-01-02T11:00:00",
+                "act_dep": "2013-01-02T10:12:00",
+            }
+        ]
+    )
     out = normalise_legs(legs)
     assert out.loc[0, "dep_delay"] == 12 and np.isnan(out.loc[0, "arr_delay"])
     assert str(out.loc[0, "service_date"]) == "2013-01-02"
@@ -221,8 +276,10 @@ def test_airport_hour_table_lookups(syn):
     start = to_minutes(legs.sched_dep).min()
     table = enc.airport_hours(legs, weather, start, start + 600)
     assert table.values.shape[2] == len(AIRPORT_NUMERIC) and table.hours == 11
-    flat = table.flat_index(np.array(["EWR", "EWR", "XXX", "EWR"], dtype=object),
-                            np.array([table.start_min, table.start_min + 120, table.start_min, table.start_min - 60]))
+    flat = table.flat_index(
+        np.array(["EWR", "EWR", "XXX", "EWR"], dtype=object),
+        np.array([table.start_min, table.start_min + 120, table.start_min, table.start_min - 60]),
+    )
     assert flat[2] == -1 and flat[3] == -1 and flat[1] - flat[0] == 2
     seq = table.sequences(np.array([flat[0], flat[1]]), 3)
     assert seq.shape == (2, 3, len(AIRPORT_NUMERIC))

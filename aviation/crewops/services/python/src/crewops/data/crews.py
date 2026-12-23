@@ -6,6 +6,7 @@ flies the same tail home the next morning. Captains and first officers are assig
 so that every duty passes crewops.common.rules against the crew's history, which is what makes the
 cumulative 168-hour and 672-hour limits matter. About 10% of crew members are reserves at the hubs.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -120,8 +121,11 @@ class CrewWorld:
         return [self.duty(r.leg_ids, self.pairings[r.pairing_id].deadhead) for r in self.duty_refs(crew_id)]
 
     def reserves(self, base: str | None = None, rank: str | None = None) -> list[str]:
-        return sorted(c.crew_id for c in self.crews.values() if c.is_reserve and (base is None or c.base == base)
-                      and (rank is None or c.rank == rank))
+        return sorted(
+            c.crew_id
+            for c in self.crews.values()
+            if c.is_reserve and (base is None or c.base == base) and (rank is None or c.rank == rank)
+        )
 
 
 def verify(world: CrewWorld) -> list[tuple[str, str, list[str]]]:
@@ -146,7 +150,7 @@ def verify(world: CrewWorld) -> list[tuple[str, str, list[str]]]:
 class _Chunk:
     tail: str
     legs: tuple[str, ...]
-    kind: str               # inbound | round | overnight
+    kind: str  # inbound | round | overnight
     dep: datetime
     arr: datetime
     prev: _Chunk | None = None
@@ -189,8 +193,11 @@ class _Builder:
 
     def fits(self, leg_ids: list[str] | tuple[str, ...], buffer: float) -> bool:
         d = self.duty(leg_ids)
-        return (d.fdp_hours <= self.rules.fdp_limit(d) - buffer + 1e-9
-                and d.flight_hours <= self.rules.flight_time_limit(d) - 0.25 + 1e-9 and d.segments <= 7)
+        return (
+            d.fdp_hours <= self.rules.fdp_limit(d) - buffer + 1e-9
+            and d.flight_hours <= self.rules.flight_time_limit(d) - 0.25 + 1e-9
+            and d.segments <= 7
+        )
 
     def draw_buffer(self) -> float:
         bands = self.config.buffer_bands
@@ -221,8 +228,13 @@ class _Builder:
                 else:
                     group, kind = [r], "overnight"
                 i += len(group)
-                ch = _Chunk(tail, tuple(g.leg_id for g in group), kind, group[0].sched_dep.to_pydatetime(),
-                            group[-1].sched_arr.to_pydatetime())
+                ch = _Chunk(
+                    tail,
+                    tuple(g.leg_id for g in group),
+                    kind,
+                    group[0].sched_dep.to_pydatetime(),
+                    group[-1].sched_arr.to_pydatetime(),
+                )
                 if out:
                     ch.prev, out[-1].next = out[-1], ch
                 out.append(ch)
@@ -369,8 +381,13 @@ class _Builder:
             for rank in RANKS:
                 chosen = None
                 cands = pool[(p.base, rank)]
-                ranked = sorted(cands, key=lambda c: flown[c][-1].release if flown[c] else datetime.min.replace(
-                    tzinfo=duties[0].report.tzinfo), reverse=True)
+                ranked = sorted(
+                    cands,
+                    key=lambda c: (
+                        flown[c][-1].release if flown[c] else datetime.min.replace(tzinfo=duties[0].report.tzinfo)
+                    ),
+                    reverse=True,
+                )
                 for c in ranked:
                     gap = 1 if len(rosters[c]) and self.pairings[rosters[c][-1]].days >= 3 else 0
                     if c in last_date and last_date[c] + timedelta(days=gap) >= p.dates[0]:
@@ -414,13 +431,27 @@ def build_world(network: Network, rules: RuleSet | None = None, config: CrewConf
     builder = _Builder(network, rules, config or CrewConfig())
     builder.build_pairings()
     crews, rosters, history = builder.assign()
-    return CrewWorld(rules, network.legs, crews, builder.pairings, rosters, history, builder.leg_objs,
-                     network.config.start, network.config.hubs)
+    return CrewWorld(
+        rules,
+        network.legs,
+        crews,
+        builder.pairings,
+        rosters,
+        history,
+        builder.leg_objs,
+        network.config.start,
+        network.config.hubs,
+    )
 
 
 def summary(world: CrewWorld) -> dict:
     flying = [c for c in world.crews.values() if not c.is_reserve]
     lengths = pd.Series([p.days for p in world.pairings.values()]).value_counts().sort_index()
-    return {"crew_members": len(world.crews), "flying": len(flying), "reserves": len(world.crews) - len(flying),
-            "pairings": len(world.pairings), "pairing_days": {int(k): int(v) for k, v in lengths.items()},
-            "duties": sum(p.days for p in world.pairings.values())}
+    return {
+        "crew_members": len(world.crews),
+        "flying": len(flying),
+        "reserves": len(world.crews) - len(flying),
+        "pairings": len(world.pairings),
+        "pairing_days": {int(k): int(v) for k, v in lengths.items()},
+        "duties": sum(p.days for p in world.pairings.values()),
+    }

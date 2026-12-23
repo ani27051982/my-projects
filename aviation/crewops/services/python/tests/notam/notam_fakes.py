@@ -2,6 +2,7 @@
 
 Integration tests run the same stores against a real MongoDB 8 in Testcontainers.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -65,8 +66,9 @@ class FakeCollection:
             new = {**query, **update.get("$setOnInsert", {}), **update.get("$set", {})}
             self.insert_one(new)
 
-    def find_one(self, query: dict[str, Any], projection: dict[str, int] | None = None,
-                 sort: list[tuple[str, int]] | None = None) -> dict[str, Any] | None:
+    def find_one(
+        self, query: dict[str, Any], projection: dict[str, int] | None = None, sort: list[tuple[str, int]] | None = None
+    ) -> dict[str, Any] | None:
         docs = list(self.find(query, projection))
         if sort:
             key, direction = sort[0]

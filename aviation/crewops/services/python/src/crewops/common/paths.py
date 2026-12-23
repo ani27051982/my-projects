@@ -1,4 +1,5 @@
 """Finds the project folders (contracts, rules) from anywhere inside the repository or image."""
+
 # Author: Animesh Kumar Dubey
 import os
 from pathlib import Path

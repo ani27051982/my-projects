@@ -4,6 +4,7 @@ optional local Hugging Face transformers model (Qwen2.5-0.5B-Instruct), loaded o
 Tested here only with the stand-in, directly and behind a local fake OpenAI-compatible server: no model could
 be downloaded on the build machine, so no real language model has been run against this code yet.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -65,7 +66,7 @@ def parse_json(content: str) -> dict[str, Any]:
         if start < 0 or end <= start:
             raise LlmError("reply holds no JSON object") from None
         try:
-            value = json.loads(content[start:end + 1])
+            value = json.loads(content[start : end + 1])
         except json.JSONDecodeError as exc:
             raise LlmError(f"reply is not valid JSON: {exc}") from None
     if not isinstance(value, dict):
@@ -98,12 +99,24 @@ class LlmClient:
     attributes of the pinned GenAI semantic conventions (crewops.common.genai); a no-op without an SDK.
     """
 
-    def __init__(self, base_url: str, model: str, timeout: float = 20.0, retries: int = 2, api_key: str | None = None,
-                 transport: httpx.BaseTransport | None = None, backoff: float = 0.5,
-                 sleep: Callable[[float], None] = time.sleep, jitter: str = "full",
-                 breaker: CircuitBreaker | None = None, bulkhead: Bulkhead | None = None,
-                 metrics: Metrics | None = None, rng: random.Random | None = None,
-                 telemetry: GenAiTelemetry | None = None, provider: str = "vllm") -> None:
+    def __init__(
+        self,
+        base_url: str,
+        model: str,
+        timeout: float = 20.0,
+        retries: int = 2,
+        api_key: str | None = None,
+        transport: httpx.BaseTransport | None = None,
+        backoff: float = 0.5,
+        sleep: Callable[[float], None] = time.sleep,
+        jitter: str = "full",
+        breaker: CircuitBreaker | None = None,
+        bulkhead: Bulkhead | None = None,
+        metrics: Metrics | None = None,
+        rng: random.Random | None = None,
+        telemetry: GenAiTelemetry | None = None,
+        provider: str = "vllm",
+    ) -> None:
         if not base_url:
             raise ValueError("LlmClient needs a base URL such as http://vllm:8000/v1")
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
@@ -112,10 +125,19 @@ class LlmClient:
         self.retries = retries
         self.backoff = backoff
         self.sleep = sleep
-        self.retry = Retry(max_attempts=retries + 1, base_delay=backoff, jitter=jitter, retry_on=(TransientLlmError,),
-                           name="llm", metrics=metrics, sleep=sleep, rng=rng or random.Random())
-        self.breaker = breaker or CircuitBreaker("llm", failure_threshold=5, reset_timeout=30.0,
-                                                 failure_on=(TransientLlmError,), metrics=metrics)
+        self.retry = Retry(
+            max_attempts=retries + 1,
+            base_delay=backoff,
+            jitter=jitter,
+            retry_on=(TransientLlmError,),
+            name="llm",
+            metrics=metrics,
+            sleep=sleep,
+            rng=rng or random.Random(),
+        )
+        self.breaker = breaker or CircuitBreaker(
+            "llm", failure_threshold=5, reset_timeout=30.0, failure_on=(TransientLlmError,), metrics=metrics
+        )
         self.bulkhead = bulkhead or Bulkhead("llm", max_concurrent=16, max_wait=timeout, metrics=metrics)
         self.guard = Policy(breaker=self.breaker, bulkhead=self.bulkhead)
         self.telemetry = telemetry or GenAiTelemetry(provider)
@@ -158,9 +180,14 @@ class LlmClient:
 
     def complete(self, messages: Messages, json_schema: dict[str, Any] | None = None) -> str:
         url = self.http.base_url
-        with self.telemetry.chat(self.model_id, temperature=0, max_tokens=512,
-                                 output_type="json" if json_schema is not None else "text",
-                                 server_address=url.host or None, server_port=url.port) as call:
+        with self.telemetry.chat(
+            self.model_id,
+            temperature=0,
+            max_tokens=512,
+            output_type="json" if json_schema is not None else "text",
+            server_address=url.host or None,
+            server_port=url.port,
+        ) as call:
             try:
                 return self.retry.call(self.guard.call, self._attempt, messages, json_schema, call)
             except TransientLlmError as exc:
@@ -220,12 +247,17 @@ class TransformersLlm:  # pragma: no cover - needs the model weights from Huggin
     def complete(self, messages: Messages, json_schema: dict[str, Any] | None = None) -> str:
         self._load()
         if json_schema is not None:
-            messages = [*messages, {"role": "system", "content": "Answer with JSON only, matching this JSON Schema: "
-                                    + json.dumps(json_schema)}]
+            messages = [
+                *messages,
+                {
+                    "role": "system",
+                    "content": "Answer with JSON only, matching this JSON Schema: " + json.dumps(json_schema),
+                },
+            ]
         prompt = self._tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         inputs = self._tokenizer(prompt, return_tensors="pt")
         output = self._model.generate(**inputs, max_new_tokens=self.max_new_tokens, do_sample=False)
-        return self._tokenizer.decode(output[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True)
+        return self._tokenizer.decode(output[0][inputs["input_ids"].shape[1] :], skip_special_tokens=True)
 
 
 def make_backend(settings: Settings | None = None, metrics: Metrics | None = None) -> ChatBackend:
@@ -237,10 +269,24 @@ def make_backend(settings: Settings | None = None, metrics: Metrics | None = Non
         return TransformersLlm(model.split(":", 1)[1] or "Qwen/Qwen2.5-0.5B-Instruct")
     if model in ("", "stand-in") and not settings.llm_base_url:
         return StandInLlm()
-    breaker = CircuitBreaker("llm", failure_threshold=settings.breaker_failures,
-                             reset_timeout=settings.breaker_reset_s, failure_on=(TransientLlmError,), metrics=metrics)
-    bulkhead = Bulkhead("llm", max_concurrent=settings.llm_max_concurrency, max_wait=settings.llm_timeout_s,
-                        metrics=metrics)
-    return LlmClient(settings.llm_base_url, model, timeout=settings.llm_timeout_s, retries=settings.llm_retries,
-                     api_key=os.environ.get("LLM_API_KEY") or None, breaker=breaker, bulkhead=bulkhead,
-                     metrics=metrics, provider=os.environ.get("LLM_PROVIDER", "vllm"))
+    breaker = CircuitBreaker(
+        "llm",
+        failure_threshold=settings.breaker_failures,
+        reset_timeout=settings.breaker_reset_s,
+        failure_on=(TransientLlmError,),
+        metrics=metrics,
+    )
+    bulkhead = Bulkhead(
+        "llm", max_concurrent=settings.llm_max_concurrency, max_wait=settings.llm_timeout_s, metrics=metrics
+    )
+    return LlmClient(
+        settings.llm_base_url,
+        model,
+        timeout=settings.llm_timeout_s,
+        retries=settings.llm_retries,
+        api_key=os.environ.get("LLM_API_KEY") or None,
+        breaker=breaker,
+        bulkhead=bulkhead,
+        metrics=metrics,
+        provider=os.environ.get("LLM_PROVIDER", "vllm"),
+    )

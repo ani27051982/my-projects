@@ -1,6 +1,7 @@
 # Author: Animesh Kumar Dubey
 """Each guarded outgoing call falls back the way the design says: LLM down -> NOTAM review queue and template
 briefing; Redis down -> cache miss; METAR or NOTAM feed down -> cycle skipped, replay unaffected."""
+
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -48,19 +49,33 @@ class Counter:
 
 
 def down_llm(handler, threshold=2, metrics=None):
-    breaker = CircuitBreaker("llm", failure_threshold=threshold, reset_timeout=60, failure_on=(TransientLlmError,),
-                             metrics=metrics)
-    return LlmClient("http://llm/v1", "qwen", retries=0, transport=httpx.MockTransport(handler),
-                     sleep=lambda s: None, breaker=breaker, metrics=metrics)
+    breaker = CircuitBreaker(
+        "llm", failure_threshold=threshold, reset_timeout=60, failure_on=(TransientLlmError,), metrics=metrics
+    )
+    return LlmClient(
+        "http://llm/v1",
+        "qwen",
+        retries=0,
+        transport=httpx.MockTransport(handler),
+        sleep=lambda s: None,
+        breaker=breaker,
+        metrics=metrics,
+    )
 
 
 # LLM down -> NOTAM review queue ------------------------------------------------------------------------------
 def test_llm_down_sends_notams_to_review_and_stops_calling_once_open():
     handler, metrics, db = Counter(), Metrics("notam-service"), FakeDatabase()
     backend = down_llm(handler, threshold=2, metrics=metrics)
-    service = NotamService(backend, NotamRepository(db), ReviewQueue(db), bus=MemoryBus(),
-                           cache=NotamCache(FakeRedis(), "notam-v1", backend.model_id, metrics=metrics),
-                           settings=Settings(prompt_version="notam-v1"), metrics=metrics)
+    service = NotamService(
+        backend,
+        NotamRepository(db),
+        ReviewQueue(db),
+        bus=MemoryBus(),
+        cache=NotamCache(FakeRedis(), "notam-v1", backend.model_id, metrics=metrics),
+        settings=Settings(prompt_version="notam-v1"),
+        metrics=metrics,
+    )
     outcomes = [service.parse(f"A123{k}/26", "KJFK", RWY.replace("A1234", f"A123{k}")) for k in range(4)]
     assert [o.status for o in outcomes] == ["REVIEW"] * 4
     assert handler.calls == 2  # complete_json asks twice per NOTAM; the breaker opened after the 2nd failure
@@ -71,9 +86,13 @@ def test_llm_down_sends_notams_to_review_and_stops_calling_once_open():
     body = client.get("/health/breakers").json()
     names = {b["name"]: b["state"] for b in body["breakers"]}
     assert body["status"] == "DEGRADED" and names == {"llm": "OPEN", "redis-notam-cache": "CLOSED"}
-    assert metrics.registry.get_sample_value(
-        "crewops_events_total", {"service": "notam-service", "topic": "notam.parsed.v1",
-                                 "outcome": "llm_unavailable"}) == 3
+    assert (
+        metrics.registry.get_sample_value(
+            "crewops_events_total",
+            {"service": "notam-service", "topic": "notam.parsed.v1", "outcome": "llm_unavailable"},
+        )
+        == 3
+    )
 
 
 def test_llm_client_maps_open_circuit_and_full_bulkhead_to_unavailable():
@@ -93,8 +112,15 @@ def test_llm_client_maps_open_circuit_and_full_bulkhead_to_unavailable():
 
 
 def test_make_backend_builds_a_guarded_client_from_settings():
-    settings = Settings(llm_model="qwen", llm_base_url="http://vllm:8000/v1", breaker_failures=7,
-                        breaker_reset_s=12, llm_max_concurrency=3, llm_retries=1, llm_timeout_s=5)
+    settings = Settings(
+        llm_model="qwen",
+        llm_base_url="http://vllm:8000/v1",
+        breaker_failures=7,
+        breaker_reset_s=12,
+        llm_max_concurrency=3,
+        llm_retries=1,
+        llm_timeout_s=5,
+    )
     client = make_backend(settings, Metrics("t"))
     assert client.breaker.failure_threshold == 7 and client.breaker.reset_timeout == 12
     assert client.bulkhead.max_concurrent == 3 and client.retry.max_attempts == 2
@@ -125,9 +151,7 @@ def test_llm_down_gives_template_briefing_and_no_second_call_while_open():
 
 # METAR and NOTAM feeds ---------------------------------------------------------------------------------------
 NOW_UTC = datetime(2026, 12, 23, 14, 30, tzinfo=UTC)
-METARS = ("KJFK 231351Z 27022G35KT 2 1/2SM BR 05/01 A2992 RMK P0012\n"
-          "KATL 231352Z 18008KT 10SM 12/08 A3001\n\n"
-          "garbage\n")
+METARS = "KJFK 231351Z 27022G35KT 2 1/2SM BR 05/01 A2992 RMK P0012\nKATL 231352Z 18008KT 10SM 12/08 A3001\n\ngarbage\n"
 
 
 class FakeWeather:
@@ -159,8 +183,7 @@ class FakeNotams:
 
 def test_metar_time_rolls_back_a_month_and_decodes_lines():
     assert sources.metar_time(23, 13, 51, NOW_UTC) == datetime(2026, 12, 23, 13, 51, tzinfo=UTC)
-    assert sources.metar_time(31, 23, 0, datetime(2027, 1, 1, 1, tzinfo=UTC)) == datetime(2026, 12, 31, 23,
-                                                                                          tzinfo=UTC)
+    assert sources.metar_time(31, 23, 0, datetime(2027, 1, 1, 1, tzinfo=UTC)) == datetime(2026, 12, 31, 23, tzinfo=UTC)
     obs = sources.observation(METARS.splitlines()[0], NOW_UTC)
     assert obs["station"] == "KJFK" and obs["gust_kt"] == 35 and obs["precip_in"] == 0.12
     assert sources.observation("", NOW_UTC) is None and sources.observation("KJFK AUTO", NOW_UTC) is None
@@ -219,8 +242,9 @@ def test_awc_fetcher_reads_metars_retries_and_opens_its_circuit():
         seen.append(str(request.url))
         return httpx.Response(200, text=METARS)
 
-    fetcher = sources.AwcMetarFetcher("https://awc.test/api/data", clock=lambda: NOW_UTC,
-                                      transport=httpx.MockTransport(handler))
+    fetcher = sources.AwcMetarFetcher(
+        "https://awc.test/api/data", clock=lambda: NOW_UTC, transport=httpx.MockTransport(handler)
+    )
     obs = fetcher.fetch(["KJFK", "KATL"])
     assert [o["station"] for o in obs] == ["KJFK", "KATL"] and "ids=KJFK%2CKATL" in seen[0]
     assert fetcher.fetch([]) == [] and fetcher.breakers == [fetcher.breaker]
@@ -235,8 +259,9 @@ def test_awc_fetcher_reads_metars_retries_and_opens_its_circuit():
         return httpx.Response(reply)
 
     sleeps = []
-    down = sources.AwcMetarFetcher("https://awc.test/api/data", transport=httpx.MockTransport(flaky), retries=2,
-                                   sleep=sleeps.append)
+    down = sources.AwcMetarFetcher(
+        "https://awc.test/api/data", transport=httpx.MockTransport(flaky), retries=2, sleep=sleeps.append
+    )
     with pytest.raises(sources.TransientSourceError, match="HTTP 503"):
         down.fetch(["KJFK"])  # timeout, refused, 503: three attempts, breaker opens at the third
     assert down.breaker.state is BreakerState.OPEN and len(sleeps) == 2
@@ -249,14 +274,19 @@ def test_awc_fetcher_reads_metars_retries_and_opens_its_circuit():
 
 
 def test_notam_fetcher_reads_json_and_rejects_bad_answers():
-    items = [{"notam_id": "A1/26", "station": "KJFK", "text": "RWY CLSD"}, {"id": "A2/26", "icao": "KLGA",
-                                                                            "text": "TWY CLSD"}, {"text": "no id"}]
-    good = sources.HttpNotamFetcher("https://notams.test", transport=httpx.MockTransport(
-        lambda r: httpx.Response(200, json=items)))
+    items = [
+        {"notam_id": "A1/26", "station": "KJFK", "text": "RWY CLSD"},
+        {"id": "A2/26", "icao": "KLGA", "text": "TWY CLSD"},
+        {"text": "no id"},
+    ]
+    good = sources.HttpNotamFetcher(
+        "https://notams.test", transport=httpx.MockTransport(lambda r: httpx.Response(200, json=items))
+    )
     assert [n["notam_id"] for n in good.fetch(["KJFK"])] == ["A1/26", "A2/26"]
     for reply in (httpx.Response(200, text="<html>"), httpx.Response(200, json={"items": []})):
-        fetcher = sources.HttpNotamFetcher("https://notams.test", transport=httpx.MockTransport(
-            lambda r, reply=reply: reply))
+        fetcher = sources.HttpNotamFetcher(
+            "https://notams.test", transport=httpx.MockTransport(lambda r, reply=reply: reply)
+        )
         with pytest.raises(sources.SourceError):
             fetcher.fetch(["KJFK"])
 
@@ -271,3 +301,31 @@ def test_ingest_factories_read_the_environment(monkeypatch):
     client = TestClient(app)
     names = [b["name"] for b in client.get("/health/breakers").json()["breakers"]]
     assert names == ["metar-source"] and app.state.poller.stations[0] == "KATL"
+
+
+def test_poller_run_loop_polls_again_until_stopped():
+    class Counting:
+        name = "counting"
+
+        def __init__(self):
+            self.calls = 0
+
+        def fetch(self, stations):
+            self.calls += 1
+            return []
+
+    class TwoWaits:
+        """A stop event that lets the loop wait once and is set at the second wait."""
+
+        def __init__(self):
+            self.waits = []
+
+        def wait(self, seconds):
+            self.waits.append(seconds)
+            return len(self.waits) >= 2
+
+    weather, stop = Counting(), TwoWaits()
+    poller = sources.SourcePoller(MemoryBus(), ["KJFK"], weather=weather)
+    poller.run(stop, 30.0)
+    assert weather.calls == 2 and stop.waits == [30.0, 30.0]
+    assert poller.last["weather"] == {"status": "ok", "published": 0, "fetched": 0}

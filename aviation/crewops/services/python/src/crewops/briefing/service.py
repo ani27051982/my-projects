@@ -1,4 +1,5 @@
 """briefing-service flow: draft, grounding check, one regeneration, template fallback, save, publish."""
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -48,8 +49,15 @@ class FactCollector:
 
 
 class BriefingService:
-    def __init__(self, writer: BriefingWriter, store: BriefingStore, bus: Bus | None = None,
-                 check: GroundingCheck | None = None, metrics: Metrics | None = None, drafts: int = 2) -> None:
+    def __init__(
+        self,
+        writer: BriefingWriter,
+        store: BriefingStore,
+        bus: Bus | None = None,
+        check: GroundingCheck | None = None,
+        metrics: Metrics | None = None,
+        drafts: int = 2,
+    ) -> None:
         self.writer = writer
         self.store = store
         self.bus = bus
@@ -84,11 +92,27 @@ class BriefingService:
         if text is None:
             text = self.writer.template(facts, audience)
         final = self.check.check(text, facts)
-        saved = self.store.save(facts.shift_id, audience, text, facts.model_dump(mode="json"), final.grounded,
-                                fallback, list(dict.fromkeys(rejected)), attempts)
+        saved = self.store.save(
+            facts.shift_id,
+            audience,
+            text,
+            facts.model_dump(mode="json"),
+            final.grounded,
+            fallback,
+            list(dict.fromkeys(rejected)),
+            attempts,
+        )
         if self.bus is not None:
-            self.bus.publish(READY_TOPIC, saved["briefing_id"], {
-                "briefing_id": saved["briefing_id"], "shift_id": facts.shift_id, "version": saved["version"],
-                "grounded": final.grounded, "template_fallback": fallback})
+            self.bus.publish(
+                READY_TOPIC,
+                saved["briefing_id"],
+                {
+                    "briefing_id": saved["briefing_id"],
+                    "shift_id": facts.shift_id,
+                    "version": saved["version"],
+                    "grounded": final.grounded,
+                    "template_fallback": fallback,
+                },
+            )
         self.metrics.count(READY_TOPIC, "template" if fallback else "model")
         return saved

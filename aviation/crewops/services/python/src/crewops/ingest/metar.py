@@ -4,6 +4,7 @@ encode() writes a METAR-like line from an hourly observation (wind, gust, visibi
 temperature, altimeter, hourly precipitation in the P group of the remarks); decode() reads the
 same fields back from a real or simulated METAR line.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -45,8 +46,16 @@ def _temp(c: float) -> str:
     return f"M{abs(v):02d}" if v < 0 else f"{v:02d}"
 
 
-def encode(station: str, observed_at: datetime, temp_c: Any = None, wind_kt: Any = None, gust_kt: Any = None,
-           visibility_mi: Any = None, precip_in: Any = None, wind_dir: int = 270) -> str:
+def encode(
+    station: str,
+    observed_at: datetime,
+    temp_c: Any = None,
+    wind_kt: Any = None,
+    gust_kt: Any = None,
+    visibility_mi: Any = None,
+    precip_in: Any = None,
+    wind_dir: int = 270,
+) -> str:
     parts = [station, f"{observed_at:%d%H%M}Z", "AUTO"]
     wind, gust = _num(wind_kt), _num(gust_kt)
     if wind is not None:
@@ -72,8 +81,15 @@ def encode(station: str, observed_at: datetime, temp_c: Any = None, wind_kt: Any
 def decode(raw: str) -> dict[str, Any]:
     """Fields of a METAR line: station, day/hour/minute, wind, gust, visibility, temperature, precipitation."""
     text = f" {raw.strip()} "
-    out: dict[str, Any] = {"station": raw.split()[0] if raw.strip() else None, "wind_kt": None, "gust_kt": None,
-                           "visibility_mi": None, "temp_c": None, "precip_in": None, "thunderstorm": "TS" in raw}
+    out: dict[str, Any] = {
+        "station": raw.split()[0] if raw.strip() else None,
+        "wind_kt": None,
+        "gust_kt": None,
+        "visibility_mi": None,
+        "temp_c": None,
+        "precip_in": None,
+        "thunderstorm": "TS" in raw,
+    }
     if m := TIME.search(text):
         out.update(day=int(m["day"]), hour=int(m["hh"]), minute=int(m["mm"]))
     if m := WIND.search(text):

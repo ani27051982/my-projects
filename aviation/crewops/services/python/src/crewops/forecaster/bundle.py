@@ -1,5 +1,6 @@
 """Everything one model version needs, saved together: encoder statistics, the graph network, both baselines and
 the conformal adjustments. A bundle is a plain folder, so MODEL_URI can be a local path or an MLflow artifact."""
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -66,8 +67,9 @@ class ModelBundle:
             return self.hgb.predict(self.encoder.tabular(frame))
         raise ValueError(f"unknown model {model}")
 
-    def predict(self, model: str, frame: pd.DataFrame, table: AirportHourTable | None = None,
-                calibrated: bool = True) -> np.ndarray:
+    def predict(
+        self, model: str, frame: pd.DataFrame, table: AirportHourTable | None = None, calibrated: bool = True
+    ) -> np.ndarray:
         pred = self.predict_raw(model, frame, table)
         if calibrated and model in self.conformal:
             pred = self.conformal[model].apply(pred, frame["horizon_min"].to_numpy())
@@ -102,10 +104,15 @@ class ModelBundle:
             gnn.load_state_dict(torch.load(src / "gnn.pt", map_location="cpu", weights_only=True))
             gnn.eval()
         hgb = joblib.load(src / "hgb.joblib") if (src / "hgb.joblib").exists() else None
-        return cls(encoder=FeatureEncoder.from_dict(doc["encoder"]), gnn=gnn,
-                   propagation=PropagationBaseline.from_dict(doc["propagation"]), hgb=hgb,
-                   conformal={k: ConformalAdjuster.from_dict(v) for k, v in doc.get("conformal", {}).items()},
-                   seq_len=int(doc.get("seq_len", 6)), meta=doc.get("meta", {}))
+        return cls(
+            encoder=FeatureEncoder.from_dict(doc["encoder"]),
+            gnn=gnn,
+            propagation=PropagationBaseline.from_dict(doc["propagation"]),
+            hgb=hgb,
+            conformal={k: ConformalAdjuster.from_dict(v) for k, v in doc.get("conformal", {}).items()},
+            seq_len=int(doc.get("seq_len", 6)),
+            meta=doc.get("meta", {}),
+        )
 
 
 def resolve_uri(uri: str) -> Path:
@@ -116,7 +123,7 @@ def resolve_uri(uri: str) -> Path:
 
         return Path(mlflow.artifacts.download_artifacts(artifact_uri=uri))
     if uri.startswith("file://"):
-        return Path(uri[len("file://"):])
+        return Path(uri[len("file://") :])
     return Path(uri)
 
 

@@ -1,4 +1,5 @@
 """Dataset building, training, backtest, metrics, the promotion gate and MLflow logging."""
+
 # Author: Animesh Kumar Dubey
 from dataclasses import replace
 
@@ -30,7 +31,8 @@ def test_dataset_splits_by_month(tiny_ds, splits):
     assert tiny_ds.meta["rows"]["train"] == len(tiny_ds.frames["train"])
     # normalisation comes from the training rows only
     assert tiny_ds.encoder.mean["origin_recent_mean"] == pytest.approx(
-        tiny_ds.frames["train"].origin_recent_mean.mean())
+        tiny_ds.frames["train"].origin_recent_mean.mean()
+    )
     assert len(tiny_ds.graphs("val")) == tiny_ds.frames["val"].service_date.nunique()
     assert tiny_ds.graphs("val") is tiny_ds.graphs("val")  # cached
 
@@ -103,8 +105,10 @@ def test_train_all_and_backtest(tiny_bundle, tiny_ds):
         assert 0 <= model["calibrated"]["overall"]["coverage_80"] <= 1
     assert res["winners"]["overall"] in res["models"]
     comp = res["comparisons"]["gnn-hgb"]
-    assert comp["ci_low"] <= comp["mean_diff"] <= comp["ci_high"] and set(res["comparisons"]) == {"gnn-hgb",
-                                                                                                  "gnn-propagation"}
+    assert comp["ci_low"] <= comp["mean_diff"] <= comp["ci_high"] and set(res["comparisons"]) == {
+        "gnn-hgb",
+        "gnn-propagation",
+    }
     assert winners({}) == {}
     bare = replace(tiny_bundle, gnn=None, hgb=None, conformal={})
     only = backtest(bare, tiny_ds)
@@ -117,6 +121,7 @@ def _results(gnn, prop, hgb, cov=0.8):
     def block(p, c):
         m = {"pinball": p, "coverage_80": c}
         return {"calibrated": {"overall": m, "by_horizon": {"120": m, "240": m, "360": m}}}
+
     return {"models": {"gnn": block(gnn, cov), "propagation": block(prop, 0.8), "hgb": block(hgb, 0.8)}}
 
 
@@ -142,9 +147,14 @@ def test_tracking_logs_metrics_and_artifacts(tmp_path):
     (tmp_path / "b.json").write_text("{}")
     flat = tracking.flatten({"test": {"gnn": {"overall": {"pinball": 1.5, "n": 3}, "flag": True, "name": "x"}}})
     assert flat == {"test.gnn.overall.pinball": 1.5, "test.gnn.overall.n": 3.0}
-    run_id = tracking.log_run(tmp_path / "mlruns", "unit", {"lr": 0.1}, {"carrier=UA.x": 1.0},
-                              artifacts=[tmp_path / "folder", tmp_path / "b.json", tmp_path / "missing"],
-                              tags={"stage": "test"})
+    run_id = tracking.log_run(
+        tmp_path / "mlruns",
+        "unit",
+        {"lr": 0.1},
+        {"carrier=UA.x": 1.0},
+        artifacts=[tmp_path / "folder", tmp_path / "b.json", tmp_path / "missing"],
+        tags={"stage": "test"},
+    )
     import mlflow
 
     run = mlflow.get_run(run_id)

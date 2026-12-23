@@ -1,6 +1,7 @@
 # Author: Animesh Kumar Dubey
 """MLflow (the model registry) down: baseline forecasts, no hammering while the breaker is open, and the model
 comes in by itself once the registry is back."""
+
 from fastapi.testclient import TestClient
 
 from crewops.common.resilience import BreakerState, CircuitBreaker, Retry
@@ -35,9 +36,12 @@ def test_mlflow_down_gives_baseline_then_recovers(bundle_dir, request_body):
     body, later = request_body
     clock, registry = Clock(), Registry(bundle_dir)
     breaker = CircuitBreaker("model-registry", failure_threshold=2, reset_timeout=60, clock=clock)
-    service = Forecaster("models:/delay-gnn@champion", loader=registry.load, breaker=breaker,
-                         retry=Retry(max_attempts=2, retry_on=(), retry_if=transient_load_error,
-                                     sleep=lambda s: None))
+    service = Forecaster(
+        "models:/delay-gnn@champion",
+        loader=registry.load,
+        breaker=breaker,
+        retry=Retry(max_attempts=2, retry_on=(), retry_if=transient_load_error, sleep=lambda s: None),
+    )
     assert registry.calls == 2 and breaker.state is BreakerState.OPEN and not service.ready()
     client = TestClient(create_app(forecaster=service))
     assert client.get("/health/ready").status_code == 503
@@ -63,8 +67,7 @@ def test_mlflow_down_gives_baseline_then_recovers(bundle_dir, request_body):
 
 def test_reload_skips_when_another_request_is_loading(bundle_dir):
     registry = Registry(bundle_dir)
-    service = Forecaster("models:/delay-gnn@champion", loader=registry.load,
-                         retry=Retry(max_attempts=1, retry_on=()))
+    service = Forecaster("models:/delay-gnn@champion", loader=registry.load, retry=Retry(max_attempts=1, retry_on=()))
     service.registry_breaker.reset()
     service._reload_lock.acquire()
     try:
@@ -77,8 +80,9 @@ def test_reload_skips_when_another_request_is_loading(bundle_dir):
 def test_load_timeout_and_transient_detection(monkeypatch):
     import time
 
-    service = Forecaster("models:/slow", loader=lambda uri: time.sleep(1), load_timeout_s=0.05,
-                         retry=Retry(max_attempts=1, retry_on=()))
+    service = Forecaster(
+        "models:/slow", loader=lambda uri: time.sleep(1), load_timeout_s=0.05, retry=Retry(max_attempts=1, retry_on=())
+    )
     assert not service.ready() and service.load_failed
     assert transient_load_error(TimeoutError()) and transient_load_error(type("ReadTimeoutX", (Exception,), {})())
     assert not transient_load_error(FileNotFoundError())

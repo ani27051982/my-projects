@@ -1,4 +1,5 @@
 """Tests for the rule compiler, the CP-SAT model and the plan ranker."""
+
 # Author: Animesh Kumar Dubey
 from collections import Counter
 
@@ -60,17 +61,25 @@ def test_plans_are_distinct_legal_and_explained(scenario, compiled):
         assert ranker.verify(plan.solution) == []
         assert 0.0 <= plan.robustness <= 1.0 and plan.explanation
         assert "Robustness" in plan.explanation
-        sig = frozenset((ch["type"], ch.get("pairing_id"), ch.get("leg_id"), ch.get("other_pairing_id"),
-                         scenario.world.crews[ch["crew_id"]].rank if ch.get("crew_id") else None)
-                        for ch in plan.changes)
+        sig = frozenset(
+            (
+                ch["type"],
+                ch.get("pairing_id"),
+                ch.get("leg_id"),
+                ch.get("other_pairing_id"),
+                scenario.world.crews[ch["crew_id"]].rank if ch.get("crew_id") else None,
+            )
+            for ch in plan.changes
+        )
         signatures.add(sig)
         opt = plan.to_option()
         assert opt["rank"] == plan.rank and opt["changes"] == plan.changes
         for o in plan.solution.options:
             if o.move == "SWAP":
                 partner = c.pairings[o.pairing_id].original[o.rank]
-                assert any(p.crew_id == partner and p.pairing_id == c.own_pairing[o.crew_id]
-                           for p in plan.solution.options)
+                assert any(
+                    p.crew_id == partner and p.pairing_id == c.own_pairing[o.crew_id] for p in plan.solution.options
+                )
     assert len(signatures) == len(result.plans)
     costs = [p.cost for p in result.plans]
     assert costs == sorted(costs)
@@ -103,8 +112,10 @@ def test_no_legal_plan_and_timeout(scenario, compiled):
 
 
 def test_now_limits_who_can_move(scenario):
-    first = min(scenario.world.leg_objs[r.leg_ids[0]].dep.timestamp()
-                for r in scenario.world.duties_on(scenario.sim.service_date))
+    first = min(
+        scenario.world.leg_objs[r.leg_ids[0]].dep.timestamp()
+        for r in scenario.world.duties_on(scenario.sim.service_date)
+    )
     comp, c = _compile(scenario, scenario.at_risk, paths=0, now_s=first + 6 * 3600)
     late, early = c.options, _compile(scenario, scenario.at_risk, paths=0)[1].options
     assert len(late) < len(early)
@@ -126,13 +137,18 @@ def test_model_size_and_cuts(compiled):
     assert again.found and again.objective >= sol.objective - 1e-6
 
 
-@given(seed=st.integers(min_value=1, max_value=10_000), peak=st.floats(min_value=60, max_value=180),
-       hub=st.sampled_from(["ATL", "ORD", "DFW"]))
+@given(
+    seed=st.integers(min_value=1, max_value=10_000),
+    peak=st.floats(min_value=60, max_value=180),
+    hub=st.sampled_from(["ATL", "ORD", "DFW"]),
+)
 @settings(max_examples=5, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 def test_property_every_returned_plan_is_legal(seed, peak, hub):
     sc = make_scenario(seed=seed, hub=hub, peak=peak, n_tails=30, paths=100)
-    crews = sc.at_risk or [r.crew_id for r in sc.world.duties_on(sc.sim.service_date)
-                           if sc.world.crews[r.crew_id].base == hub][:4]
+    crews = (
+        sc.at_risk
+        or [r.crew_id for r in sc.world.duties_on(sc.sim.service_date) if sc.world.crews[r.crew_id].base == hub][:4]
+    )
     comp, c = _compile(sc, crews, paths=100)
     res = PlanRanker(c, comp, "prop", workers=2).rank(20)
     assert res.status in ("OPTIMAL", "FEASIBLE")

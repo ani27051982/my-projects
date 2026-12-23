@@ -9,6 +9,7 @@
 Shifts are three UTC bands per day, named <BRIEFING_SHIFT_PREFIX>-<yyyymmdd>-<AM|PM|NT>: AM 06-14, PM 14-22 and
 NT 22-06 (a night shift keeps the date it started on).
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -55,9 +56,15 @@ def shift_of(now: datetime, prefix: str = "ops") -> str:
 class BriefingConsumer:
     """Feeds the fact collector from the bus and writes one briefing per shift after a burst of new facts."""
 
-    def __init__(self, service: BriefingService, collector: FactCollector, quiet_s: float = 30.0,
-                 max_wait_s: float = 120.0, prefix: str = "ops",
-                 clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
+    def __init__(
+        self,
+        service: BriefingService,
+        collector: FactCollector,
+        quiet_s: float = 30.0,
+        max_wait_s: float = 120.0,
+        prefix: str = "ops",
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
         self.service, self.collector = service, collector
         self.prefix, self.clock = prefix, clock
         self.debouncer = Debouncer("briefing", self.write, quiet_s, max_wait_s, metrics=service.metrics)
@@ -83,23 +90,38 @@ class BriefingRequest(BaseModel):
     facts: FactSheet | None = Field(default=None, description="Optional fact sheet; else the latest facts from the bus")
 
 
-def create_app(service: BriefingService, collector: FactCollector | None = None,
-               consumer: BriefingConsumer | None = None, consumers: list[ConsumerRunner] | None = None) -> FastAPI:
+def create_app(
+    service: BriefingService,
+    collector: FactCollector | None = None,
+    consumer: BriefingConsumer | None = None,
+    consumers: list[ConsumerRunner] | None = None,
+) -> FastAPI:
     collector = consumer.collector if consumer is not None else collector or FactCollector()
     runners = consumers or []
-    lifespan = consumer_lifespan(runners, on_start=consumer.debouncer.start if consumer else None,
-                                 on_stop=consumer.debouncer.stop if consumer else None)
-    app = base_app("briefing-service", service.metrics, ready=lambda: runners_ready(runners),
-                   breakers=lambda: service.writer.breakers, lifespan=lifespan)
+    lifespan = consumer_lifespan(
+        runners,
+        on_start=consumer.debouncer.start if consumer else None,
+        on_stop=consumer.debouncer.stop if consumer else None,
+    )
+    app = base_app(
+        "briefing-service",
+        service.metrics,
+        ready=lambda: runners_ready(runners),
+        breakers=lambda: service.writer.breakers,
+        lifespan=lifespan,
+    )
     app.state.service, app.state.collector, app.state.consumers = service, collector, runners
 
     @app.get("/briefings/consumer")
     def consumer_state() -> dict[str, Any]:
         if consumer is None:
             raise HTTPException(404, "no bus consumer (KAFKA_BOOTSTRAP unset)")
-        return {"last": consumer.last, "debounce": consumer.debouncer.status(),
-                "current_shift": shift_of(consumer.clock(), consumer.prefix),
-                "consumers": [r.status() for r in runners]}
+        return {
+            "last": consumer.last,
+            "debounce": consumer.debouncer.status(),
+            "current_shift": shift_of(consumer.clock(), consumer.prefix),
+            "consumers": [r.status() for r in runners],
+        }
 
     @app.post("/briefings")
     def create(body: BriefingRequest) -> dict[str, Any]:
@@ -138,13 +160,24 @@ def build_service(settings: Settings | None = None, bus: Bus | None = None) -> B
     return BriefingService(BriefingWriter(make_backend(settings, metrics)), store, bus=bus, metrics=metrics)
 
 
-def build_consumer(service: BriefingService, env: dict[str, str] | None = None,
-                   consume: ConsumeFn | None = None) -> tuple[BriefingConsumer, list[ConsumerRunner]]:
+def build_consumer(
+    service: BriefingService, env: dict[str, str] | None = None, consume: ConsumeFn | None = None
+) -> tuple[BriefingConsumer, list[ConsumerRunner]]:
     env = dict(os.environ) if env is None else env
-    consumer = BriefingConsumer(service, FactCollector(), float(env.get("BRIEFING_DEBOUNCE_S", "30")),
-                                float(env.get("BRIEFING_MAX_WAIT_S", "120")), env.get("BRIEFING_SHIFT_PREFIX", "ops"))
-    runners = kafka_consumers("briefing-service", [("facts", group_id("briefing-service", env), list(INPUT_TOPICS),
-                                                    consumer.handle, {})], service.metrics, env, consume)
+    consumer = BriefingConsumer(
+        service,
+        FactCollector(),
+        float(env.get("BRIEFING_DEBOUNCE_S", "30")),
+        float(env.get("BRIEFING_MAX_WAIT_S", "120")),
+        env.get("BRIEFING_SHIFT_PREFIX", "ops"),
+    )
+    runners = kafka_consumers(
+        "briefing-service",
+        [("facts", group_id("briefing-service", env), list(INPUT_TOPICS), consumer.handle, {})],
+        service.metrics,
+        env,
+        consume,
+    )
     return consumer, runners
 
 

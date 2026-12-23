@@ -13,6 +13,7 @@ Loading is guarded: a timeout (MODEL_LOAD_TIMEOUT_S) around the download, a retr
 timeouts, and a circuit breaker for the model registry. While the model is missing, a forecast request tries
 to load it again, at most once per breaker cool-down, so the service becomes ready by itself once MLflow is
 back, and never hammers MLflow while it is down."""
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -121,17 +122,31 @@ def transient_load_error(exc: BaseException) -> bool:
 class Forecaster:
     """Loads the champion (and an optional shadow) bundle and turns requests into forecast payloads."""
 
-    def __init__(self, model_uri: str = "", shadow_uri: str = "", metrics: Metrics | None = None,
-                 loader: Callable[[str], ModelBundle] = load_bundle, load_timeout_s: float = 120.0,
-                 breaker: CircuitBreaker | None = None, retry: Retry | None = None) -> None:
+    def __init__(
+        self,
+        model_uri: str = "",
+        shadow_uri: str = "",
+        metrics: Metrics | None = None,
+        loader: Callable[[str], ModelBundle] = load_bundle,
+        load_timeout_s: float = 120.0,
+        breaker: CircuitBreaker | None = None,
+        retry: Retry | None = None,
+    ) -> None:
         self.metrics = metrics or Metrics("delay-forecaster")
         self.model_uri, self.shadow_uri = model_uri, shadow_uri
         self.loader = loader
-        self.registry_breaker = breaker or CircuitBreaker("model-registry", failure_threshold=2, reset_timeout=60.0,
-                                                          metrics=self.metrics)
-        self.load_retry = retry or Retry(max_attempts=2, base_delay=1.0, max_delay=5.0,
-                                         retry_on=(), retry_if=transient_load_error, name="model-load",
-                                         metrics=self.metrics)
+        self.registry_breaker = breaker or CircuitBreaker(
+            "model-registry", failure_threshold=2, reset_timeout=60.0, metrics=self.metrics
+        )
+        self.load_retry = retry or Retry(
+            max_attempts=2,
+            base_delay=1.0,
+            max_delay=5.0,
+            retry_on=(),
+            retry_if=transient_load_error,
+            name="model-load",
+            metrics=self.metrics,
+        )
         self.load_timeout = Timeout(load_timeout_s, "model-load", max_workers=2)
         self._reload_lock = threading.Lock()
         self.bundle: ModelBundle | None = None
@@ -192,23 +207,32 @@ class Forecaster:
         return self.bundle is not None or not self.model_uri
 
     def describe(self) -> dict[str, Any]:
-        return {"ready": self.ready(), "model_version": self.bundle.version if self.bundle else "propagation-baseline",
-                "baseline": self.bundle is None, "shadow_version": self.shadow.version if self.shadow else None}
+        return {
+            "ready": self.ready(),
+            "model_version": self.bundle.version if self.bundle else "propagation-baseline",
+            "baseline": self.bundle is None,
+            "shadow_version": self.shadow.version if self.shadow else None,
+        }
 
     def _inputs(self, req: ForecastRequest) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
         bad = sorted(set(req.horizons) - set(HORIZONS))
         if bad:
             raise ValueError(f"unsupported horizons {bad}; use {list(HORIZONS)}")
         legs = mask_after(pd.DataFrame([leg.model_dump() for leg in req.legs]), req.as_of)
-        weather = weather_until(pd.DataFrame([w.model_dump() for w in req.weather]) if req.weather else None,
-                                req.as_of)
+        weather = weather_until(pd.DataFrame([w.model_dump() for w in req.weather]) if req.weather else None, req.as_of)
         cut = pd.Timestamp(req.as_of)
         cut = cut.tz_localize("UTC") if cut.tzinfo is None else cut.tz_convert("UTC")
         targets = req.targets if req.targets is not None else legs.loc[legs["sched_dep"] > cut, "leg_id"].tolist()
         return legs, weather, targets
 
-    def _score(self, bundle: ModelBundle | None, req: ForecastRequest, legs: pd.DataFrame,
-               weather: pd.DataFrame, targets: list[str]) -> dict[str, Any]:
+    def _score(
+        self,
+        bundle: ModelBundle | None,
+        req: ForecastRequest,
+        legs: pd.DataFrame,
+        weather: pd.DataFrame,
+        targets: list[str],
+    ) -> dict[str, Any]:
         encoder = bundle.encoder if bundle is not None else FeatureEncoder()
         frame = encoder.leg_features(legs, weather, tuple(req.horizons), targets)
         if bundle is not None and len(frame):
@@ -248,11 +272,24 @@ class Forecaster:
 
     @staticmethod
     def _payload(frame: pd.DataFrame, pred: np.ndarray, run_id: str, version: str, baseline: bool) -> dict[str, Any]:
-        forecasts = [{"leg_id": str(leg), "horizon_min": int(h), "p10": round(float(p[0]), 2),
-                      "p50": round(float(p[1]), 2), "p90": round(float(p[2]), 2)}
-                     for leg, h, p in zip(frame["leg_id"], frame["horizon_min"], pred, strict=True)]
-        payload = {"event_id": str(uuid.uuid4()), "occurred_at": datetime.now(UTC).isoformat(), "run_id": run_id,
-                   "model_version": version, "baseline": baseline, "forecasts": forecasts}
+        forecasts = [
+            {
+                "leg_id": str(leg),
+                "horizon_min": int(h),
+                "p10": round(float(p[0]), 2),
+                "p50": round(float(p[1]), 2),
+                "p90": round(float(p[2]), 2),
+            }
+            for leg, h, p in zip(frame["leg_id"], frame["horizon_min"], pred, strict=True)
+        ]
+        payload = {
+            "event_id": str(uuid.uuid4()),
+            "occurred_at": datetime.now(UTC).isoformat(),
+            "run_id": run_id,
+            "model_version": version,
+            "baseline": baseline,
+            "forecasts": forecasts,
+        }
         contracts.validate(TOPIC, payload)
         return payload
 
@@ -282,19 +319,33 @@ class SnapshotConsumer:
         payload = self.forecaster.forecast_snapshot(event)
         out = self.bus.publish(TOPIC, payload["run_id"], payload)
         self.last_run_id = payload["run_id"]
-        log.info("forecast %s published: %d rows", payload["run_id"], len(payload["forecasts"]),
-                 extra={"run_id": payload["run_id"]})
+        log.info(
+            "forecast %s published: %d rows",
+            payload["run_id"],
+            len(payload["forecasts"]),
+            extra={"run_id": payload["run_id"]},
+        )
         return out
 
 
-def create_app(settings: Settings | None = None, bus: Bus | None = None,
-               forecaster: Forecaster | None = None, consumers: list[ConsumerRunner] | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    bus: Bus | None = None,
+    forecaster: Forecaster | None = None,
+    consumers: list[ConsumerRunner] | None = None,
+) -> FastAPI:
     settings = settings or Settings()
-    service = forecaster or Forecaster(settings.model_uri, settings.shadow_model_uri,
-                                       load_timeout_s=settings.model_load_timeout_s)
+    service = forecaster or Forecaster(
+        settings.model_uri, settings.shadow_model_uri, load_timeout_s=settings.model_load_timeout_s
+    )
     runners = consumers or []
-    app = base_app("delay-forecaster", service.metrics, ready=lambda: service.ready() and runners_ready(runners),
-                   breakers=lambda: service.breakers, lifespan=consumer_lifespan(runners))
+    app = base_app(
+        "delay-forecaster",
+        service.metrics,
+        ready=lambda: service.ready() and runners_ready(runners),
+        breakers=lambda: service.breakers,
+        lifespan=consumer_lifespan(runners),
+    )
     app.state.forecaster, app.state.consumers = service, runners
 
     @app.get("/model")
@@ -317,11 +368,17 @@ def create_app(settings: Settings | None = None, bus: Bus | None = None,
     return app
 
 
-def build_consumers(forecaster: Forecaster, bus: Bus, env: dict[str, str] | None = None,
-                    consume: ConsumeFn | None = None) -> list[ConsumerRunner]:
+def build_consumers(
+    forecaster: Forecaster, bus: Bus, env: dict[str, str] | None = None, consume: ConsumeFn | None = None
+) -> list[ConsumerRunner]:
     handler = SnapshotConsumer(forecaster, bus)
-    return kafka_consumers("delay-forecaster", [("snapshots", group_id("delay-forecaster", env), [SNAPSHOT_TOPIC],
-                                                 handler.handle, {})], forecaster.metrics, env, consume)
+    return kafka_consumers(
+        "delay-forecaster",
+        [("snapshots", group_id("delay-forecaster", env), [SNAPSHOT_TOPIC], handler.handle, {})],
+        forecaster.metrics,
+        env,
+        consume,
+    )
 
 
 def build_default() -> FastAPI:

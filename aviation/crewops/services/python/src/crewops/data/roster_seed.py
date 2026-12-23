@@ -8,6 +8,7 @@ Rows written: network.airport and network.flight_leg (the legs roster-service re
 roster.crew_member, roster.pairing, roster.pairing_leg and roster.assignment at roster version `version`.
 Without --reset an already seeded roster is left alone, so the command is safe to run again.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -18,8 +19,13 @@ from crewops.data import airports
 from crewops.data.crews import CrewWorld
 from crewops.data.network_sim import HUBS, min_turn
 
-TABLES_IN_DELETE_ORDER = ("roster.assignment", "roster.pairing_leg", "roster.pairing", "roster.crew_member",
-                          "roster.applied_option")
+TABLES_IN_DELETE_ORDER = (
+    "roster.assignment",
+    "roster.pairing_leg",
+    "roster.pairing",
+    "roster.crew_member",
+    "roster.applied_option",
+)
 
 
 @dataclass
@@ -32,8 +38,10 @@ class SeedRows:
     assignments: list[tuple[Any, ...]] = field(default_factory=list)
 
     def counts(self) -> dict[str, int]:
-        return {name: len(getattr(self, name)) for name in
-                ("airports", "legs", "crews", "pairings", "pairing_legs", "assignments")}
+        return {
+            name: len(getattr(self, name))
+            for name in ("airports", "legs", "crews", "pairings", "pairing_legs", "assignments")
+        }
 
 
 def seed_rows(world: CrewWorld, version: int = 1) -> SeedRows:
@@ -42,11 +50,31 @@ def seed_rows(world: CrewWorld, version: int = 1) -> SeedRows:
     codes = sorted(set(legs["origin"]) | set(legs["dest"]))
     for code in codes:
         info = airports.info(code)
-        rows.airports.append((code, info.get("icao") or None, info.get("name") or code, info["tz"],
-                              info.get("lat"), info.get("lon"), code in HUBS, min_turn(code)))
+        rows.airports.append(
+            (
+                code,
+                info.get("icao") or None,
+                info.get("name") or code,
+                info["tz"],
+                info.get("lat"),
+                info.get("lon"),
+                code in HUBS,
+                min_turn(code),
+            )
+        )
     for r in legs.itertuples(index=False):
-        rows.legs.append((r.leg_id, r.tail_no, r.flight_no, r.origin, r.dest, r.sched_dep.to_pydatetime(),
-                          r.sched_arr.to_pydatetime(), r.service_date))
+        rows.legs.append(
+            (
+                r.leg_id,
+                r.tail_no,
+                r.flight_no,
+                r.origin,
+                r.dest,
+                r.sched_dep.to_pydatetime(),
+                r.sched_arr.to_pydatetime(),
+                r.service_date,
+            )
+        )
     for crew in sorted(world.crews.values(), key=lambda c: c.crew_id):
         rows.crews.append((crew.crew_id, crew.base, crew.rank, crew.is_reserve))
     for pid in sorted(world.pairings):
@@ -74,24 +102,38 @@ def write(conn: Any, rows: SeedRows, version: int = 1, reset: bool = False) -> d
             return {"seeded": False, "reason": f"roster already holds {existing} crew members (use --reset)"}
         for table in TABLES_IN_DELETE_ORDER:
             cur.execute(f"DELETE FROM {table}")  # noqa: S608 - fixed table names
-        cur.executemany("""INSERT INTO network.airport (iata, icao, name, tz, lat, lon, hub, min_turn_minutes)
+        cur.executemany(
+            """INSERT INTO network.airport (iata, icao, name, tz, lat, lon, hub, min_turn_minutes)
                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                           ON CONFLICT (iata) DO UPDATE SET tz = EXCLUDED.tz, hub = EXCLUDED.hub""", rows.airports)
-        cur.executemany("""INSERT INTO network.flight_leg (leg_id, tail_no, flight_no, origin, dest, sched_dep,
+                           ON CONFLICT (iata) DO UPDATE SET tz = EXCLUDED.tz, hub = EXCLUDED.hub""",
+            rows.airports,
+        )
+        cur.executemany(
+            """INSERT INTO network.flight_leg (leg_id, tail_no, flight_no, origin, dest, sched_dep,
                                                            sched_arr, service_date)
                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                            ON CONFLICT (leg_id) DO UPDATE SET sched_dep = EXCLUDED.sched_dep,
-                                                              sched_arr = EXCLUDED.sched_arr""", rows.legs)
-        cur.executemany("INSERT INTO roster.crew_member (crew_id, base, rank, is_reserve) VALUES (%s, %s, %s, %s)",
-                        rows.crews)
-        cur.executemany("INSERT INTO roster.pairing (pairing_id, service_date, base) VALUES (%s, %s, %s)",
-                        rows.pairings)
-        cur.executemany("INSERT INTO roster.pairing_leg (pairing_id, seq, leg_id, deadhead) VALUES (%s, %s, %s, %s)",
-                        rows.pairing_legs)
-        cur.executemany("INSERT INTO roster.assignment (crew_id, pairing_id, roster_version) VALUES (%s, %s, %s)",
-                        rows.assignments)
-        cur.execute("""INSERT INTO roster.roster_state (id, version) VALUES (1, %s)
-                       ON CONFLICT (id) DO UPDATE SET version = EXCLUDED.version""", (version,))
+                                                              sched_arr = EXCLUDED.sched_arr""",
+            rows.legs,
+        )
+        cur.executemany(
+            "INSERT INTO roster.crew_member (crew_id, base, rank, is_reserve) VALUES (%s, %s, %s, %s)", rows.crews
+        )
+        cur.executemany(
+            "INSERT INTO roster.pairing (pairing_id, service_date, base) VALUES (%s, %s, %s)", rows.pairings
+        )
+        cur.executemany(
+            "INSERT INTO roster.pairing_leg (pairing_id, seq, leg_id, deadhead) VALUES (%s, %s, %s, %s)",
+            rows.pairing_legs,
+        )
+        cur.executemany(
+            "INSERT INTO roster.assignment (crew_id, pairing_id, roster_version) VALUES (%s, %s, %s)", rows.assignments
+        )
+        cur.execute(
+            """INSERT INTO roster.roster_state (id, version) VALUES (1, %s)
+                       ON CONFLICT (id) DO UPDATE SET version = EXCLUDED.version""",
+            (version,),
+        )
     conn.commit()
     return {"seeded": True, "roster_version": version, **rows.counts()}
 

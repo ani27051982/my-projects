@@ -1,4 +1,5 @@
 """Tests for the synthetic multi-hub airline."""
+
 # Author: Animesh Kumar Dubey
 from datetime import timedelta
 
@@ -109,9 +110,13 @@ def test_observations_follow_the_shocks(net):
     obs = ns.observations(weather, seed=1)
     assert list(obs.columns) == WEATHER_COLUMNS
     assert obs["station"].str.startswith("K").all()
-    storm = obs.merge(weather.assign(station=weather["airport"].map(lambda x: airports.info(x)["icao"]),
-                                     observed_at=weather["hour"] + pd.Timedelta(minutes=51)),
-                      on=["station", "observed_at"])
+    storm = obs.merge(
+        weather.assign(
+            station=weather["airport"].map(lambda x: airports.info(x)["icao"]),
+            observed_at=weather["hour"] + pd.Timedelta(minutes=51),
+        ),
+        on=["station", "observed_at"],
+    )
     wet = storm["intensity"] > 20
     assert wet.any()
     assert (storm.loc[wet, "visibility_mi"] < 5).all() and (storm.loc[~wet, "visibility_mi"] == 10).all()

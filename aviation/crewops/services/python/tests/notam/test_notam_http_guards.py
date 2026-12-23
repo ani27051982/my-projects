@@ -1,5 +1,6 @@
 # Author: Animesh Kumar Dubey
 """notam-service HTTP: Idempotency-Key on confirm and correct, 503 while MongoDB is down, shedding rules."""
+
 from fastapi.testclient import TestClient
 from notam_fakes import ILS_EST, RWY, FakeRedis
 from pymongo.errors import ServerSelectionTimeoutError
@@ -74,15 +75,21 @@ def test_mongo_down_answers_503_fast_and_the_breaker_shows_it():
     assert svc.repo.breaker.state is BreakerState.OPEN and svc.repo.breaker is svc.review.breaker
     report = client.get("/health/breakers").json()
     assert report["status"] == "DEGRADED" and "mongo-notam" in [b["name"] for b in report["breakers"]]
-    assert svc.metrics.registry.get_sample_value(
-        "crewops_events_total", {"service": "notam-service", "topic": "notam.store", "outcome": "unavailable"}) == 4
+    assert (
+        svc.metrics.registry.get_sample_value(
+            "crewops_events_total", {"service": "notam-service", "topic": "notam.store", "outcome": "unavailable"}
+        )
+        == 4
+    )
 
 
 def test_guarded_stores_pass_through_when_mongo_is_up(fake_db):
     svc = service(fake_db, guard=True)
     client = TestClient(create_app(svc))
-    assert client.post("/notams/parse", json={"notam_id": "A1234/26", "station": "KJFK", "text": RWY}).json()[
-        "status"] == "ACCEPTED"
+    assert (
+        client.post("/notams/parse", json={"notam_id": "A1234/26", "station": "KJFK", "text": RWY}).json()["status"]
+        == "ACCEPTED"
+    )
     assert svc.repo.breaker.state is BreakerState.CLOSED
 
 

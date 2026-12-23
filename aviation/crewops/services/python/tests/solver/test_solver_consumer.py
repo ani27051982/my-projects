@@ -1,6 +1,7 @@
 # Author: Animesh Kumar Dubey
 """recovery-solver's consumer: requests from the bus, the forecast the risk run scored, the lock retried, and the
 Kafka wiring and readiness."""
+
 from __future__ import annotations
 
 import json
@@ -16,9 +17,16 @@ from crewops.solver.worker import ClusterLocked, InMemoryProvider, SolveWorker, 
 
 
 def _request(sc, scenario_id="sc-bus", run_id="risk-run-1"):
-    return envelope({"scenario_id": scenario_id, "cluster_id": "CL-bus", "crew_ids": sc.at_risk,
-                     "risk_ids": [f"{run_id}:{c}:DUTY_BREACH" for c in sc.at_risk],
-                     "deadline_s": 30, "roster_version": 3})
+    return envelope(
+        {
+            "scenario_id": scenario_id,
+            "cluster_id": "CL-bus",
+            "crew_ids": sc.at_risk,
+            "risk_ids": [f"{run_id}:{c}:DUTY_BREACH" for c in sc.at_risk],
+            "deadline_s": 30,
+            "roster_version": 3,
+        }
+    )
 
 
 class Broken:
@@ -40,8 +48,9 @@ def test_stored_forecast_provider(scenario, fake_redis):
     assert ctx.run_id == "risk-run-1" and ctx.day == scenario.sim.service_date
     assert ctx.forecast["forecasts"] == scenario.forecast["forecasts"]
     assert provider.context(_request(scenario, run_id="other")).run_id == "fallback"
-    assert ss.StoredForecastProvider(scenario.engine, Broken(), fallback).context(_request(scenario)).run_id == \
-        "fallback"
+    assert (
+        ss.StoredForecastProvider(scenario.engine, Broken(), fallback).context(_request(scenario)).run_id == "fallback"
+    )
     with pytest.raises(LookupError, match="no stored forecast"):
         ss.StoredForecastProvider(scenario.engine, None).context(_request(scenario))
 
@@ -49,8 +58,9 @@ def test_stored_forecast_provider(scenario, fake_redis):
 def test_consumer_publishes_options_skips_repeats_and_retries_a_locked_cluster(scenario, fake_redis):
     fake_redis.set("risk:forecast:risk-run-1", json.dumps(scenario.forecast))
     bus = MemoryBus()
-    worker = SolveWorker(InMemoryProvider(scenario.engine, {"forecasts": []}, scenario.sim.service_date), bus,
-                         fake_redis, paths=300)
+    worker = SolveWorker(
+        InMemoryProvider(scenario.engine, {"forecasts": []}, scenario.sim.service_date), bus, fake_redis, paths=300
+    )
     worker.provider = ss.StoredForecastProvider(scenario.engine, worker.redis)
     consumer = ss.SolveConsumer(worker)
     out = consumer.handle("recovery.requested.v1", _request(scenario))

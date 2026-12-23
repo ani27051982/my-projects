@@ -1,5 +1,6 @@
 """Promotion gate: the candidate must beat both baselines' pinball loss on the test months (overall and, by
 default, on every horizon) and keep p10-p90 coverage within 80% plus or minus 5 points after calibration."""
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -16,8 +17,14 @@ class GateResult:
         return asdict(self)
 
 
-def promotion_gate(results: dict, candidate: str = "gnn", baselines: tuple[str, ...] = ("propagation", "hgb"),
-                   target: float = 0.8, tolerance: float = 0.05, per_horizon: bool = True) -> GateResult:
+def promotion_gate(
+    results: dict,
+    candidate: str = "gnn",
+    baselines: tuple[str, ...] = ("propagation", "hgb"),
+    target: float = 0.8,
+    tolerance: float = 0.05,
+    per_horizon: bool = True,
+) -> GateResult:
     models = results["models"]
     if candidate not in models:
         return GateResult(False, [f"no results for candidate {candidate}"])
@@ -34,8 +41,15 @@ def promotion_gate(results: dict, candidate: str = "gnn", baselines: tuple[str, 
             bres = models[base]["calibrated"]
             bm = bres["overall"] if scope == "overall" else bres["by_horizon"][scope[1:]]
             ok = cm["pinball"] < bm["pinball"]
-            checks.append({"check": f"pinball<{base}", "scope": scope, "candidate": cm["pinball"],
-                           "reference": bm["pinball"], "passed": ok})
+            checks.append(
+                {
+                    "check": f"pinball<{base}",
+                    "scope": scope,
+                    "candidate": cm["pinball"],
+                    "reference": bm["pinball"],
+                    "passed": ok,
+                }
+            )
             if not ok:
                 reasons.append(f"{scope}: pinball {cm['pinball']:.3f} not below {base} {bm['pinball']:.3f}")
         cov = cm["coverage_80"]

@@ -1,4 +1,5 @@
 """Tests for the solve worker: contract, lock, idempotency, deadline and the app."""
+
 # Author: Animesh Kumar Dubey
 import time
 
@@ -13,8 +14,15 @@ from crewops.solver.worker import InMemoryProvider, SolveWorker, idem_key, lock_
 
 
 def _request(sc, scenario_id="sc-1", deadline=30, crews=None):
-    return envelope({"scenario_id": scenario_id, "cluster_id": "CL-test", "crew_ids": crews or sc.at_risk,
-                     "deadline_s": deadline, "roster_version": 7})
+    return envelope(
+        {
+            "scenario_id": scenario_id,
+            "cluster_id": "CL-test",
+            "crew_ids": crews or sc.at_risk,
+            "deadline_s": deadline,
+            "roster_version": 7,
+        }
+    )
 
 
 def _worker(sc, redis=None, **kw):

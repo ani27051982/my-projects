@@ -1,4 +1,5 @@
 """Scenario builder and an independent legality check for the solver tests."""
+
 # Author: Animesh Kumar Dubey
 from dataclasses import dataclass
 
@@ -19,8 +20,9 @@ class Scenario:
     at_risk: list[str]
 
 
-def make_scenario(seed: int = 7, hub: str = "ATL", peak: float = 120.0, n_tails: int = 72,
-                  paths: int = 400) -> Scenario:
+def make_scenario(
+    seed: int = 7, hub: str = "ATL", peak: float = 120.0, n_tails: int = 72, paths: int = 400
+) -> Scenario:
     net = ns.build_network(ns.NetworkConfig(seed=seed, days=3, n_tails=n_tails))
     world = cr.build_world(net)
     sim = ns.simulate_day(net, 1, [ns.Storm(hub, 15, 4, peak)])
@@ -39,7 +41,7 @@ def independent_check(sc: Scenario, compiled, changes: list[dict]) -> list[tuple
     table = sc.engine.table(day)
     seats = {pid: dict(sp.original) for pid, sp in compiled.pairings.items()}
     today = {pid: list(world.pairings[pid].duties[world.pairings[pid].dates.index(day)]) for pid in seats}
-    future = {pid: list(world.pairings[pid].duties[world.pairings[pid].dates.index(day) + 1:]) for pid in seats}
+    future = {pid: list(world.pairings[pid].duties[world.pairings[pid].dates.index(day) + 1 :]) for pid in seats}
     deadhead: dict[str, str] = {}
     swaps = [ch for ch in changes if ch["type"] == "SWAP"]
     for ch in changes:
@@ -86,8 +88,12 @@ def independent_check(sc: Scenario, compiled, changes: list[dict]) -> list[tuple
             proj = duty
             if is_today:
                 idx = [table.index[x] for x in legs]
-                proj = delayed_duty(rules, [world.leg(x, x in dh) for x in legs], list(projected.dep[0, idx]),
-                                    list(projected.arr[0, idx]))
+                proj = delayed_duty(
+                    rules,
+                    [world.leg(x, x in dh) for x in legs],
+                    list(projected.dep[0, idx]),
+                    list(projected.arr[0, idx]),
+                )
             codes |= set(rules.check(hist_proj, proj).codes)
             if codes:
                 failures.append((crew, legs[0], sorted(codes)))

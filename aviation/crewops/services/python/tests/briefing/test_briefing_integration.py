@@ -1,5 +1,6 @@
 # Author: Animesh Kumar Dubey
 """BriefingStore and the wired service against MongoDB 8 in Testcontainers."""
+
 import pytest
 from notam_fakes import mongo_url
 from pymongo.errors import DuplicateKeyError

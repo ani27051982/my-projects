@@ -3,6 +3,7 @@
 It returns the same JSON object the model is asked for, so the service, the cache, the review queue
 and the tests all run without a model. Its confidence is a rule score, not a probability from a model.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -22,8 +23,14 @@ POLICY: dict[str, tuple[str, int]] = {
 }
 
 QCODE_TYPE = {
-    "QMRLC": "RWY_CLOSED", "QICAS": "ILS_US", "QICXX": "ILS_US", "QMXLC": "TWY_CLOSED", "QRTCA": "AIRSPACE_RESTRICTION",
-    "QOLAS": "OBST_LIGHTS_US", "QFUAU": "FUEL_UNAVAILABLE", "QFALC": "AD_CLOSED",
+    "QMRLC": "RWY_CLOSED",
+    "QICAS": "ILS_US",
+    "QICXX": "ILS_US",
+    "QMXLC": "TWY_CLOSED",
+    "QRTCA": "AIRSPACE_RESTRICTION",
+    "QOLAS": "OBST_LIGHTS_US",
+    "QFUAU": "FUEL_UNAVAILABLE",
+    "QFALC": "AD_CLOSED",
 }
 
 _ID = re.compile(r"^\s*([A-Z]\d{4}/\d{2})\s+NOTAM[NRC]", re.M)

@@ -1,5 +1,6 @@
 # Author: Animesh Kumar Dubey
 """Central JSON logs: the record format, correlation-id propagation from X-Correlation-Id, trace ids, OTLP."""
+
 from __future__ import annotations
 
 import io
@@ -246,8 +247,7 @@ def test_otlp_exports_logs_with_correlation_and_spans(fake_exporters, protocol):
             pass
         setup.logger_provider.force_flush()
         setup.tracer_provider.force_flush()
-        records = [r for r in fake_exporters["logs"].get_finished_logs()
-                   if r.log_record.body == "exported 1"]
+        records = [r for r in fake_exporters["logs"].get_finished_logs() if r.log_record.body == "exported 1"]
         assert records, "the warning went out over OTLP"
         record = records[0]
         assert record.log_record.attributes["correlation_id"] == "otlp-cid"
@@ -269,3 +269,13 @@ def test_otlp_handler_never_raises(monkeypatch):
     monkeypatch.setattr(handler, "handleError", errors.append)
     handler.emit(logging.LogRecord("x", logging.ERROR, __file__, 1, "msg", None, None))
     assert len(errors) == 1
+
+
+def test_without_the_otel_api_the_incoming_traceparent_is_used(monkeypatch):
+    monkeypatch.setattr(logs, "_otel_trace", lambda: None)
+    assert logs.current_trace() == (None, None)
+    token = logs._trace_header.set((TRACE, SPAN))
+    try:
+        assert logs.current_trace() == (TRACE, SPAN)
+    finally:
+        logs._trace_header.reset(token)

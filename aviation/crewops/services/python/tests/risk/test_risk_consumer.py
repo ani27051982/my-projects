@@ -1,6 +1,7 @@
 # Author: Animesh Kumar Dubey
 """risk-engine's consumers: forecasts debounced into one run, actual delays pinned, the forecast kept for the
 solver, and the Kafka wiring and readiness."""
+
 from __future__ import annotations
 
 import time
@@ -37,8 +38,12 @@ def test_actual_delays_are_pinned_into_the_forecast(engine, forecast, fake_redis
     consumer, _ = _consumer(engine, fake_redis)
     leg = forecast["forecasts"][0]["leg_id"]
     assert consumer.merged(forecast) is forecast  # nothing known yet
-    status = {"leg_id": leg, "status": "DEPARTED", "sched_dep": "2026-06-02T12:00:00+00:00",
-              "act_dep": "2026-06-02T12:47:00+00:00"}
+    status = {
+        "leg_id": leg,
+        "status": "DEPARTED",
+        "sched_dep": "2026-06-02T12:00:00+00:00",
+        "act_dep": "2026-06-02T12:47:00+00:00",
+    }
     consumer.handle("flight.status.v1", status)
     consumer.handle("flight.status.v1", {"leg_id": leg, "status": "SCHEDULED", "sched_dep": "x", "act_dep": None})
     consumer.handle("flight.status.v1", {"status": "DEPARTED"})  # no leg id: ignored
@@ -53,8 +58,14 @@ def test_actual_delays_are_pinned_into_the_forecast(engine, forecast, fake_redis
 def test_actual_delays_are_bounded(engine, fake_redis):
     consumer, _ = _consumer(engine, fake_redis, max_actuals=2)
     for n in range(3):
-        consumer.observe({"leg_id": f"L{n}", "status": "DEPARTED", "sched_dep": "2026-06-02T12:00:00Z",
-                          "act_dep": "2026-06-02T12:10:00Z"})
+        consumer.observe(
+            {
+                "leg_id": f"L{n}",
+                "status": "DEPARTED",
+                "sched_dep": "2026-06-02T12:00:00Z",
+                "act_dep": "2026-06-02T12:10:00Z",
+            }
+        )
     assert list(consumer.actual) == ["L1", "L2"]
 
 
@@ -65,9 +76,16 @@ def test_bad_forecasts_and_unknown_topics_raise(engine, fake_redis):
     with pytest.raises(ValueError, match="does not consume"):
         consumer.handle("risk.items.v1", {})
     # A forecast that names no known leg fails in the debounced run: counted, not raised.
-    consumer.handle("delay.forecast.v1", {"event_id": "e", "occurred_at": "2026-06-02T00:00:00Z", "run_id": "r",
-                                          "model_version": "m", "forecasts": [
-                                              {"leg_id": "nope", "horizon_min": 120, "p10": 0, "p50": 1, "p90": 2}]})
+    consumer.handle(
+        "delay.forecast.v1",
+        {
+            "event_id": "e",
+            "occurred_at": "2026-06-02T00:00:00Z",
+            "run_id": "r",
+            "model_version": "m",
+            "forecasts": [{"leg_id": "nope", "horizon_min": 120, "p10": 0, "p50": 1, "p90": 2}],
+        },
+    )
     assert consumer.debouncer.flush(force=True) == [] and consumer.debouncer.failures == 1
 
 
@@ -122,9 +140,18 @@ def test_roster_changes_reach_the_engines_world(engine, fake_redis, risk_world):
     consumer, _ = _consumer(RiskEngine(world, paths=50), fake_redis)
     ref = world.duties_on(world.start)[0]
     reserve = world.reserves(base=world.crews[ref.crew_id].base, rank=world.crews[ref.crew_id].rank)[0]
-    consumer.handle("roster.changed.v1", envelope({
-        "option_id": "opt-risk", "roster_version": 5, "crew_ids": [ref.crew_id, reserve],
-        "changes": [{"type": "RESERVE", "crew_id": ref.crew_id, "pairing_id": ref.pairing_id,
-                     "other_crew_id": reserve}]}))
+    consumer.handle(
+        "roster.changed.v1",
+        envelope(
+            {
+                "option_id": "opt-risk",
+                "roster_version": 5,
+                "crew_ids": [ref.crew_id, reserve],
+                "changes": [
+                    {"type": "RESERVE", "crew_id": ref.crew_id, "pairing_id": ref.pairing_id, "other_crew_id": reserve}
+                ],
+            }
+        ),
+    )
     assert consumer.status()["roster"] == {"roster_version": 5, "options_applied": 1}
     assert world.crew_on(ref.pairing_id)[world.crews[reserve].rank] == reserve

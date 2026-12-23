@@ -115,3 +115,29 @@ def test_api(fake_db, facts):
     assert c.get("/briefings/S2:crew").json()["version"] == 1
     assert c.get("/briefings/S2:crew", params={"version": 3}).status_code == 404
     assert len(c.get("/briefings", params={"shift_id": "S2"}).json()) == 1
+
+
+def test_without_a_bus_the_briefing_is_saved_but_not_announced(fake_db, facts):
+    svc = BriefingService(BriefingWriter(StandInLlm()), BriefingStore(fake_db))
+    saved = svc.create(facts, "crew")
+    assert saved["version"] == 1 and saved["grounded"]
+    assert svc.store.get(saved["briefing_id"])["text"] == saved["text"]
+
+
+def test_store_reads_documents_written_without_a_timestamp_or_with_a_naive_one(fake_db):
+    from datetime import datetime
+
+    store = BriefingStore(fake_db)
+    fake_db["briefings"].insert_one({"briefing_id": "S9:crew", "shift_id": "S9", "version": 1, "text": "old"})
+    fake_db["briefings"].insert_one(
+        {
+            "briefing_id": "S9:crew",
+            "shift_id": "S9",
+            "version": 2,
+            "text": "naive",
+            "created_at": datetime(2026, 12, 23, 6, 0),
+        }
+    )
+    old = store.get("S9:crew", 1)
+    assert old == {"briefing_id": "S9:crew", "shift_id": "S9", "version": 1, "text": "old"}
+    assert store.get("S9:crew")["created_at"] == "2026-12-23T06:00:00+00:00"

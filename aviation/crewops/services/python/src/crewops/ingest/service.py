@@ -1,5 +1,6 @@
 """FastAPI app for the ingest-service: start, watch and stop a replay of a simulated day, and poll the live
 METAR and NOTAM sources (each behind a circuit breaker; see crewops.ingest.sources)."""
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -73,8 +74,9 @@ class ReplayService:
         return self.status()
 
 
-def create_app(bus: Bus | None = None, source: Source = simulated_source,
-               poller: SourcePoller | None = None) -> FastAPI:
+def create_app(
+    bus: Bus | None = None, source: Source = simulated_source, poller: SourcePoller | None = None
+) -> FastAPI:
     service = ReplayService(bus or MemoryBus(), source, metrics=poller.metrics if poller is not None else None)
     app = base_app("ingest-service", service.metrics, breakers=lambda: poller.breakers if poller else [])
     app.state.service, app.state.poller = service, poller
@@ -121,8 +123,13 @@ def build_poller(bus: Bus, env: dict[str, str] | None = None) -> SourcePoller:
     metar_url = env.get("METAR_URL", AWC_URL)
     notam_url = env.get("NOTAM_URL", "")
     stations = env.get("AIRPORTS", "KATL,KORD,KDFW,KDEN,KJFK,KLGA,KEWR").split(",")
-    return SourcePoller(bus, stations, weather=AwcMetarFetcher(metar_url, metrics=metrics) if metar_url else None,
-                        notams=HttpNotamFetcher(notam_url, metrics=metrics) if notam_url else None, metrics=metrics)
+    return SourcePoller(
+        bus,
+        stations,
+        weather=AwcMetarFetcher(metar_url, metrics=metrics) if metar_url else None,
+        notams=HttpNotamFetcher(notam_url, metrics=metrics) if notam_url else None,
+        metrics=metrics,
+    )
 
 
 def build_default() -> FastAPI:

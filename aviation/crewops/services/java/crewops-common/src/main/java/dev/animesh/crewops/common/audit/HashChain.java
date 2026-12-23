@@ -22,11 +22,16 @@ public final class HashChain {
     }
 
     public static String sha256Hex(String text) {
+        return digestHex("SHA-256", text);
+    }
+
+    /** Hex digest of the UTF-8 bytes of {@code text}; an algorithm the JVM lacks is an IllegalStateException. */
+    static String digestHex(String algorithm, String text) {
         try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            MessageDigest digest = MessageDigest.getInstance(algorithm);
             return HexFormat.of().formatHex(digest.digest(text.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 not available", e);
+            throw new IllegalStateException(algorithm + " not available", e);
         }
     }
 }

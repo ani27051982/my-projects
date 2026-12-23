@@ -1,4 +1,5 @@
 """The typer CLI, a tiny Ray Tune search, and one slow check on the real 2013 data."""
+
 # Author: Animesh Kumar Dubey
 import json
 from dataclasses import replace
@@ -30,17 +31,37 @@ def test_train_backtest_gate_commands(tmp_path, small_data, monkeypatch):
         return {"best_config": {"hidden": 16}, "best_val_pinball": 1.0, "trials": [], "train_config": base}
 
     monkeypatch.setattr("crewops.ml.tune.tune_gnn", fake_tune)
-    out = runner.invoke(cli.app, ["train", "--data", "synthetic", "--out", str(bundle), "--mlruns", str(mlruns),
-                                  "--max-epochs", "1", "--hidden", "8", "--hgb-max-rows", "500", "--tune",
-                                  "--tune-samples", "2"])
+    out = runner.invoke(
+        cli.app,
+        [
+            "train",
+            "--data",
+            "synthetic",
+            "--out",
+            str(bundle),
+            "--mlruns",
+            str(mlruns),
+            "--max-epochs",
+            "1",
+            "--hidden",
+            "8",
+            "--hgb-max-rows",
+            "500",
+            "--tune",
+            "--tune-samples",
+            "2",
+        ],
+    )
     assert out.exit_code == 0, out.output
     assert "saved" in out.output and calls["samples"] == 2
     meta = json.loads((bundle / "bundle.json").read_text())["meta"]
     assert meta["mlflow_run_id"] and meta["tune"]["best_config"] == {"hidden": 16}
     assert meta["config"]["hidden"] == 16 and (bundle / "history.json").exists()
 
-    out = runner.invoke(cli.app, ["backtest", "--data", "synthetic", "--bundle", str(bundle), "--out", str(results),
-                                  "--mlruns", str(mlruns)])
+    out = runner.invoke(
+        cli.app,
+        ["backtest", "--data", "synthetic", "--bundle", str(bundle), "--out", str(results), "--mlruns", str(mlruns)],
+    )
     assert out.exit_code == 0, out.output
     doc = json.loads(results.read_text())
     assert set(doc["splits"]) == {"test", "val", "calib"} and "gate" in doc and doc["data"] == "synthetic"
@@ -48,8 +69,12 @@ def test_train_backtest_gate_commands(tmp_path, small_data, monkeypatch):
 
     out = runner.invoke(cli.app, ["gate", "--results", str(results)])
     assert out.exit_code == (0 if doc["gate"]["passed"] else 1)
-    passing = {"models": {m: {"calibrated": {"overall": {"pinball": p, "coverage_80": 0.8}, "by_horizon": {}}}
-                          for m, p in (("gnn", 1.0), ("propagation", 2.0), ("hgb", 3.0))}}
+    passing = {
+        "models": {
+            m: {"calibrated": {"overall": {"pinball": p, "coverage_80": 0.8}, "by_horizon": {}}}
+            for m, p in (("gnn", 1.0), ("propagation", 2.0), ("hgb", 3.0))
+        }
+    }
     good = tmp_path / "good.json"
     good.write_text(json.dumps(passing))
     out = runner.invoke(cli.app, ["gate", "--results", str(good)])
@@ -77,8 +102,9 @@ def test_tiny_ray_tune_search(tiny_ds, tiny_cfg, tmp_path):
     from crewops.ml.tune import default_space, tune_gnn
 
     space = {"hidden": ray_tune.grid_search([8, 16]), "lr": 3e-3}
-    report = tune_gnn(tiny_ds, replace(tiny_cfg, max_epochs=1), num_samples=1, space=space,
-                      storage_path=tmp_path / "ray", cpus=2)
+    report = tune_gnn(
+        tiny_ds, replace(tiny_cfg, max_epochs=1), num_samples=1, space=space, storage_path=tmp_path / "ray", cpus=2
+    )
     assert len(report["trials"]) == 2
     assert report["best_config"]["hidden"] in (8, 16) and np.isfinite(report["best_val_pinball"])
     assert report["train_config"].hidden == report["best_config"]["hidden"]
@@ -100,8 +126,42 @@ def test_real_2013_features_are_leak_free_and_complete():
     assert (frame.prev_connects == 0).all()  # only NYC departures: the inbound leg is never in the data
     known = frame.prev_arr_known == 1
     assert known.mean() > 0.5
-    ds = build_dataset(legs[legs.sched_dep.dt.month <= 4], weather,
-                       {"train": [1], "val": [2], "calib": [3], "test": [4]}, train_fraction=0.2)
+    ds = build_dataset(
+        legs[legs.sched_dep.dt.month <= 4],
+        weather,
+        {"train": [1], "val": [2], "calib": [3], "test": [4]},
+        train_fraction=0.2,
+    )
     assert ds.meta["train_days"] == 6
     graph = ds.graphs("val")[0]
     assert graph["leg"].num_nodes > 1000
+
+
+def test_train_without_tuning_keeps_the_given_config(tmp_path, small_data, monkeypatch):
+    def no_tune(*args, **kwargs):
+        raise AssertionError("tune_gnn must not run without --tune")
+
+    monkeypatch.setattr("crewops.ml.tune.tune_gnn", no_tune)
+    bundle = tmp_path / "bundle"
+    out = runner.invoke(
+        cli.app,
+        [
+            "train",
+            "--data",
+            "synthetic",
+            "--out",
+            str(bundle),
+            "--mlruns",
+            str(tmp_path / "mlruns"),
+            "--max-epochs",
+            "1",
+            "--hidden",
+            "8",
+            "--hgb-max-rows",
+            "500",
+        ],
+    )
+    assert out.exit_code == 0, out.output
+    assert "tune best" not in out.output and "saved" in out.output
+    meta = json.loads((bundle / "bundle.json").read_text())["meta"]
+    assert "tune" not in meta and meta["config"]["hidden"] == 8 and meta["mlflow_run_id"]

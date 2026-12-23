@@ -8,6 +8,7 @@ together), per-leg noise, and propagation along each tail's rotation through tur
 Legs come out in LEG_COLUMNS with planned and actual times, so the risk engine, the solver and
 the replay feed run the same code on simulated and real days.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -23,8 +24,30 @@ from crewops.data import airports
 from crewops.data.schema import LEG_COLUMNS, WEATHER_COLUMNS
 
 HUBS = ("ATL", "ORD", "DFW")
-SPOKES = ("BOS", "LGA", "DCA", "PHL", "MIA", "MCO", "TPA", "CLT", "DTW", "MSP", "STL", "MCI", "DEN", "PHX",
-          "LAS", "IAH", "MSY", "BNA", "RDU", "PIT", "CLE", "IND")
+SPOKES = (
+    "BOS",
+    "LGA",
+    "DCA",
+    "PHL",
+    "MIA",
+    "MCO",
+    "TPA",
+    "CLT",
+    "DTW",
+    "MSP",
+    "STL",
+    "MCI",
+    "DEN",
+    "PHX",
+    "LAS",
+    "IAH",
+    "MSY",
+    "BNA",
+    "RDU",
+    "PIT",
+    "CLE",
+    "IND",
+)
 CARRIER = "CX"
 MAX_LEG_KM = 2500.0
 HUB_TURN = (50, 80)
@@ -38,10 +61,10 @@ FORECAST_SIGMA = {120: 0.2, 240: 0.35, 360: 0.5}
 # Delay generator parameters (minutes). The stand-in forecaster knows these distributions but not the draws.
 NOISE_SHIFT = -5.0
 NOISE_SHAPE, NOISE_SCALE = 1.2, 9.0
-SHARED_SHAPE = 4.0          # gamma shape of the airport-hour shared factor (mean 1)
-LEG_SHAPE = 6.0             # gamma shape of the per-leg factor (mean 1)
+SHARED_SHAPE = 4.0  # gamma shape of the airport-hour shared factor (mean 1)
+LEG_SHAPE = 6.0  # gamma shape of the per-leg factor (mean 1)
 AIRBORNE_SD = 4.0
-HOLDING_SHARE = 0.35        # share of the destination airport-hour shock added as holding
+HOLDING_SHARE = 0.35  # share of the destination airport-hour shock added as holding
 
 
 def great_circle_km(a: str, b: str) -> float:
@@ -89,8 +112,8 @@ class NetworkConfig:
 @dataclass
 class Network:
     config: NetworkConfig
-    legs: pd.DataFrame            # planned legs in LEG_COLUMNS (actual times empty)
-    tails: pd.DataFrame           # tail_no, hub
+    legs: pd.DataFrame  # planned legs in LEG_COLUMNS (actual times empty)
+    tails: pd.DataFrame  # tail_no, hub
 
     def day(self, index: int) -> date:
         return self.config.start + timedelta(days=index)
@@ -133,9 +156,19 @@ def build_network(config: NetworkConfig | None = None) -> Network:
             for k, (o, dst, dep, arr) in enumerate(legs):
                 flight_no = f"{CARRIER}{1000 + t * 8 + k}"
                 dep_u, arr_u = pd.Timestamp(dep).tz_convert("UTC"), pd.Timestamp(arr).tz_convert("UTC")
-                rows.append({"leg_id": f"{flight_no}-{o}-{dep_u:%Y%m%dT%H%M}", "tail_no": tail_no,
-                             "flight_no": flight_no, "carrier": CARRIER, "origin": o, "dest": dst,
-                             "sched_dep": dep_u, "sched_arr": arr_u, "service_date": day})
+                rows.append(
+                    {
+                        "leg_id": f"{flight_no}-{o}-{dep_u:%Y%m%dT%H%M}",
+                        "tail_no": tail_no,
+                        "flight_no": flight_no,
+                        "carrier": CARRIER,
+                        "origin": o,
+                        "dest": dst,
+                        "sched_dep": dep_u,
+                        "sched_arr": arr_u,
+                        "service_date": day,
+                    }
+                )
             if legs:
                 pos, prev_arr = legs[-1][1], legs[-1][3]
     frame = pd.DataFrame(rows)
@@ -147,8 +180,16 @@ def build_network(config: NetworkConfig | None = None) -> Network:
     return Network(config, frame, pd.DataFrame(tails))
 
 
-def _tail_day(rng: np.random.Generator, config: NetworkConfig, hub: str, pos: str, t: datetime, day: date,
-              target: int, reach: list[str]) -> list[tuple[str, str, datetime, datetime]]:
+def _tail_day(
+    rng: np.random.Generator,
+    config: NetworkConfig,
+    hub: str,
+    pos: str,
+    t: datetime,
+    day: date,
+    target: int,
+    reach: list[str],
+) -> list[tuple[str, str, datetime, datetime]]:
     legs: list[tuple[str, str, datetime, datetime]] = []
     hub_tz = airports.tz(hub)
     day_end = datetime.combine(day, time(23, 0), hub_tz)
@@ -188,8 +229,14 @@ def _tail_day(rng: np.random.Generator, config: NetworkConfig, hub: str, pos: st
 class Rotations:
     """Each tail's legs in time order, the turn slack before every leg, and vectorised propagation."""
 
-    def __init__(self, tail: np.ndarray, sched_dep_s: np.ndarray, sched_arr_s: np.ndarray, origin: np.ndarray,
-                 turn: Callable[[str], int] = min_turn) -> None:
+    def __init__(
+        self,
+        tail: np.ndarray,
+        sched_dep_s: np.ndarray,
+        sched_arr_s: np.ndarray,
+        origin: np.ndarray,
+        turn: Callable[[str], int] = min_turn,
+    ) -> None:
         n = len(tail)
         order = np.lexsort((sched_dep_s, tail))
         self.prev = np.full(n, -1, dtype=np.int64)
@@ -205,8 +252,12 @@ class Rotations:
 
     @classmethod
     def from_frame(cls, legs: pd.DataFrame) -> Rotations:
-        return cls(legs["tail_no"].to_numpy(), _seconds(legs["sched_dep"]), _seconds(legs["sched_arr"]),
-                   legs["origin"].to_numpy())
+        return cls(
+            legs["tail_no"].to_numpy(),
+            _seconds(legs["sched_dep"]),
+            _seconds(legs["sched_arr"]),
+            legs["origin"].to_numpy(),
+        )
 
     def propagate(self, own_dep: np.ndarray, block_dev: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """own_dep and block_dev are (paths, legs) minutes; returns departure and arrival delays."""
@@ -259,8 +310,10 @@ def weather_day(network: Network, index: int, storms: Iterable[Storm] = ()) -> p
 
 
 def _lookup(weather: pd.DataFrame, airport: pd.Series, at: pd.Series) -> tuple[np.ndarray, np.ndarray]:
-    table = {(a, h): (i, s) for a, h, i, s in zip(weather["airport"], weather["hour"], weather["intensity"],
-                                                    weather["shared"], strict=True)}
+    table = {
+        (a, h): (i, s)
+        for a, h, i, s in zip(weather["airport"], weather["hour"], weather["intensity"], weather["shared"], strict=True)
+    }
     hours = pd.to_datetime(at, utc=True).dt.floor("h")
     out = [table.get((a, h), (3.0, 1.0)) for a, h in zip(airport, hours, strict=True)]
     arr = np.array(out, dtype=float).reshape(-1, 2)
@@ -278,9 +331,17 @@ def observations(weather: pd.DataFrame, seed: int = 0) -> pd.DataFrame:
     vis = np.where(storm, np.round(rng.uniform(0.5, 4.0, n), 1), 10.0)
     precip = np.where(storm, np.round(rng.uniform(0.1, 0.8, n), 2), 0.0)
     temp = np.round(24 + rng.normal(0, 4, n) - storm * 3, 1)
-    frame = pd.DataFrame({"station": icao, "observed_at": weather["hour"] + pd.Timedelta(minutes=51),
-                          "temp_c": temp, "wind_kt": wind, "gust_kt": gust, "visibility_mi": vis,
-                          "precip_in": precip})
+    frame = pd.DataFrame(
+        {
+            "station": icao,
+            "observed_at": weather["hour"] + pd.Timedelta(minutes=51),
+            "temp_c": temp,
+            "wind_kt": wind,
+            "gust_kt": gust,
+            "visibility_mi": vis,
+            "precip_in": precip,
+        }
+    )
     return frame[WEATHER_COLUMNS].sort_values(["observed_at", "station"]).reset_index(drop=True)
 
 
@@ -310,8 +371,9 @@ def simulate_delays(legs: pd.DataFrame, weather: pd.DataFrame, seed: int) -> pd.
     return out
 
 
-def forecast_quantiles(legs: pd.DataFrame, weather: pd.DataFrame, seed: int, horizons: Iterable[int] = HORIZONS,
-                       draws: int = 400) -> pd.DataFrame:
+def forecast_quantiles(
+    legs: pd.DataFrame, weather: pd.DataFrame, seed: int, horizons: Iterable[int] = HORIZONS, draws: int = 400
+) -> pd.DataFrame:
     """Stand-in for the delay GNN: quantiles of each leg's own departure delay.
 
     It knows the generator's shock distributions and sees the airport-hour intensity through a
@@ -333,16 +395,34 @@ def forecast_quantiles(legs: pd.DataFrame, weather: pd.DataFrame, seed: int, hor
         f = rng.gamma(LEG_SHAPE, 1.0 / LEG_SHAPE, (n, draws))
         x = noise + seen[:, None] * g * f
         q = np.quantile(x, [0.1, 0.5, 0.9], axis=1) if n else np.zeros((3, 0))
-        rows.append(pd.DataFrame({"leg_id": legs["leg_id"].to_numpy(), "horizon_min": h,
-                                  "p10": np.round(q[0], 1), "p50": np.round(q[1], 1), "p90": np.round(q[2], 1)}))
+        rows.append(
+            pd.DataFrame(
+                {
+                    "leg_id": legs["leg_id"].to_numpy(),
+                    "horizon_min": h,
+                    "p10": np.round(q[0], 1),
+                    "p50": np.round(q[1], 1),
+                    "p90": np.round(q[2], 1),
+                }
+            )
+        )
     return pd.concat(rows, ignore_index=True)
 
 
-def forecast_payload(quantiles: pd.DataFrame, run_id: str, model_version: str = "sim-standin-1",
-                     baseline: bool = False) -> dict:
+def forecast_payload(
+    quantiles: pd.DataFrame, run_id: str, model_version: str = "sim-standin-1", baseline: bool = False
+) -> dict:
     """A delay.forecast.v1 payload (without event_id and occurred_at)."""
-    items = [{"leg_id": str(r.leg_id), "horizon_min": int(r.horizon_min), "p10": float(r.p10), "p50": float(r.p50),
-              "p90": float(r.p90)} for r in quantiles.itertuples(index=False)]
+    items = [
+        {
+            "leg_id": str(r.leg_id),
+            "horizon_min": int(r.horizon_min),
+            "p10": float(r.p10),
+            "p50": float(r.p50),
+            "p90": float(r.p90),
+        }
+        for r in quantiles.itertuples(index=False)
+    ]
     return {"run_id": run_id, "model_version": model_version, "baseline": baseline, "forecasts": items}
 
 

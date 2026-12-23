@@ -1,4 +1,5 @@
 """Live state of every leg and the latest weather, fed by flight.status.v1 and wx.observation.v1 events."""
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 

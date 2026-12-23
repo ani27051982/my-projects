@@ -277,7 +277,7 @@ JAVA_HOME=/path/to/jdk-25 mvn -B verify
 `verify` runs unit tests (Surefire, `*Test`, jqwik `*Properties`), integration tests (Failsafe, `*IT`,
 including the Toxiproxy `*FailureIT` and a real WebSocket client test) against PostgreSQL, MongoDB, Redis
 and Kafka in Testcontainers (Docker must be running), ArchUnit rules, and fails a module whose JaCoCo line
-coverage is under 90 %. Reports: `*/target/site/jacoco/index.html`.
+coverage is under 99 % (each module is at 100 % now). Reports: `*/target/site/jacoco/index.html`.
 
 ## Run locally
 

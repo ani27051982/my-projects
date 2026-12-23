@@ -566,10 +566,11 @@ jobs:
           else:
               print("::warning::no risk items after 10 minutes; the recovery flow will be skipped")
           PY
+      # As the runner's user, so k6 can write its summary into the checked-out folder (the image's own user cannot).
       - name: k6 smoke (k6 2.4.0)
         working-directory: aviation/crewops/tests/load
         run: >-
-          docker run --rm --network host -v "$PWD:/load" -w /load grafana/k6:2.4.0
+          docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/load" -w /load grafana/k6:2.4.0
           run -e PROFILE=smoke -e SUMMARY_FILE=/load/summary-smoke.json crewops.js
       - name: Keep the k6 summary
         if: always()

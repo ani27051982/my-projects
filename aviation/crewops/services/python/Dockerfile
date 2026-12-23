@@ -19,7 +19,7 @@ FROM ${PYTHON_IMAGE} AS build
 ARG TORCH_VERSION=2.15.0
 ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
 # mlflow (models:/ URIs) and Ray Tune; set EXTRAS="" for a smaller serving-only image without MLflow.
-ARG EXTRAS=mlops
+ARG EXTRAS=mlops,otel
 ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1
 RUN python -m venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH

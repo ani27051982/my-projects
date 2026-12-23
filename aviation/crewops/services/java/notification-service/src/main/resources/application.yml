@@ -44,6 +44,12 @@ crewops:
       poll-ms: ${RELAY_POLL_MS:2000}
     sandbox:
       fail-crews: ${SANDBOX_FAIL_CREWS:}
+    # The console's live feed at /ws/notifications (JWT in ?access_token=, ops roles only).
+    live:
+      enabled: ${LIVE_ENABLED:true}
+      heartbeat: ${LIVE_HEARTBEAT:15s}
+      allowed-origins: ${LIVE_ALLOWED_ORIGINS:*}
+      roles: ${LIVE_ROLES:controller,scheduler,viewer,rules-owner,ml-owner}
 
 # Outbound sends run as CircuitBreaker(Bulkhead(channel.deliver)). A DeliveryException means "this crew
 # member could not be reached" and does not count against the breaker; any other exception (the provider
@@ -93,7 +99,26 @@ management:
       export:
         otlp:
           endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+    logging:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:http://localhost:4318/v1/logs}
   logging:
     export:
       otlp:
-        enabled: false
+        enabled: ${OTEL_EXPORT_ENABLED:false}
+
+# Structured JSON logs on stdout (ECS by default; LOG_FORMAT=logstash also works, an empty value gives
+# plain text). trace_id, span_id and correlation_id come from the MDC on every line of a request.
+logging:
+  structured:
+    format:
+      console: ${LOG_FORMAT:ecs}
+    ecs:
+      service:
+        name: ${spring.application.name}
+        environment: ${DEPLOY_ENV:local}
+    json:
+      rename:
+        traceId: trace_id
+        spanId: span_id

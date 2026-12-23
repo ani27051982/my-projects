@@ -39,3 +39,29 @@ helm.sh/chart: {{ printf "%s-%s" .root.Chart.Name .root.Chart.Version }}
 {{- define "crewops.metricsPath" -}}
 {{- if eq .kind "java" -}}/actuator/prometheus{{- else -}}/metrics{{- end -}}
 {{- end -}}
+
+{{/* parentRefs of the release's HTTPRoutes: its own Gateway's listener (when it creates one) and any extra parents. */}}
+{{- define "crewops.parentRefs" -}}
+{{- $g := .root.Values.gatewayApi -}}
+{{- if $g.createGateway }}
+- name: {{ .root.Release.Name }}
+  sectionName: {{ .listener }}
+{{- end }}
+{{- range $g.parentRefs }}
+- {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{/* The OTLP endpoint the services use: the release's own collector when it runs one. */}}
+{{- define "crewops.otlpEndpoint" -}}
+{{- if .Values.observability.otelCollector.enabled -}}
+{{- printf "http://%s-otel-collector:4318" .Release.Name -}}
+{{- else -}}
+{{- .Values.config.otlpEndpoint -}}
+{{- end -}}
+{{- end -}}
+
+{{/* True ("true") when vLLM runs behind an InferencePool (two or more replicas). */}}
+{{- define "crewops.inferencePool" -}}
+{{- if and .Values.vllm.enabled .Values.vllm.inferencePool.enabled (gt (int .Values.vllm.replicas) 1) -}}true{{- end -}}
+{{- end -}}

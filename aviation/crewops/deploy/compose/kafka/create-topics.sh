@@ -20,3 +20,8 @@ for schema in /contracts/events/*.json; do
   done
 done
 rpk topic list --brokers "$BROKERS"
+
+# Consumer lag per group on /public_metrics (redpanda_kafka_consumer_group_lag_max), for the KafkaConsumerLagHigh
+# alert. Redpanda v24.3 does not know this setting yet; the alert then computes lag from the committed offsets.
+rpk cluster config set enable_consumer_group_metrics '["group", "partition", "consumer_lag"]' \
+  -X admin.hosts="${ADMIN_HOSTS:-redpanda:9644}" || echo "consumer group lag metric not available in this Redpanda; the alert uses the committed offsets instead"

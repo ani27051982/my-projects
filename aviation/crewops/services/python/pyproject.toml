@@ -35,6 +35,8 @@ dependencies = [
 [project.optional-dependencies]
 mlops = ["mlflow==3.19.0", "ray[tune]==2.61.0"]
 llm = ["transformers==5.27.1"]
+otel = ["opentelemetry-sdk==1.46.2", "opentelemetry-exporter-otlp-proto-http==1.46.2",
+        "opentelemetry-exporter-otlp-proto-grpc==1.46.2"]
 dev = ["pytest==9.2.0", "pytest-cov", "hypothesis==6.177.3", "testcontainers==4.15.0", "ruff"]
 
 [project.scripts]
@@ -55,6 +57,7 @@ markers = [
   "integration: needs Docker (Testcontainers)",
   "slow: trains small models",
   "real_llm: needs the Qwen2.5-0.5B model from Hugging Face (CI only)",
+  "failure: cuts or slows links with Toxiproxy (Docker; TOXIPROXY_IMAGE picks the image)",
 ]
 
 [tool.coverage.run]

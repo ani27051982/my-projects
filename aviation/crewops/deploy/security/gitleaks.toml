@@ -1,0 +1,27 @@
+# Author: Animesh Kumar Dubey
+# Secrets scan of aviation/crewops (CI job "security", gitleaks 8.30.1). Gitleaks' own rules, plus two allow lists:
+# build output that is never committed, and the throwaway development values that the Compose files and the
+# kind smoke test use on purpose (they all start with dev-only- or ci-only-, and .env.example says so).
+title = "CrewOps secrets scan"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Build output and caches (never committed)"
+paths = [
+  '''(^|/)target/''',
+  '''(^|/)node_modules/''',
+  '''(^|/)dist/''',
+  '''(^|/)coverage/''',
+  '''(^|/)\.ruff_cache/''',
+  '''(^|/)\.pytest_cache/''',
+]
+
+[[allowlists]]
+description = "Development-only placeholder values"
+regexTarget = "secret"
+regexes = [
+  '''^dev-only-[a-z0-9-]+$''',
+  '''^ci-only-[a-z0-9-]+$''',
+]

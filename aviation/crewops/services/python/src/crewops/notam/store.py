@@ -1,5 +1,8 @@
 """MongoDB storage for NOTAMs: the parsed store (`notams`), the human review queue (`notam_review`)
-and the LLM call log (`llm_calls`, kept 30 days by a TTL index). Classes take a pymongo Database."""
+and the LLM call log (`llm_calls`, kept 30 days by a TTL index). Classes take a pymongo Database.
+
+`guard_stores` puts both behind one circuit breaker: while MongoDB is unreachable every store call fails at once
+with CircuitOpenError instead of waiting for server selection, and notam-service answers 503 with Retry-After."""
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -8,6 +11,10 @@ from typing import Any
 
 from pymongo import ASCENDING, DESCENDING
 from pymongo.database import Database
+from pymongo.errors import ConnectionFailure
+
+from crewops.common.resilience import CircuitBreaker, GuardedClient
+from crewops.common.telemetry import Metrics
 
 STATUSES = ("ACCEPTED", "REVIEW", "CONFIRMED", "CORRECTED")
 CALL_TTL_SECONDS = 30 * 24 * 3600
@@ -98,3 +105,11 @@ class ReviewQueue:
         self.items.update_one({"notam_id": notam_id}, {"$set": {
             "status": "RESOLVED", "updated_at": _now(),
             "resolution": {"by": reviewer, "action": action, "final": final, "at": _now()}}})
+
+
+def guard_stores(repo: NotamRepository, review: ReviewQueue, metrics: Metrics | None = None,
+                 failure_threshold: int = 3, reset_timeout: float = 10.0) -> tuple[Any, Any]:
+    """Both stores behind one breaker that counts only connection failures (not duplicate keys or bad queries)."""
+    breaker = CircuitBreaker("mongo-notam", failure_threshold=failure_threshold, reset_timeout=reset_timeout,
+                             failure_on=(ConnectionFailure,), metrics=metrics)
+    return GuardedClient(repo, breaker), GuardedClient(review, breaker)

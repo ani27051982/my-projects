@@ -3,6 +3,8 @@
 {{- $cfg := .Values.config }}
 {{- $llm := $cfg.llmBaseUrl }}
 {{- if .Values.vllm.enabled }}{{ $llm = printf "http://%s-vllm:8000/v1" .Release.Name }}{{ end }}
+{{- if and (include "crewops.inferencePool" .) .Values.vllm.inferencePool.baseUrl }}{{ $llm = .Values.vllm.inferencePool.baseUrl }}{{ end }}
+{{- $otlp := include "crewops.otlpEndpoint" . }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -21,7 +23,8 @@ data:
   {{- end }}
   MLFLOW_URL: {{ $cfg.mlflowTrackingUri | quote }}
   OTEL_EXPORT_ENABLED: "true"
-  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: {{ printf "%s/v1/traces" $cfg.otlpEndpoint | quote }}
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: {{ printf "%s/v1/traces" $otlp | quote }}
+  OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: {{ printf "%s/v1/logs" $otlp | quote }}
   # Both languages
   KAFKA_BOOTSTRAP: {{ $cfg.kafkaBootstrap | quote }}
   # Python (crewops.common.config)
@@ -31,7 +34,10 @@ data:
   MLFLOW_TRACKING_URI: {{ $cfg.mlflowTrackingUri | quote }}
   LLM_BASE_URL: {{ $llm | quote }}
   LLM_MODEL: {{ ternary .Values.vllm.model $cfg.llmModel .Values.vllm.enabled | quote }}
-  OTEL_EXPORTER_OTLP_ENDPOINT: {{ $cfg.otlpEndpoint | quote }}
+  # Both languages: OTLP traces and logs (Java when OTEL_EXPORT_ENABLED, Python when the SDK is installed).
+  OTEL_EXPORTER_OTLP_ENDPOINT: {{ $otlp | quote }}
+  OTEL_LOGS_EXPORTER: otlp
+  OTEL_RESOURCE_ATTRIBUTES: {{ printf "deployment.environment=%s,service.namespace=crewops" $cfg.environment | quote }}
   # Console (nginx template)
   OIDC_AUTHORITY: {{ $cfg.oidcIssuerUri | quote }}
   {{- range $key, $value := $cfg.extra }}
@@ -47,3 +53,16 @@ metadata:
   annotations: {{- toYaml . | nindent 4 }}
   {{- end }}
 automountServiceAccountToken: false
+{{- if .Values.workloadIdentity.enabled }}
+---
+# crew-ops-api's own identity: Keycloak maps system:serviceaccount:<namespace>:<this name> to its client.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "crewops.name" (dict "root" . "component" "crew-ops-api") }}
+  labels: {{- include "crewops.labels" (dict "root" . "component" "crew-ops-api") | nindent 4 }}
+  {{- with .Values.serviceAccount.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: false
+{{- end }}

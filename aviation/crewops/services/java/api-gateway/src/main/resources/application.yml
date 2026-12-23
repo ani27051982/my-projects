@@ -8,11 +8,15 @@ server:
 spring:
   application:
     name: api-gateway
+  # Carries the trace (and so trace_id in the logs) across Reactor's thread hops.
+  reactor:
+    context-propagation: auto
   data:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
-      timeout: 500ms
+      timeout: ${REDIS_TIMEOUT:500ms}
+      connect-timeout: ${REDIS_CONNECT_TIMEOUT:500ms}
   cloud:
     gateway:
       server:
@@ -233,7 +237,27 @@ management:
       export:
         otlp:
           endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+    logging:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:http://localhost:4318/v1/logs}
   logging:
     export:
       otlp:
-        enabled: false
+        enabled: ${OTEL_EXPORT_ENABLED:false}
+
+# Structured JSON logs on stdout (ECS by default; LOG_FORMAT=logstash also works, an empty value gives
+# plain text). trace_id and span_id come from the MDC; the access line also carries correlation_id,
+# method, path, status, route and duration as JSON fields.
+logging:
+  structured:
+    format:
+      console: ${LOG_FORMAT:ecs}
+    ecs:
+      service:
+        name: ${spring.application.name}
+        environment: ${DEPLOY_ENV:local}
+    json:
+      rename:
+        traceId: trace_id
+        spanId: span_id

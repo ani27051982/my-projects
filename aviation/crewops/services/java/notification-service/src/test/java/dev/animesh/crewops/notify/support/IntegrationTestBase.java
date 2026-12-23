@@ -35,10 +35,10 @@ import dev.animesh.crewops.notify.domain.CrewMessage;
 public abstract class IntegrationTestBase {
 
     @ServiceConnection
-    protected static final MongoDBContainer MONGO = new MongoDBContainer("mongo:8");
+    public static final MongoDBContainer MONGO = new MongoDBContainer("mongo:8");
 
     @ServiceConnection
-    protected static final KafkaContainer KAFKA = new KafkaContainer("apache/kafka:3.9.1");
+    public static final KafkaContainer KAFKA = new KafkaContainer("apache/kafka:3.9.1");
 
     static {
         MONGO.start();
@@ -56,7 +56,8 @@ public abstract class IntegrationTestBase {
 
         @Bean
         KafkaAdmin.NewTopics topics() {
-            return new KafkaAdmin.NewTopics(topic(Topics.ROSTER_CHANGED), topic(Topics.BRIEFING_READY));
+            return new KafkaAdmin.NewTopics(topic(Topics.ROSTER_CHANGED), topic(Topics.BRIEFING_READY),
+                    topic(Topics.RISK_ITEMS), topic(Topics.RECOVERY_OPTIONS));
         }
 
         @Bean

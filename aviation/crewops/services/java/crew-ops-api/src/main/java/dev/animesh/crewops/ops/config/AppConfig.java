@@ -11,6 +11,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.web.client.RestClient;
 
+import dev.animesh.crewops.common.web.CorrelationIdFilter;
 import io.github.resilience4j.bulkhead.BulkheadRegistry;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.github.resilience4j.retry.RetryRegistry;
@@ -20,6 +21,7 @@ import dev.animesh.crewops.ops.client.HttpRosterGateway;
 import dev.animesh.crewops.ops.client.MlflowClient;
 import dev.animesh.crewops.ops.client.ResilientRosterGateway;
 import dev.animesh.crewops.ops.client.RestMlflowClient;
+import dev.animesh.crewops.ops.client.RosterCredentials;
 import dev.animesh.crewops.ops.client.RosterGateway;
 import dev.animesh.crewops.ops.service.ModelRegistry;
 
@@ -50,7 +52,11 @@ public class AppConfig {
     RosterGateway rosterGateway(RestClient.Builder builder, OpsProperties props, CircuitBreakerRegistry breakers,
                                 BulkheadRegistry bulkheads, TimeLimiterRegistry timeLimiters, RetryRegistry retries,
                                 ExecutorService outboundCalls) {
-        RosterGateway http = new HttpRosterGateway(builder.clone(), props.rosterBaseUrl(), props.rosterServiceToken());
+        RestClient.Builder roster = builder.clone().requestInterceptor(switch (props.rosterAuth().mode()) {
+            case CLIENT_CREDENTIALS -> RosterCredentials.clientCredentials(props.rosterAuth());
+            case SERVICE_TOKEN -> RosterCredentials.serviceToken(props.rosterServiceToken());
+        });
+        RosterGateway http = new HttpRosterGateway(roster, props.rosterBaseUrl(), null);
         return new ResilientRosterGateway(http, breakers.circuitBreaker(ROSTER), bulkheads.bulkhead(ROSTER),
                 timeLimiters.timeLimiter(ROSTER), retries.retry(ROSTER), outboundCalls);
     }
@@ -65,8 +71,15 @@ public class AppConfig {
         return new ModelRegistry(mlflow, breakers.circuitBreaker(MLFLOW), clock);
     }
 
+    /** Every outbound call names this service and carries the request's correlation id. */
     @Bean
     RestClientCustomizer userAgent() {
-        return b -> b.defaultHeader("User-Agent", "crew-ops-api");
+        return b -> b.defaultHeader("User-Agent", "crew-ops-api").requestInterceptor((request, body, execution) -> {
+            String id = CorrelationIdFilter.current();
+            if (id != null && !request.getHeaders().containsHeader(CorrelationIdFilter.HEADER)) {
+                request.getHeaders().set(CorrelationIdFilter.HEADER, id);
+            }
+            return execution.execute(request, body);
+        });
     }
 }

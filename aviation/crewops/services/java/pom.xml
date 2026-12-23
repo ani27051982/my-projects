@@ -37,6 +37,10 @@
     <jacoco.minimum.line>0.90</jacoco.minimum.line>
     <spring-cloud.version>2026.0.1</spring-cloud.version>
     <resilience4j.version>2.4.0</resilience4j.version>
+    <otel-logback-appender.version>2.34.0-alpha</otel-logback-appender.version>
+    <!-- Failure tests: Docker Hub image by default (ghcr.io is not reachable everywhere); CI may pass
+         -Dtoxiproxy.image=ghcr.io/shopify/toxiproxy:2.12.0 -->
+    <toxiproxy.image>shopify/toxiproxy:2.1.4</toxiproxy.image>
   </properties>
 
   <dependencyManagement>
@@ -70,6 +74,11 @@
         <artifactId>crewops-common</artifactId>
         <version>${project.version}</version>
         <type>test-jar</type>
+      </dependency>
+      <dependency>
+        <groupId>io.opentelemetry.instrumentation</groupId>
+        <artifactId>opentelemetry-logback-appender-1.0</artifactId>
+        <version>${otel-logback-appender.version}</version>
       </dependency>
       <dependency>
         <groupId>com.networknt</groupId>
@@ -158,6 +167,11 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-failsafe-plugin</artifactId>
+        <configuration>
+          <systemPropertyVariables>
+            <toxiproxy.image>${toxiproxy.image}</toxiproxy.image>
+          </systemPropertyVariables>
+        </configuration>
         <executions>
           <execution>
             <goals>

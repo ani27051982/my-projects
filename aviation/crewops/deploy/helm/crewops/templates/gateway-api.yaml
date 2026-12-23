@@ -1,0 +1,131 @@
+{{- /* Author: Animesh Kumar Dubey */ -}}
+{{- /*
+  The way in, with Kubernetes Gateway API: a Gateway (or the platform's shared one) and two HTTPRoutes, the API
+  paths to the api-gateway and everything else to the console. Server-sent events and WebSockets get no request
+  timeout. With TLS, plain HTTP is redirected to HTTPS.
+*/ -}}
+{{- if .Values.gatewayApi.enabled }}
+{{- $g := .Values.gatewayApi }}
+{{- $api := include "crewops.name" (dict "root" . "component" "api-gateway") }}
+{{- $console := include "crewops.name" (dict "root" . "component" "ops-console") }}
+{{- $listener := ternary "https" "http" $g.tls.enabled }}
+{{- if and (not $g.createGateway) (not $g.parentRefs) }}
+{{- fail "gatewayApi: set createGateway: true or name the shared Gateway in parentRefs" }}
+{{- end }}
+{{- if .Values.ingress.enabled }}
+{{- fail "gatewayApi.enabled and ingress.enabled are both true; choose one way in" }}
+{{- end }}
+{{- if $g.gatewayClass.create }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: {{ $g.gatewayClassName }}
+  labels: {{- include "crewops.labels" (dict "root" . "component" "gateway") | nindent 4 }}
+spec:
+  controllerName: {{ $g.gatewayClass.controllerName }}
+  {{- with $g.gatewayClass.parametersRef }}
+  parametersRef: {{- toYaml . | nindent 4 }}
+  {{- end }}
+---
+{{- end }}
+{{- if $g.createGateway }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "crewops.labels" (dict "root" . "component" "gateway") | nindent 4 }}
+  {{- with $g.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  gatewayClassName: {{ $g.gatewayClassName }}
+  {{- with $g.infrastructure }}
+  infrastructure: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with $g.addresses }}
+  addresses: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      hostname: {{ $g.host | quote }}
+      allowedRoutes:
+        namespaces: {from: Same}
+    {{- if $g.tls.enabled }}
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: {{ $g.host | quote }}
+      tls:
+        mode: Terminate
+        {{- if $g.tls.secretName }}
+        certificateRefs:
+          - {kind: Secret, name: {{ $g.tls.secretName }}}
+        {{- end }}
+        {{- with $g.tls.options }}
+        options: {{- toYaml . | nindent 10 }}
+        {{- end }}
+      allowedRoutes:
+        namespaces: {from: Same}
+    {{- end }}
+---
+{{- end }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $api }}
+  labels: {{- include "crewops.labels" (dict "root" . "component" "api-gateway") | nindent 4 }}
+spec:
+  parentRefs: {{- include "crewops.parentRefs" (dict "root" . "listener" $listener) | trim | nindent 4 }}
+  hostnames: [{{ $g.host | quote }}]
+  rules:
+    # Long-lived streams: server-sent events and the notifications WebSocket.
+    - matches:
+        - path: {type: Exact, value: /api/v1/stream}
+        - path: {type: PathPrefix, value: /ws}
+      backendRefs:
+        - {name: {{ $api }}, port: {{ (index .Values.services "api-gateway").port }}}
+      timeouts:
+        request: "0s"
+    - matches:
+        {{- range $g.gatewayPaths }}
+        - path: {type: PathPrefix, value: {{ . }}}
+        {{- end }}
+      backendRefs:
+        - {name: {{ $api }}, port: {{ (index .Values.services "api-gateway").port }}}
+      timeouts:
+        request: 30s
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $console }}
+  labels: {{- include "crewops.labels" (dict "root" . "component" "ops-console") | nindent 4 }}
+spec:
+  parentRefs: {{- include "crewops.parentRefs" (dict "root" . "listener" $listener) | trim | nindent 4 }}
+  hostnames: [{{ $g.host | quote }}]
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /}
+      backendRefs:
+        - {name: {{ $console }}, port: {{ (index .Values.services "ops-console").port }}}
+{{- if and $g.tls.enabled $g.createGateway }}
+---
+# Plain HTTP only redirects to HTTPS.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ .Release.Name }}-https-redirect
+  labels: {{- include "crewops.labels" (dict "root" . "component" "gateway") | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Release.Name }}
+      sectionName: http
+  hostnames: [{{ $g.host | quote }}]
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect: {scheme: https, statusCode: 301}
+{{- end }}
+{{- end }}

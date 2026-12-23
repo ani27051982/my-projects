@@ -1,0 +1,427 @@
+{{- /* Author: Animesh Kumar Dubey */ -}}
+{{- /*
+  Optional logs and alerts inside the release, the same pieces as Docker Compose:
+    otel-collector  OTLP traces and logs from every service; logs to Loki /otlp, traces to tracesEndpoint
+    loki            one process, filesystem storage on a volume, the log alert rules (files/loki-rules.yaml)
+    alertmanager    routes by severity: mail for all, "page" also to a webhook (placeholders in values)
+    PrometheusRule  the metric alert rules (files/prometheus-alerts.yml) for the Prometheus Operator
+  Production clusters usually send logs to the cloud's service instead (docs/cloud-*.md).
+*/ -}}
+{{- $o := .Values.observability }}
+{{- $root := . }}
+{{- if $o.otelCollector.enabled }}
+{{- $c := dict "root" . "component" "otel-collector" }}
+{{- $logs := ternary (printf "http://%s-loki:3100/otlp" .Release.Name) $o.otelCollector.logsEndpoint $o.loki.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "crewops.name" $c }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+data:
+  collector.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          grpc: {endpoint: "0.0.0.0:4317"}
+          http: {endpoint: "0.0.0.0:4318"}
+    processors:
+      memory_limiter: {check_interval: 2s, limit_percentage: 80, spike_limit_percentage: 20}
+      filter/health:
+        error_mode: ignore
+        traces:
+          span:
+            - 'IsMatch(attributes["url.path"], "^/(health|actuator|metrics).*")'
+      resource/k8s:
+        attributes:
+          - {key: k8s.namespace.name, value: {{ .Release.Namespace | quote }}, action: insert}
+          - {key: deployment.environment, value: {{ .Values.config.environment | quote }}, action: insert}
+      attributes/redact:
+        actions:
+          {{- range list "user.name" "user.email" "user.full_name" "enduser.id" "crew.name" "crew.phone" "crew.email" "http.request.header.authorization" "password" "token" }}
+          - {key: {{ . }}, action: delete}
+          {{- end }}
+    exporters:
+      debug: {verbosity: basic}
+      {{- with $o.otelCollector.tracesEndpoint }}
+      otlp_grpc/traces:
+        endpoint: {{ . | quote }}
+        tls: {insecure: {{ $o.otelCollector.tracesInsecure }}}
+        sending_queue: {enabled: true, batch: {flush_timeout: 2s}}
+      {{- end }}
+      {{- if $logs }}
+      otlp_http/logs:
+        endpoint: {{ $logs | quote }}
+        sending_queue: {enabled: true, queue_size: 5000, batch: {flush_timeout: 2s}}
+      {{- end }}
+    extensions:
+      health_check: {endpoint: "0.0.0.0:13133"}
+    service:
+      extensions: [health_check]
+      telemetry:
+        metrics:
+          readers:
+            - pull: {exporter: {prometheus: {host: "0.0.0.0", port: 8888}}}
+      pipelines:
+        traces:
+          receivers: [otlp]
+          processors: [memory_limiter, filter/health, resource/k8s, attributes/redact]
+          exporters: [{{ ternary "otlp_grpc/traces" "debug" (not (empty $o.otelCollector.tracesEndpoint)) }}]
+        logs:
+          receivers: [otlp]
+          processors: [memory_limiter, resource/k8s, attributes/redact]
+          exporters: [{{ ternary "otlp_http/logs" "debug" (not (empty $logs)) }}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "crewops.name" $c }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+spec:
+  selector: {{- include "crewops.selector" $c | nindent 4 }}
+  ports:
+    - {name: otlp-grpc, port: 4317, targetPort: otlp-grpc}
+    - {name: otlp-http, port: 4318, targetPort: otlp-http}
+    - {name: metrics, port: 8888, targetPort: metrics}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "crewops.name" $c }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+spec:
+  replicas: {{ $o.otelCollector.replicas }}
+  selector:
+    matchLabels: {{- include "crewops.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "crewops.labels" $c | nindent 8 }}
+      annotations:
+        checksum/config: {{ toYaml $o.otelCollector | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: otel-collector
+          image: {{ $o.otelCollector.image }}
+          args: ["--config=/etc/otelcol/collector.yaml"]
+          ports:
+            - {name: otlp-grpc, containerPort: 4317}
+            - {name: otlp-http, containerPort: 4318}
+            - {name: metrics, containerPort: 8888}
+            - {name: health, containerPort: 13133}
+          readinessProbe:
+            httpGet: {path: /, port: health}
+          livenessProbe:
+            httpGet: {path: /, port: health}
+          resources: {{- toYaml $o.otelCollector.resources | nindent 12 }}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/otelcol, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: {{ include "crewops.name" $c }}}
+{{- end }}
+{{- if $o.loki.enabled }}
+{{- $c := dict "root" . "component" "loki" }}
+{{- $am := ternary (printf "http://%s-alertmanager:9093" .Release.Name) "" $o.alertmanager.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "crewops.name" $c }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+data:
+  loki.yaml: |
+    auth_enabled: false
+    server: {http_listen_port: 3100, grpc_listen_port: 9096, log_level: warn}
+    common:
+      instance_addr: 127.0.0.1
+      path_prefix: /loki
+      replication_factor: 1
+      ring: {kvstore: {store: inmemory}}
+      storage:
+        filesystem: {chunks_directory: /loki/chunks, rules_directory: /loki/rules-temp}
+    schema_config:
+      configs:
+        - {from: "2026-01-01", store: tsdb, object_store: filesystem, schema: v13, index: {prefix: index_, period: 24h}}
+    limits_config:
+      retention_period: {{ $o.loki.retention }}
+      allow_structured_metadata: true
+      volume_enabled: true
+      discover_log_levels: true
+      otlp_config:
+        resource_attributes:
+          attributes_config:
+            - {action: index_label, attributes: [deployment.environment, k8s.namespace.name]}
+    compactor: {working_directory: /loki/compactor, retention_enabled: true, delete_request_store: filesystem}
+    ruler:
+      storage: {type: local, local: {directory: /etc/loki/rules}}
+      rule_path: /loki/rules-temp
+      {{- if $am }}
+      alertmanager_url: {{ $am }}
+      {{- end }}
+      enable_api: true
+      enable_alertmanager_v2: true
+      ring: {kvstore: {store: inmemory}}
+    analytics: {reporting_enabled: false}
+  crewops-logs.yaml: |
+{{ .Files.Get "files/loki-rules.yaml" | indent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "crewops.name" $c }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+spec:
+  selector: {{- include "crewops.selector" $c | nindent 4 }}
+  ports:
+    - {name: http, port: 3100, targetPort: http}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "crewops.name" $c }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+spec:
+  replicas: 1
+  serviceName: {{ include "crewops.name" $c }}
+  selector:
+    matchLabels: {{- include "crewops.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "crewops.labels" $c | nindent 8 }}
+      annotations:
+        checksum/config: {{ printf "%s%s" (toYaml $o.loki) (.Files.Get "files/loki-rules.yaml") | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: loki
+          image: {{ $o.loki.image }}
+          args: ["-config.file=/etc/loki/config/loki.yaml"]
+          ports:
+            - {name: http, containerPort: 3100}
+          readinessProbe:
+            httpGet: {path: /ready, port: http}
+            initialDelaySeconds: 15
+          livenessProbe:
+            httpGet: {path: /ready, port: http}
+            initialDelaySeconds: 60
+            periodSeconds: 30
+          resources: {{- toYaml $o.loki.resources | nindent 12 }}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/loki/config, readOnly: true}
+            - {name: rules, mountPath: /etc/loki/rules/fake, readOnly: true}
+            - {name: data, mountPath: /loki}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "crewops.name" $c }}
+            items: [{key: loki.yaml, path: loki.yaml}]
+        - name: rules
+          configMap:
+            name: {{ include "crewops.name" $c }}
+            items: [{key: crewops-logs.yaml, path: crewops-logs.yaml}]
+        {{- if not $o.loki.persistence.enabled }}
+        - name: data
+          emptyDir: {sizeLimit: 5Gi}
+        {{- end }}
+  {{- if $o.loki.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with $o.loki.persistence.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests: {storage: {{ $o.loki.persistence.size }}}
+  {{- end }}
+{{- end }}
+{{- if $o.alertmanager.enabled }}
+{{- $c := dict "root" . "component" "alertmanager" }}
+{{- $a := $o.alertmanager }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "crewops.name" $c }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+data:
+  alertmanager.yml: |
+    global:
+      resolve_timeout: 5m
+      smtp_smarthost: {{ $a.smtp.smarthost | quote }}
+      smtp_from: {{ $a.smtp.from | quote }}
+      smtp_require_tls: {{ $a.smtp.requireTls }}
+      {{- with $a.smtp.username }}
+      smtp_auth_username: {{ . | quote }}
+      smtp_auth_password_file: /etc/alertmanager/secret/smtp-password
+      {{- end }}
+    route:
+      receiver: ops-mail
+      group_by: [alertname, service, service_name]
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+      routes:
+        - {matchers: ['severity="page"'], receiver: ops-page, group_wait: 0s, group_interval: 1m}
+        - {matchers: ['severity="warn"'], receiver: ops-mail, group_wait: 5m}
+        - {matchers: ['severity="info"'], receiver: ops-mail, repeat_interval: 24h}
+    inhibit_rules:
+      - source_matchers: ['alertname="ServiceDown"']
+        target_matchers: ['alertname="CircuitBreakerOpen"']
+        equal: [service]
+    receivers:
+      - name: ops-mail
+        email_configs:
+          - {to: {{ $a.mailTo | quote }}, send_resolved: true}
+      - name: ops-page
+        email_configs:
+          - {to: {{ $a.pageMailTo | quote }}, send_resolved: true}
+        {{- with $a.pageWebhookUrl }}
+        webhook_configs:
+          - {url: {{ . | quote }}, send_resolved: true, max_alerts: 20}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "crewops.name" $c }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+spec:
+  selector: {{- include "crewops.selector" $c | nindent 4 }}
+  ports:
+    - {name: http, port: 9093, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "crewops.name" $c }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {{- include "crewops.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "crewops.labels" $c | nindent 8 }}
+      annotations:
+        checksum/config: {{ toYaml $a | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65534, fsGroup: 65534, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: alertmanager
+          image: {{ $a.image }}
+          args: ["--config.file=/etc/alertmanager/config/alertmanager.yml", "--storage.path=/alertmanager"]
+          ports:
+            - {name: http, containerPort: 9093}
+          readinessProbe:
+            httpGet: {path: /-/ready, port: http}
+          livenessProbe:
+            httpGet: {path: /-/healthy, port: http}
+          resources: {{- toYaml $a.resources | nindent 12 }}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/alertmanager/config, readOnly: true}
+            - {name: data, mountPath: /alertmanager}
+            {{- if $a.smtp.username }}
+            - {name: smtp, mountPath: /etc/alertmanager/secret, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: config
+          configMap: {name: {{ include "crewops.name" $c }}}
+        - name: data
+          emptyDir: {sizeLimit: 1Gi}
+        {{- if $a.smtp.username }}
+        - name: smtp
+          secret:
+            secretName: {{ .Values.runtimeSecret.name }}
+            items: [{key: alertmanager-smtp-password, path: smtp-password}]
+        {{- end }}
+{{- end }}
+{{- if $o.prometheusRule.enabled }}
+{{- $c := dict "root" . "component" "alerts" }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "crewops.name" $c }}
+  labels:
+    {{- include "crewops.labels" $c | nindent 4 }}
+    {{- with $o.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  {{- /* The file's own "groups:" list is the spec; comments in it are dropped by fromYaml. */}}
+  {{- $rules := .Files.Get "files/prometheus-alerts.yml" | fromYaml }}
+  groups: {{- toYaml $rules.groups | nindent 4 }}
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+{{- if $o.otelCollector.enabled }}
+---
+# Every pod of the release may send OTLP to the collector; Prometheus may scrape it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "crewops.name" (dict "root" . "component" "otel-collector") }}
+  labels: {{- include "crewops.labels" (dict "root" . "component" "otel-collector") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "crewops.selector" (dict "root" . "component" "otel-collector") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}}
+      ports: [{port: otlp-grpc}, {port: otlp-http}]
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ .Values.networkPolicy.monitoringNamespace }}}
+      ports: [{port: metrics}]
+{{- end }}
+{{- if $o.loki.enabled }}
+---
+# Loki takes logs from the collector and queries from Grafana (monitoring namespace).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "crewops.name" (dict "root" . "component" "loki") }}
+  labels: {{- include "crewops.labels" (dict "root" . "component" "loki") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "crewops.selector" (dict "root" . "component" "loki") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {{- include "crewops.selector" (dict "root" . "component" "otel-collector") | nindent 14 }}
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ .Values.networkPolicy.monitoringNamespace }}}
+      ports: [{port: http}]
+{{- end }}
+{{- if $o.alertmanager.enabled }}
+---
+# Alertmanager takes alerts from Loki's ruler and from Prometheus (monitoring namespace).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "crewops.name" (dict "root" . "component" "alertmanager") }}
+  labels: {{- include "crewops.labels" (dict "root" . "component" "alertmanager") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "crewops.selector" (dict "root" . "component" "alertmanager") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {{- include "crewops.selector" (dict "root" . "component" "loki") | nindent 14 }}
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ .Values.networkPolicy.monitoringNamespace }}}
+      ports: [{port: http}]
+{{- end }}
+{{- end }}

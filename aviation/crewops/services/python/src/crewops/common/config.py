@@ -1,7 +1,29 @@
 """Settings from environment variables, with defaults that match Docker Compose."""
 # Author: Animesh Kumar Dubey
 import os
+import re
 from dataclasses import dataclass, field
+
+_DURATION = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h)?\s*$", re.I)
+_UNIT_S = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
+
+
+def parse_duration(value: str | float | int | None, default: float = 0.0) -> float:
+    """Seconds from `30s`, `5m`, `1h`, `250ms` or a bare number of seconds; empty means `default`.
+
+    `0` (in any unit) means "off" to the callers that use it as an interval."""
+    if value is None:
+        return default
+    if isinstance(value, int | float):
+        if value < 0:
+            raise ValueError(f"a duration cannot be negative: {value}")
+        return float(value)
+    if not value.strip():
+        return default
+    found = _DURATION.match(value)
+    if found is None:
+        raise ValueError(f"not a duration: {value!r} (use 30s, 5m, 1h, 250ms or seconds)")
+    return float(found.group(1)) * _UNIT_S[(found.group(2) or "s").lower()]
 
 
 def _env(name: str, default: str) -> str:

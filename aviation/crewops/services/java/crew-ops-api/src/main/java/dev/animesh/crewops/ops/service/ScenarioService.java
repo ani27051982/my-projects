@@ -11,6 +11,7 @@ import java.util.UUID;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
@@ -33,10 +34,12 @@ import dev.animesh.crewops.ops.domain.ConflictException;
 import dev.animesh.crewops.ops.domain.DecisionOutcome;
 import dev.animesh.crewops.ops.domain.NotFoundException;
 import dev.animesh.crewops.ops.domain.OptionView;
+import dev.animesh.crewops.ops.domain.RejectionResult;
 import dev.animesh.crewops.ops.domain.RosterViolation;
 import dev.animesh.crewops.ops.domain.Scenario;
 import dev.animesh.crewops.ops.domain.ScenarioDetail;
 import dev.animesh.crewops.ops.domain.ScenarioStatus;
+import dev.animesh.crewops.ops.domain.UnprocessableException;
 import dev.animesh.crewops.ops.repo.DecisionRepository;
 import dev.animesh.crewops.ops.repo.DecisionRepository.DecisionRow;
 import dev.animesh.crewops.ops.repo.ScenarioRepository;
@@ -49,6 +52,7 @@ import dev.animesh.crewops.ops.repo.ScenarioRepository;
 public class ScenarioService {
 
     private static final Logger log = LoggerFactory.getLogger(ScenarioService.class);
+    static final int MAX_REASON = 500;
 
     private final ScenarioRepository scenarios;
     private final DecisionRepository decisions;
@@ -180,7 +184,9 @@ public class ScenarioService {
 
     /**
      * Approves an option. Redis SET NX on idem:{key} is the fast path; the unique idempotency_key in
-     * ops.decision is the final guard. A repeated key returns the first result.
+     * ops.decision is the final guard, so approvals keep working while Redis is down. A repeated key
+     * returns the first result; a key already used for another request is a 422 (Idempotency-Key
+     * draft 09).
      */
     public ApprovalResult approve(String scenarioId, String optionId, String idempotencyKey, String user) {
         if (idempotencyKey == null || idempotencyKey.isBlank()) {
@@ -190,10 +196,10 @@ public class ScenarioService {
             throw new BadRequestException("option_id is required");
         }
         String redisKey = "idem:" + idempotencyKey;
-        Boolean first = redis.opsForValue().setIfAbsent(redisKey, "pending", Ttl.withJitter(props.idempotencyTtl()));
+        Boolean first = markPending(redisKey);
         Optional<DecisionRow> earlier = decisions.findByKey(idempotencyKey);
         if (earlier.isPresent()) {
-            return replay(earlier.get());
+            return replayApproval(earlier.get(), scenarioId, optionId);
         }
         if (Boolean.FALSE.equals(first)) {
             log.info("idempotency key {} seen in Redis but not stored yet; continuing to the database guard",
@@ -230,11 +236,96 @@ public class ScenarioService {
                         Map.of("option_id", optionId, "decision_id", result.decisionId()));
             });
         } catch (DuplicateKeyException e) {
-            return replay(decisions.findByKey(idempotencyKey).orElseThrow());
+            return replayApproval(decisions.findByKey(idempotencyKey).orElseThrow(), scenarioId, optionId);
         }
-        redis.opsForValue().set(redisKey, result.decisionId(), Ttl.withJitter(props.idempotencyTtl()));
+        remember(redisKey, result.decisionId());
+        log.atInfo().addKeyValue("scenario_id", scenarioId).addKeyValue("decision_id", result.decisionId())
+                .addKeyValue("outcome", result.outcome()).log("scenario decision recorded");
         stream.publish("scenario", detail(scenarioId));
         return result;
+    }
+
+    /**
+     * Rejects every plan of a scenario: records a REJECTED decision with the reason, moves the scenario
+     * to REJECTED and appends SCENARIO_REJECTED to the audit chain, all in one transaction. No roster
+     * change is made. The Idempotency-Key is optional here (the console does not send one); with a key a
+     * repeat returns the first answer, without one a repeat finds the scenario decided (409).
+     */
+    public RejectionResult reject(String scenarioId, String reason, String idempotencyKey, String user) {
+        String why = reason == null ? "" : reason.strip();
+        if (why.isEmpty()) {
+            throw new BadRequestException("reason is required");
+        }
+        if (why.length() > MAX_REASON) {
+            throw new BadRequestException("reason is longer than " + MAX_REASON + " characters");
+        }
+        boolean keyed = idempotencyKey != null && !idempotencyKey.isBlank();
+        String key = keyed ? idempotencyKey : "reject-" + UUID.randomUUID();
+        if (keyed) {
+            Optional<DecisionRow> earlier = decisions.findByKey(key);
+            if (earlier.isPresent()) {
+                return replayRejection(earlier.get(), scenarioId, why);
+            }
+        }
+        String decisionId = "dec-" + UUID.randomUUID();
+        Scenario rejected;
+        try {
+            rejected = tx.execute(status -> {
+                Scenario s = scenarios.findForUpdate(scenarioId)
+                        .orElseThrow(() -> new NotFoundException("unknown scenario " + scenarioId));
+                if (s.status() == ScenarioStatus.APPLIED || s.status() == ScenarioStatus.REJECTED) {
+                    throw new ConflictException("scenario " + scenarioId + " is already decided (" + s.status() + ")");
+                }
+                decisions.insert(new DecisionRow(decisionId, scenarioId, null, user, key,
+                        DecisionOutcome.REJECTED.name(), EventJson.write(Map.of("reason", why)), why));
+                scenarios.updateStatus(scenarioId, ScenarioStatus.REJECTED, clock.instant());
+                audit.append(user, "SCENARIO_REJECTED", scenarioId, Map.of("decision_id", decisionId, "reason", why));
+                return scenarios.find(scenarioId).orElseThrow();
+            });
+        } catch (DuplicateKeyException e) {
+            return replayRejection(decisions.findByKey(key).orElseThrow(), scenarioId, why);
+        }
+        log.atInfo().addKeyValue("scenario_id", scenarioId).addKeyValue("decision_id", decisionId)
+                .addKeyValue("outcome", DecisionOutcome.REJECTED).log("scenario rejected");
+        stream.publish("scenario", detail(scenarioId));
+        return new RejectionResult(decisionId, scenarioId, rejected.status(), DecisionOutcome.REJECTED, why, user,
+                false, rejected);
+    }
+
+    private Boolean markPending(String redisKey) {
+        try {
+            return redis.opsForValue().setIfAbsent(redisKey, "pending", Ttl.withJitter(props.idempotencyTtl()));
+        } catch (DataAccessException e) {
+            log.warn("Redis unavailable for {}; relying on the database guard: {}", redisKey, e.getMessage());
+            return null;
+        }
+    }
+
+    private void remember(String redisKey, String decisionId) {
+        try {
+            redis.opsForValue().set(redisKey, decisionId, Ttl.withJitter(props.idempotencyTtl()));
+        } catch (DataAccessException e) {
+            log.warn("Redis unavailable; {} not cached: {}", redisKey, e.getMessage());
+        }
+    }
+
+    private ApprovalResult replayApproval(DecisionRow row, String scenarioId, String optionId) {
+        if (!row.scenarioId().equals(scenarioId) || !optionId.equals(row.optionId())) {
+            throw new UnprocessableException("Idempotency-Key " + row.idempotencyKey()
+                    + " was already used for another request");
+        }
+        return replay(row);
+    }
+
+    private RejectionResult replayRejection(DecisionRow row, String scenarioId, String reason) {
+        if (!row.scenarioId().equals(scenarioId) || !DecisionOutcome.REJECTED.name().equals(row.outcome())
+                || !reason.equals(row.reason())) {
+            throw new UnprocessableException("Idempotency-Key " + row.idempotencyKey()
+                    + " was already used for another request");
+        }
+        Scenario s = scenarios.find(scenarioId).orElseThrow();
+        return new RejectionResult(row.decisionId(), scenarioId, s.status(), DecisionOutcome.REJECTED, row.reason(),
+                row.decidedBy(), true, s);
     }
 
     private static ApprovalResult result(String scenarioId, String optionId, DecisionOutcome outcome, Long rosterVersion,

@@ -76,9 +76,16 @@ def bus_from_env() -> Bus:
 
 
 def consume_forever(bootstrap: str, group: str, topics: list[str], handle: Callable[[str, dict[str, Any]], None],
-                    dlq: KafkaBus | None = None, stop: Callable[[], bool] = lambda: False) -> None:  # pragma: no cover
-    """Consume with manual commits; a message that fails goes to <topic>.dlq with the error."""
-    from confluent_kafka import Consumer
+                    dlq: KafkaBus | None = None, stop: Callable[[], bool] = lambda: False,
+                    retry_on: tuple[type[BaseException], ...] = (), pause_s: float = 2.0) -> None:  # pragma: no cover
+    """Consume with manual commits; a message that fails goes to <topic>.dlq with the error. A failure listed in
+    `retry_on` (a dependency that is down, such as an open circuit) is not dead-lettered: the message is read
+    again after a pause. Each message is handled under its event_id as the correlation id of the log lines."""
+    import time
+
+    from confluent_kafka import Consumer, TopicPartition
+
+    from crewops.common.logs import correlation
 
     consumer = Consumer({"bootstrap.servers": bootstrap, "group.id": group, "enable.auto.commit": False,
                          "auto.offset.reset": "earliest"})
@@ -89,7 +96,13 @@ def consume_forever(bootstrap: str, group: str, topics: list[str], handle: Calla
             if msg is None or msg.error():
                 continue
             try:
-                handle(msg.topic(), json.loads(msg.value()))
+                event = json.loads(msg.value())
+                with correlation(str(event.get("event_id", "")) if isinstance(event, dict) else None):
+                    handle(msg.topic(), event)
+            except retry_on:
+                consumer.seek(TopicPartition(msg.topic(), msg.partition(), msg.offset()))
+                time.sleep(pause_s)
+                continue
             except Exception as exc:  # noqa: BLE001 - a poison message must not stop the consumer
                 if dlq is not None:
                     dlq_payload = {"error": str(exc), "topic": msg.topic(), "value": msg.value().decode()}

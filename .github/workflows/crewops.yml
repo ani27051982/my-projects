@@ -1,10 +1,14 @@
 # Author: Animesh Kumar Dubey
 # CI for aviation/crewops: Java (5 modules) and Python tests with 90% line-coverage gates and live badges,
-# the React console's tests and build, the Helm chart linted, rendered and installed in a kind cluster,
-# Terraform checks for AWS, Azure and GCP (format and validate only: nothing is created in any cloud),
-# every container image built and scanned (never pushed), and the whole Docker Compose stack replaying a
-# simulated disruption day end to end. A weekly run adds a real BTS month and the real Qwen2.5-0.5B model.
-# Runs only when this project changes.
+# the React console's tests, build and npm audit, the Helm chart linted, rendered and installed in a kind
+# cluster, Terraform checks for AWS, Azure and GCP (format and validate only: nothing is created in any cloud),
+# every container image built, listed (Syft SBOMs) and scanned (Grype; never pushed), the source tree's Maven,
+# pip and npm dependencies scanned the same way plus a secrets scan (gitleaks), the logs and alerts path checked
+# (OTLP -> collector -> Loki, Alertmanager -> Mailpit), and the whole Docker Compose stack replaying a simulated
+# disruption day end to end, under a short k6 load, and with Toxiproxy cutting PostgreSQL, Kafka, Redis, MongoDB
+# and the LLM one at a time. A weekly run adds a real BTS month and the real Qwen2.5-0.5B model.
+# Scanners and load tools run from pinned images (Syft 1.58.0, Grype 0.124.0, gitleaks 8.30.1, k6 2.4.0),
+# not from third-party actions. Runs only when this project changes.
 name: crewops
 
 on:
@@ -99,10 +103,10 @@ jobs:
       - run: python -m pip install -e '.[dev,mlops]' --extra-index-url https://download.pytorch.org/whl/cpu
       - run: ruff format --check src tests
       - run: ruff check src tests
-      - name: Lint the end-to-end check
+      - name: Lint the end-to-end, failure-test and security scripts
         run: |
-          ruff format --check --line-length 120 ../../tests/e2e
-          ruff check --line-length 120 --select E,F,I,B,UP ../../tests/e2e
+          ruff format --check --line-length 120 ../../tests/e2e ../../tests/chaos ../../deploy/security
+          ruff check --line-length 120 --select E,F,I,B,UP ../../tests/e2e ../../tests/chaos ../../deploy/security
       # Testcontainers starts real Kafka, PostgreSQL, Redis and MongoDB for the integration tests.
       - run: pytest -m "not real_llm" --cov=crewops --cov-report=xml:coverage.xml --cov-report=term
       - name: Coverage gate (90%) and badge
@@ -192,6 +196,8 @@ jobs:
           cache: npm
           cache-dependency-path: aviation/crewops/frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
+      # Fails on a known high or critical vulnerability in the console's dependencies.
+      - run: npm audit --audit-level=high
       - run: npm run lint
       - run: npm test
       - run: npm run build
@@ -260,6 +266,27 @@ jobs:
               "$RUNNER_TEMP/rendered.yaml"
             echo "::endgroup::"
           done
+      - name: Render with every optional feature on (observability, Chaos Mesh, Istio ambient, workload identity, InferencePool, Ingress fallback)
+        run: |
+          helm template ci "$CHART" --kube-version 1.35.0 \
+            --set vllm.enabled=true --set vllm.replicas=2 --set vllm.inferencePool.baseUrl=http://llm-gateway:8000/v1 \
+            --set observability.otelCollector.enabled=true --set observability.otelCollector.tracesEndpoint=jaeger-collector:4317 \
+            --set observability.loki.enabled=true --set observability.alertmanager.enabled=true \
+            --set observability.prometheusRule.enabled=true --set chaosMesh.enabled=true \
+            --set mesh.istioAmbient.enabled=true --set workloadIdentity.enabled=true > "$RUNNER_TEMP/all.yaml"
+          # Core schemas of 1.32 (the newest the schema catalog is known to carry); the chart itself asks for no 1.35 API.
+          "$RUNNER_TEMP/kubeconform" -strict -summary -kubernetes-version 1.32.0 -ignore-missing-schemas \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            "$RUNNER_TEMP/all.yaml"
+          helm template ci "$CHART" --set gatewayApi.enabled=false --set ingress.enabled=true --set ingress.className=nginx \
+            | grep -q 'kind: Ingress'
+          # Both ways in at once must be refused.
+          ! helm template ci "$CHART" --set ingress.enabled=true >/dev/null 2>&1
+      - name: The chart's rule files match Docker Compose's
+        run: |
+          diff -u "$PROJECT_DIR/deploy/compose/prometheus/alerts.yml" "$CHART/files/prometheus-alerts.yml"
+          diff -u "$PROJECT_DIR/deploy/compose/loki/rules/fake/crewops-logs.yaml" "$CHART/files/loki-rules.yaml"
       - uses: docker/setup-buildx-action@v3
       - name: Build the Java and console images
         run: |
@@ -273,7 +300,7 @@ jobs:
           cluster_name: kind
       - name: Load the images into kind
         run: kind load docker-image api-gateway:ci crew-ops-api:ci roster-service:ci notification-service:ci ops-console:ci --name kind
-      - name: Install the chart and check the gateway, helm test and the network policies
+      - name: Install the chart and check the gateway, helm test, the network policies, the routes and Loki
         run: bash "$PROJECT_DIR/deploy/helm/kind-smoke.sh"
 
   docker:
@@ -303,24 +330,120 @@ jobs:
           tags: crewops/${{ matrix.image.name }}:ci
           cache-from: type=gha,scope=crewops-${{ matrix.image.name }}
           cache-to: type=gha,mode=max,scope=crewops-${{ matrix.image.name }}
-      - name: Software bill of materials
-        uses: anchore/sbom-action@v0
+      - name: Scan exceptions still valid, and the Grype config
+        run: python3 "$PROJECT_DIR/deploy/security/check_ignores.py" --out "$RUNNER_TEMP/grype.yaml"
+      - name: Software bill of materials (Syft 1.58.0, SPDX and CycloneDX)
+        run: |
+          mkdir -p "$RUNNER_TEMP/sbom"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$RUNNER_TEMP/sbom:/out" \
+            anchore/syft:v1.58.0 "docker:crewops/${{ matrix.image.name }}:ci" \
+            -o "spdx-json=/out/${{ matrix.image.name }}.spdx.json" \
+            -o "cyclonedx-json=/out/${{ matrix.image.name }}.cdx.json"
+      - id: day
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+      - name: Grype database cache (one download a day)
+        uses: actions/cache@v4
         with:
-          image: crewops/${{ matrix.image.name }}:ci
-          format: spdx-json
-          artifact-name: sbom-crewops-${{ matrix.image.name }}.spdx.json
-      # Fails on a critical vulnerability that already has a fix.
-      - name: Trivy scan
-        uses: aquasecurity/trivy-action@0.28.0
+          path: ${{ runner.temp }}/grype-db
+          key: grype-db-${{ steps.day.outputs.date }}
+      # Fails on a high or critical vulnerability that already has a fix, unless scan-exceptions.yaml allows it
+      # for now (with an owner and an end date).
+      - name: Vulnerability scan (Grype 0.124.0)
+        run: |
+          mkdir -p "$RUNNER_TEMP/grype-db" "$RUNNER_TEMP/grype-out"
+          docker run --rm -v "$RUNNER_TEMP/sbom:/sbom:ro" -v "$RUNNER_TEMP/grype.yaml:/grype.yaml:ro" \
+            -v "$RUNNER_TEMP/grype-db:/grype-db" -v "$RUNNER_TEMP/grype-out:/out" -e GRYPE_DB_CACHE_DIR=/grype-db \
+            anchore/grype:v0.124.0 "sbom:/sbom/${{ matrix.image.name }}.cdx.json" -c /grype.yaml \
+            --fail-on high --only-fixed -o table -o "json=/out/${{ matrix.image.name }}.grype.json"
+      - name: Keep the SBOMs and the scan result
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          image-ref: crewops/${{ matrix.image.name }}:ci
-          severity: CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
-          format: table
+          name: sbom-crewops-${{ matrix.image.name }}
+          path: |
+            ${{ runner.temp }}/sbom/
+            ${{ runner.temp }}/grype-out/
+          if-no-files-found: warn
+
+  security:
+    name: Source dependencies (Maven, pip, npm) and secrets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Secrets in the CrewOps tree and its history (gitleaks 8.30.1)
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" zricethezav/gitleaks:v8.30.1 dir /repo/aviation/crewops \
+            --config /repo/aviation/crewops/deploy/security/gitleaks.toml --redact --no-banner
+          docker run --rm -v "$PWD:/repo:ro" -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory \
+            -e GIT_CONFIG_VALUE_0='*' zricethezav/gitleaks:v8.30.1 git /repo \
+            --log-opts="-- aviation/crewops" --config /repo/aviation/crewops/deploy/security/gitleaks.toml \
+            --redact --no-banner
+      - name: Scan exceptions (self-test, dates) and the Grype config
+        run: |
+          python3 "$PROJECT_DIR/deploy/security/check_ignores.py" --self-test
+          python3 "$PROJECT_DIR/deploy/security/check_ignores.py" --out "$RUNNER_TEMP/grype.yaml"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+          cache-dependency-path: aviation/crewops/services/java/**/pom.xml
+      - name: Maven runtime dependencies (the jars the services ship)
+        working-directory: aviation/crewops/services/java
+        run: >-
+          mvn --batch-mode --no-transfer-progress -DskipTests -Djacoco.skip=true package dependency:copy-dependencies
+          -DincludeScope=runtime -DexcludeGroupIds=dev.animesh.crewops -DoutputDirectory="$RUNNER_TEMP/deps/java"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Python dependencies as the image installs them (resolved, not installed)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --dry-run --ignore-installed --quiet --report "$RUNNER_TEMP/pip-report.json" \
+            --extra-index-url https://download.pytorch.org/whl/cpu "torch==2.15.0" "./$PROJECT_DIR/services/python[mlops,otel]"
+          mkdir -p "$RUNNER_TEMP/deps/python"
+          python - "$RUNNER_TEMP/pip-report.json" "$RUNNER_TEMP/deps/python/requirements.txt" <<'PY'
+          import json, sys
+          report = json.load(open(sys.argv[1]))
+          pins = sorted({f"{i['metadata']['name']}=={i['metadata']['version']}" for i in report["install"]
+                         if not i.get("download_info", {}).get("dir_info")})
+          open(sys.argv[2], "w").write("\n".join(pins) + "\n")
+          print(f"{len(pins)} Python packages")
+          PY
+      - name: npm dependencies of the console (its lock file)
+        run: mkdir -p "$RUNNER_TEMP/deps/npm" && cp "$PROJECT_DIR/frontend/package-lock.json" "$RUNNER_TEMP/deps/npm/"
+      - name: Software bill of materials of the source dependencies (Syft 1.58.0)
+        run: |
+          mkdir -p "$RUNNER_TEMP/sbom"
+          docker run --rm -v "$RUNNER_TEMP/deps:/deps:ro" -v "$RUNNER_TEMP/sbom:/out" anchore/syft:v1.58.0 dir:/deps \
+            -o spdx-json=/out/crewops-source.spdx.json -o cyclonedx-json=/out/crewops-source.cdx.json
+      - id: day
+        run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/grype-db
+          key: grype-db-${{ steps.day.outputs.date }}
+      - name: Vulnerability scan of the source dependencies (Grype 0.124.0)
+        run: |
+          mkdir -p "$RUNNER_TEMP/grype-db" "$RUNNER_TEMP/grype-out"
+          docker run --rm -v "$RUNNER_TEMP/sbom:/sbom:ro" -v "$RUNNER_TEMP/grype.yaml:/grype.yaml:ro" \
+            -v "$RUNNER_TEMP/grype-db:/grype-db" -v "$RUNNER_TEMP/grype-out:/out" -e GRYPE_DB_CACHE_DIR=/grype-db \
+            anchore/grype:v0.124.0 sbom:/sbom/crewops-source.cdx.json -c /grype.yaml \
+            --fail-on high --only-fixed -o table -o json=/out/crewops-source.grype.json
+      - name: Keep the SBOM and the scan result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-crewops-source
+          path: |
+            ${{ runner.temp }}/sbom/
+            ${{ runner.temp }}/grype-out/
+          if-no-files-found: warn
 
   compose:
-    name: Docker Compose file, every profile
+    name: Docker Compose files, every profile, and the logs and alerts path
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -328,11 +451,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cp .env.example .env
-      - run: docker compose --profile replay --profile gpu --profile airflow config --quiet
-      - name: Alert rules load
-        run: >-
-          docker run --rm -v "$PWD/prometheus:/p:ro" --entrypoint promtool prom/prometheus:v3.2.1
-          check rules /p/alerts.yml
+      - name: Every profile renders
+        run: |
+          for profile in "" replay gpu airflow chaos; do
+            echo "profile: ${profile:-default}"
+            docker compose ${profile:+--profile "$profile"} config --quiet
+          done
+          docker compose --env-file .env --env-file chaos.env config --quiet
+      - name: Alert rules, Prometheus, Alertmanager, Loki and collector configs load
+        run: |
+          docker run --rm -v "$PWD/prometheus:/p:ro" --entrypoint promtool prom/prometheus:v3.2.1 check rules /p/alerts.yml
+          docker run --rm -v "$PWD/prometheus:/p:ro" -v "$PWD/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro" \
+            --entrypoint promtool prom/prometheus:v3.2.1 check config /p/prometheus.yml
+          docker run --rm -v "$PWD/alertmanager:/a:ro" --entrypoint amtool prom/alertmanager:v0.35.1 \
+            check-config /a/alertmanager.yml
+          docker run --rm -v "$PWD/loki:/etc/loki:ro" --entrypoint /usr/bin/loki grafana/loki:3.7.11 \
+            -config.file=/etc/loki/loki.yaml -verify-config
+          docker run --rm -v "$PWD/otel/collector.yaml:/c.yaml:ro" otel/opentelemetry-collector-contrib:0.167.0 \
+            validate --config=/c.yaml
+          python3 -m json.tool toxiproxy/toxiproxy.json > /dev/null
+      # A log line over OTLP must be found in Loki (also by trace_id), container logs must arrive from Docker's
+      # files, a test alert must reach Mailpit and the webhook, and a log line must fire a Loki ruler alert.
+      - name: Logs and alerts end to end (collector, Loki, Prometheus, Alertmanager, Mailpit, Grafana)
+        run: |
+          docker compose up -d --wait --wait-timeout 300 \
+            otel-collector loki prometheus alertmanager mailpit alert-webhook grafana jaeger
+          python3 ../../tests/e2e/observability_check.py
+      - name: Show their logs
+        if: failure()
+        run: docker compose logs --tail=100 otel-collector loki prometheus alertmanager mailpit alert-webhook grafana
+      - name: Stop them
+        if: always()
+        run: docker compose down -v
 
   e2e:
     name: End to end (replay a disruption day through the whole Compose stack)
@@ -356,10 +506,117 @@ jobs:
         run: python3 ../../tests/e2e/replay_day.py
         env:
           E2E_TIMEOUT: "900"
+      - name: Service logs reach Loki over OTLP
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request
+          url = "http://localhost:3100/loki/api/v1/label/service_name/values"
+          names = json.load(urllib.request.urlopen(url, timeout=10)).get("data", [])
+          print("services with logs in Loki:", names)
+          missing = [s for s in ("api-gateway", "crew-ops-api", "risk-engine", "notam-service") if s not in names]
+          if missing:
+              print("::warning::no OTLP logs yet from", missing, "(check the service's OTLP log export settings)")
+          PY
       - name: Every service is scraped by Prometheus
         run: |
           curl -fs 'http://localhost:9090/api/v1/targets?state=active' \
             | python3 -c "import json,sys; t=json.load(sys.stdin)['data']['activeTargets']; down=[x['labels'].get('service') for x in t if x['labels'].get('job') in ('java','python') and x['health']!='up']; print('down:', down); sys.exit(1 if down else 0)"
+      - name: Show service logs
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --tail=200
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v
+
+  load:
+    name: Load (k6 smoke through the gateway, design thresholds)
+    runs-on: ubuntu-latest
+    needs: [java, python, frontend]
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: aviation/crewops/deploy/compose
+    steps:
+      - uses: actions/checkout@v4
+      # The gateway's per-user rate limits would refuse a load test, so they are raised here only.
+      - name: Settings for CI
+        run: |
+          cp .env.example .env
+          printf 'SNAPSHOT_EVERY=30s\nREPLAY_SPEED=600\n' >> .env
+          printf 'RATE_API_REPLENISH=500\nRATE_API_BURST=1000\nRATE_FORECAST_REPLENISH=200\nRATE_FORECAST_BURST=400\n' >> .env
+          printf 'RATE_NOTAMS_REPLENISH=200\nRATE_NOTAMS_BURST=400\n' >> .env
+      - name: Build and start the stack
+        run: docker compose up --build -d --wait --wait-timeout 900 $(docker compose config --services | grep -vx ml-pipeline)
+      - name: Replay a day, so the risk board has clusters to recover
+        run: |
+          docker compose --profile replay run --rm replay-day
+          python3 - <<'PY'
+          import sys, time
+          sys.path.insert(0, "../../tests/e2e")
+          from replay_day import Http, token_for
+          gateway, token = Http("http://localhost:8080"), token_for("dispatcher-1")
+          for _ in range(120):
+              status, body = gateway.call("GET", "/api/v1/risks", token)
+              if status == 200 and isinstance(body, dict) and body.get("items"):
+                  print(f"risk board ready: {len(body['items'])} crews")
+                  break
+              time.sleep(5)
+          else:
+              print("::warning::no risk items after 10 minutes; the recovery flow will be skipped")
+          PY
+      - name: k6 smoke (k6 2.4.0)
+        working-directory: aviation/crewops/tests/load
+        run: >-
+          docker run --rm --network host -v "$PWD:/load" -w /load grafana/k6:2.4.0
+          run -e PROFILE=smoke -e SUMMARY_FILE=/load/summary-smoke.json crewops.js
+      - name: Keep the k6 summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-summary-smoke
+          path: aviation/crewops/tests/load/summary-smoke.json
+          if-no-files-found: warn
+      - name: Show service logs
+        if: failure()
+        run: docker compose logs --tail=200
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v
+
+  chaos:
+    name: Failure tests (Toxiproxy cuts PostgreSQL, Kafka, Redis, MongoDB and the LLM)
+    runs-on: ubuntu-latest
+    needs: [java, python, frontend]
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: aviation/crewops/deploy/compose
+    # Every docker compose call (here and inside the test scripts) reads chaos.env after .env: the chaos profile
+    # on, and the services pointed at Toxiproxy.
+    env:
+      COMPOSE_ENV_FILES: .env,chaos.env
+    steps:
+      - uses: actions/checkout@v4
+      - name: Settings for CI
+        run: |
+          cp .env.example .env
+          printf 'SNAPSHOT_EVERY=30s\nREPLAY_SPEED=600\n' >> .env
+      - name: Build and start the stack behind Toxiproxy
+        run: docker compose up --build -d --wait --wait-timeout 900 $(docker compose config --services | grep -vx ml-pipeline)
+      - name: Cut each link, check the degraded behaviour, restore, check recovery
+        run: python3 ../../tests/chaos/run_chaos.py
+        env:
+          CHAOS_REPLAY: "1"
+          CHAOS_REPORT: ${{ github.workspace }}/chaos-report.json
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaos-report
+          path: chaos-report.json
+          if-no-files-found: warn
       - name: Show service logs
         if: failure()
         run: |

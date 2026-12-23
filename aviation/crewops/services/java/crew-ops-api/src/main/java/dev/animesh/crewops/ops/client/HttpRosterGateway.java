@@ -16,7 +16,12 @@ import dev.animesh.crewops.common.security.ServiceTokenFilter;
 import dev.animesh.crewops.ops.domain.RosterViolation;
 import dev.animesh.crewops.ops.domain.UpstreamException;
 
-/** Calls roster-service over HTTP with the shared service token. */
+/**
+ * Calls roster-service over HTTP. Who the caller is comes from the builder's interceptor (a Keycloak
+ * client-credentials token, see {@link RosterCredentials}) or, for local Compose, the shared service
+ * token. Any failure below the HTTP answer, a token request included, becomes an UpstreamException so
+ * the circuit breaker counts it.
+ */
 public class HttpRosterGateway implements RosterGateway {
 
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
@@ -37,6 +42,8 @@ public class HttpRosterGateway implements RosterGateway {
     record ViolationBody(String crewId, String code, String detail) {
     }
 
+    static final String IDEMPOTENCY_KEY = "Idempotency-Key";
+
     private final RestClient http;
 
     public HttpRosterGateway(RestClient.Builder builder, String baseUrl, String serviceToken) {
@@ -55,8 +62,12 @@ public class HttpRosterGateway implements RosterGateway {
                 throw new UpstreamException("roster-service returned no version");
             }
             return body.version();
+        } catch (UpstreamException e) {
+            throw e;
         } catch (RestClientException e) {
             throw new UpstreamException("roster-service unavailable", e);
+        } catch (RuntimeException e) {
+            throw new UpstreamException("roster-service call not made: " + e.getMessage(), e);
         }
     }
 
@@ -64,7 +75,9 @@ public class HttpRosterGateway implements RosterGateway {
     public ApplyResponse apply(ApplyCommand c) {
         ApplyBody body = new ApplyBody(c.optionId(), c.scenarioId(), c.expectedVersion(), c.approvedBy(), c.changes());
         try {
-            return http.post().uri("/rosters/apply").contentType(MediaType.APPLICATION_JSON).body(body)
+            // The option id is the idempotency key of an apply; it is also sent as Idempotency-Key (draft 09).
+            return http.post().uri("/rosters/apply").contentType(MediaType.APPLICATION_JSON)
+                    .header(IDEMPOTENCY_KEY, c.optionId()).body(body)
                     .exchange((request, response) -> {
                         int status = response.getStatusCode().value();
                         return switch (status) {
@@ -76,8 +89,12 @@ public class HttpRosterGateway implements RosterGateway {
                             default -> throw new UpstreamException("roster-service answered " + status);
                         };
                     });
+        } catch (UpstreamException e) {
+            throw e;
         } catch (RestClientException e) {
             throw new UpstreamException("roster-service unavailable", e);
+        } catch (RuntimeException e) {
+            throw new UpstreamException("roster-service call not made: " + e.getMessage(), e);
         }
     }
 

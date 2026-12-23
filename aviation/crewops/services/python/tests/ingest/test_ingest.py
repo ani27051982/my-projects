@@ -36,7 +36,7 @@ def test_metar_round_trip(temp, wind, gust, vis, precip):
     assert got["visibility_mi"] == pytest.approx(10.0 if vis >= 10 else round(vis * 4) / 4)
     assert got["temp_c"] == round(temp)
     assert got["precip_in"] == pytest.approx(precip, abs=0.0051)  # hundredths of an inch
-    assert got["thunderstorm"] == (round(precip * 100) > 0)
+    assert got["thunderstorm"] == (round(round(precip, 2) * 100) > 0)  # encode rounds to hundredths first
 
 
 def test_metar_decodes_a_real_style_line_and_handles_missing_fields():

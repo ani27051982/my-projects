@@ -2,7 +2,14 @@
 
 # roster-service API
 
-`POST /rosters/apply`
+Internal: only crew-ops-api calls it (no gateway route). Every call carries a Keycloak JWT with realm role
+`scheduler` (reads also accept `controller` and `viewer`). crew-ops-api gets that token with the OAuth2
+client-credentials grant for the service account of client `crew-ops-api`; in Kubernetes the client
+authenticates with its projected service account token as a JWT client assertion (Keycloak 26.6), so no
+shared secret exists. The old `X-Service-Token` header is accepted only when roster-service runs with
+`SERVICE_TOKEN_ENABLED=true` (local Compose).
+
+`POST /rosters/apply` (header `Idempotency-Key: <option_id>` optional)
 
 ```json
 {"option_id": "opt-1", "scenario_id": "sc-1", "expected_version": 118, "approved_by": "ops-anna",
@@ -14,6 +21,11 @@
 | 200 applied | `{"applied": true, "roster_version": 119}` (repeat of the same option id returns the same body) |
 | 409 version moved | `{"applied": false, "current_version": 120}` |
 | 422 guard failed | `{"applied": false, "violations": [{"crew_id": "R-007", "code": "MIN_REST", "detail": "..."}]}` |
+| 400 | invalid change, or an `Idempotency-Key` that is not the option id |
+| 503 | PostgreSQL unreachable; `Retry-After: 5`. Answered within the pool's connection timeout (2 s) |
+
+The option id is the idempotency key of an apply (IETF Idempotency-Key draft 09 semantics: a repeat returns
+the first result). crew-ops-api sends it in the `Idempotency-Key` header as well.
 
 Change types (same as the `changes` items in `recovery.options.v1`):
 

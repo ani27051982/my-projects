@@ -23,8 +23,10 @@ The same Helm chart runs on GKE Standard with Dataplane V2. Terraform is in
 | Images | Artifact Registry (Docker) | Nodes read it through their service account |
 | Secrets | Secret Manager, read by External Secrets Operator | Entries are created empty; values are set outside Terraform |
 | Pod identity | GKE Workload Identity: `crewops/crewops` acts as the `crewops-workload` service account | Secret accessor, object user on the buckets, Managed Kafka client |
-| Ingress and TLS | GKE Ingress (or Gateway) with a Google-managed certificate and Cloud Armor; global static IP `crewops-ip` | Google Front End ranges are allowed in `networkPolicy.loadBalancerCidrs` |
-| Monitoring | Managed Service for Prometheus (PodMonitoring), Cloud Trace, Grafana | |
+| Way in and TLS | Gateway API through the GKE Gateway controller (GatewayClass `gke-l7-global-external-managed`), Certificate Manager map `crewops-certmap`, Cloud Armor; global static IP `crewops-ip` | Google Front End ranges are allowed in `networkPolicy.loadBalancerCidrs`; Ingress is a fallback |
+| Metrics and traces | Managed Service for Prometheus (PodMonitoring), Cloud Trace (OTLP), Grafana | |
+| Logs | Cloud Logging (GKE sends stdout by default; the JSON lines become structured entries), Logs Explorer | Or the chart's own collector, Loki and Alertmanager (`observability.*`) |
+| Alerts | Managed Service for Prometheus rules (the same as `files/prometheus-alerts.yml`, as `Rules` resources), log-based alerting policies, notification channels to mail or chat | The Loki log rules become log-based alerts |
 | Autoscaling | HPA on CPU, KEDA on Kafka lag | |
 | Airflow | Cloud Composer, or the official Airflow chart on GKE | |
 | Sign-in | Keycloak on GKE, or Identity Platform | |
@@ -36,13 +38,29 @@ The same Helm chart runs on GKE Standard with Dataplane V2. Terraform is in
    The first apply also enables the required APIs.
 3. **MongoDB Atlas** on Google Cloud in the same region with Private Service Connect.
 4. **Secrets.** Add versions to the five secrets from `terraform output secret_ids`.
-5. **Add-ons.** External Secrets Operator (`ClusterSecretStore` named `gcp-secret-manager`), KEDA, and a
+5. **Add-ons.** Enable the GKE Gateway API (`--gateway-api=standard`), External Secrets Operator (`ClusterSecretStore` named `gcp-secret-manager`), KEDA, and a
    `ManagedCertificate` named `crewops-cert` for the host in `values-gcp.yaml`.
 6. **Images.** Push the seven images to `terraform output artifact_registry`.
 7. **Install.** Fill `values-gcp.yaml` from `terraform output`, then
    `helm upgrade --install crewops deploy/helm/crewops -n crewops --create-namespace -f deploy/helm/crewops/values-gcp.yaml`.
 8. **GPU (optional, costs money).** `terraform apply -var project_id=<project> -var gpu_node_count=1` and
    `--set vllm.enabled=true`.
+
+## Logs, alerts, scanning and the way in
+
+- **Way in.** The chart creates a Gateway (class `gke-l7-global-external-managed`, the static IP as a
+  `NamedAddress`, the Certificate Manager map as an annotation) and HTTPRoutes. Attach Cloud Armor with a
+  `GCPBackendPolicy`.
+- **Logs.** GKE's logging agent sends every container's stdout to Cloud Logging; JSON lines become structured
+  entries with their `severity`. Query in Logs Explorer, for example
+  `resource.labels.container_name="crew-ops-api" severity>=ERROR`.
+- **Alerts.** Convert `files/prometheus-alerts.yml` to Managed Service for Prometheus `Rules`, and add log-based
+  alerting policies for the two log rules.
+- **Security scanning.** CI scans every image and the source dependencies with Syft and Grype before anything
+  is pushed (see the runbook). In the cloud, keep the registry's own scanning on as a second look: Artifact Analysis (container scanning) on Artifact Registry.
+- **Workload identity between services.** With Keycloak 26.6 or later, `workloadIdentity.enabled=true` lets
+  crew-ops-api sign in to Keycloak with its Kubernetes service account token instead of a client secret; the GKE
+  cluster issuer is public, so Keycloak can read its keys. This is separate from GKE Workload Identity, which the pods use for Google Cloud APIs.
 
 ## Rough monthly cost (estimate)
 

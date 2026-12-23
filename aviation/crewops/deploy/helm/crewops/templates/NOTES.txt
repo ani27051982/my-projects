@@ -1,16 +1,41 @@
 {{- /* Author: Animesh Kumar Dubey */ -}}
 CrewOps {{ .Chart.AppVersion }} is installed as release {{ .Release.Name }} in namespace {{ .Release.Namespace }}.
-{{- if .Values.ingress.enabled }}
+{{- $scheme := "http" }}
+{{- if .Values.gatewayApi.enabled }}
+{{- if .Values.gatewayApi.tls.enabled }}{{ $scheme = "https" }}{{ end }}
 
-Console: http{{ if .Values.ingress.tls.enabled }}s{{ end }}://{{ .Values.ingress.host }}/
-API:     http{{ if .Values.ingress.tls.enabled }}s{{ end }}://{{ .Values.ingress.host }}/api/v1/ (through the api-gateway)
+Gateway API: HTTPRoutes {{ .Release.Name }}-api-gateway and {{ .Release.Name }}-ops-console on
+{{- if .Values.gatewayApi.createGateway }} the Gateway {{ .Release.Name }} (class {{ .Values.gatewayApi.gatewayClassName }}){{ else }} the shared Gateway in gatewayApi.parentRefs{{ end }}.
+Console: {{ $scheme }}://{{ .Values.gatewayApi.host }}/
+API:     {{ $scheme }}://{{ .Values.gatewayApi.host }}/api/v1/ (through the api-gateway)
+Check:   kubectl -n {{ .Release.Namespace }} get gateway,httproute
+{{- else if .Values.ingress.enabled }}
+{{- if .Values.ingress.tls.enabled }}{{ $scheme = "https" }}{{ end }}
+
+Ingress (fallback): {{ $scheme }}://{{ .Values.ingress.host }}/
 {{- else }}
 
-No Ingress. Reach the gateway with:
+No Gateway or Ingress. Reach the gateway with:
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ .Release.Name }}-api-gateway 8080:8080
 {{- end }}
 
 Check it:  helm test {{ .Release.Name }} -n {{ .Release.Namespace }}
+{{- if .Values.observability.loki.enabled }}
+
+Logs: Loki at http://{{ .Release.Name }}-loki:3100 (add it to Grafana as a Loki data source).
+{{- end }}
+{{- if .Values.observability.alertmanager.enabled }}
+Alerts: Alertmanager at http://{{ .Release.Name }}-alertmanager:9093 (point Prometheus at it).
+{{- end }}
+{{- if .Values.chaosMesh.enabled }}
+
+CHAOS MESH EXPERIMENTS ARE RUNNING in this release ({{ len .Values.chaosMesh.experiments }}). Test clusters only.
+{{- end }}
+{{- if and (include "crewops.inferencePool" .) (not .Values.vllm.inferencePool.baseUrl) }}
+
+vLLM runs {{ .Values.vllm.replicas }} replicas behind an InferencePool, but vllm.inferencePool.baseUrl is empty, so the
+services still call the vLLM Service directly. Set it to the internal Gateway's address.
+{{- end }}
 {{- if not .Values.externalSecrets.enabled }}
 
 The services read credentials from the Secret "{{ .Values.runtimeSecret.name }}" (keys: db-password,

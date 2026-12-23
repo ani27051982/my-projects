@@ -15,6 +15,7 @@ import enum
 import functools
 import inspect
 import logging
+import math
 import random
 import threading
 import time
@@ -467,6 +468,34 @@ class RateLimiter:
                 self._tokens -= 1.0
                 return 0.0
             return (1.0 - self._tokens) / self.rate
+
+    def try_acquire(self) -> bool:
+        """Take a permit if one is free now; never waits, counts a refusal."""
+        if self._reserve() > 0:
+            self.rejected += 1
+            if self.metrics is not None:
+                self.metrics.rejected("rate_limiter", self.name)
+            return False
+        return True
+
+    def status(self) -> tuple[int, float, float]:
+        """(permits left now, seconds until the next permit, seconds until the bucket is full again)."""
+        with self._lock:
+            tokens = min(self.burst, self._tokens + (self.clock() - self._stamp) * self.rate)
+        next_in = 0.0 if tokens >= 1.0 else (1.0 - tokens) / self.rate
+        return int(tokens), next_in, (self.burst - tokens) / self.rate
+
+    def headers(self, policy: str = "default") -> dict[str, str]:
+        """IETF RateLimit header fields (draft-ietf-httpapi-ratelimit-headers): the policy (quota q over a
+        window of w seconds) and the current state (r permits remaining, t seconds until the quota is full)."""
+        remaining, _, full_in = self.status()
+        window = max(math.ceil(self.burst / self.rate), 1)
+        return {"RateLimit-Policy": f'"{policy}";q={self.burst};w={window}',
+                "RateLimit": f'"{policy}";r={remaining};t={math.ceil(full_in)}'}
+
+    def retry_after(self) -> int:
+        """Whole seconds until a permit is free (at least 1), for a Retry-After header."""
+        return max(math.ceil(self.status()[1]), 1)
 
     def acquire(self) -> None:
         waited = 0.0

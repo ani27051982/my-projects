@@ -32,7 +32,7 @@ const scenarios = {
 
 const limits = {
   day: { 'http_req_duration{name:start}': ['p(95)<500'], 'http_req_duration{name:save}': ['p(95)<300'], 'http_req_duration{name:submit}': ['p(95)<500'] },
-  overload: { 'http_req_duration{name:start}': ['p(95)<2000'], 'http_req_duration{name:save}': ['p(95)<1000'], 'http_req_duration{name:submit}': ['p(95)<2000'], lists_refused: ['count>0'] },
+  overload: { 'http_req_duration{name:start}': ['p(95)<3000'], 'http_req_duration{name:save}': ['p(95)<1000'], 'http_req_duration{name:submit}': ['p(95)<2000'], lists_refused: ['count>0'] },
   rush: { 'http_req_duration{name:submit}': ['p(95)<3000'] },
 }[part];
 

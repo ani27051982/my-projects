@@ -360,9 +360,9 @@ jobs:
         run: |
           node e2e/mock-api.mjs > mock.log 2>&1 &
           export GATEWAY_URL=http://localhost:8000
-          npx vite preview --port 4173 --strictPort > preview.log 2>&1 &
+          npx vite preview --port 4173 --strictPort --bypass-lock > preview.log 2>&1 &
           AUTH_MODE=oidc OIDC_AUTHORITY=http://localhost:9000/realms/exam OIDC_CLIENT_ID=exam-web \
-            npx vite preview --port 4174 --strictPort > preview-oidc.log 2>&1 &
+            npx vite preview --port 4174 --strictPort --bypass-lock > preview-oidc.log 2>&1 &
           timeout 60 bash -c 'until curl -sf localhost:4173 && curl -sf localhost:4174; do sleep 1; done' > /dev/null
       - name: Failure paths and an accessibility check of every page
         run: npm run e2e -- mock

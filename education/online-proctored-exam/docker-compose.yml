@@ -55,6 +55,10 @@ services:
       MONGODB_URI: mongodb://mongodb:27017/exam_platform?replicaSet=rs0
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       AI_RISK_URL: http://ai-risk:8081
+      # The defaults suit a server. Here everything shares about four processor cores, so fewer requests run at once.
+      EXAM_GUARD_ANSWERS: ${EXAM_GUARD_ANSWERS:-40}
+      EXAM_GUARD_MEASUREMENTS: ${EXAM_GUARD_MEASUREMENTS:-24}
+      EXAM_GUARD_OTHER: ${EXAM_GUARD_OTHER:-12}
     depends_on:
       mongo-init: {condition: service_completed_successfully}
       kafka-init: {condition: service_completed_successfully}

@@ -21,7 +21,12 @@ RUN mvn -B -q -pl crew-ops-api -am package -DskipTests -Djacoco.skip=true \
 
 # ---- runtime stage --------------------------------------------------------------------------
 FROM eclipse-temurin:25-jre
-RUN groupadd --system --gid 10001 crewops \
+# Ubuntu's security updates published since the base image was built, and no /usr/bin/pebble: Ubuntu's service
+# manager ships in the base image outside any package (so apt never updates its Go runtime), and nothing here runs it.
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/* /usr/bin/pebble \
+ && groupadd --system --gid 10001 crewops \
  && useradd --system --uid 10001 --gid crewops --home-dir /app --shell /usr/sbin/nologin crewops
 WORKDIR /app
 # Spring Boot layers, least to most frequently changed.

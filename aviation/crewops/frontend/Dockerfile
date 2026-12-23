@@ -9,7 +9,12 @@ RUN npm ci --no-audit --no-fund
 COPY . .
 RUN npm run build
 
-FROM nginxinc/nginx-unprivileged:1.29-alpine
+# nginx 1.30 is the stable line (1.29 no longer gets rebuilt); Alpine's security updates since the image was built
+# are applied as root, then the image goes back to its unprivileged nginx user (101).
+FROM nginxinc/nginx-unprivileged:1.30-alpine
+USER root
+RUN apk upgrade --no-cache
+USER 101
 ENV AUTH_MODE=oidc \
     OIDC_AUTHORITY=http://localhost:8180/realms/crewops \
     OIDC_CLIENT_ID=crewops-console \

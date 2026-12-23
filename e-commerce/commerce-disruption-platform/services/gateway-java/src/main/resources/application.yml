@@ -1,0 +1,185 @@
+# Author: Animesh Kumar Dubey
+server:
+  port: ${SERVER_PORT:8088}
+spring:
+  application:
+    name: commerce-gateway
+  # Carries the trace id across reactive threads, into log lines and the X-Trace-Id header.
+  reactor:
+    context-propagation: auto
+  data:
+    redis:
+      url: ${REDIS_URL:redis://localhost:6379}
+      # A slow Redis must not slow the callers: after this the request passes without being counted.
+      timeout: 200ms
+      connect-timeout: 500ms
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${OIDC_ISSUER_URI:http://localhost:8081/realms/commerce}
+          jwk-set-uri: ${OIDC_JWK_SET_URI:${OIDC_ISSUER_URI:http://localhost:8081/realms/commerce}/protocol/openid-connect/certs}
+          audiences: ${OIDC_AUDIENCE:commerce-api}
+  cloud:
+    gateway:
+      server:
+        webflux:
+          httpclient:
+            connect-timeout: 1000
+            response-timeout: 10s
+          default-filters:
+            - RemoveResponseHeader=Server
+            - AddResponseHeader=X-Content-Type-Options, nosniff
+            - name: RequestSize
+              args:
+                maxSize: 64KB
+          routes:
+            # Each investigation costs model calls, so a company may start 5 a minute: a bucket of 60
+            # that fills by 1 a second, and 12 taken per start.
+            - id: investigations
+              uri: ${API_URL:http://localhost:8080}
+              predicates:
+                - Path=/api/v1/cases/*/investigations
+                - Method=POST
+              filters:
+                - AddResponseHeader=Cache-Control, no-store
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@tenantKey}"
+                    redis-rate-limiter.replenishRate: ${LIMIT_INVESTIGATIONS_RATE:1}
+                    redis-rate-limiter.burstCapacity: ${LIMIT_INVESTIGATIONS_BURST:60}
+                    redis-rate-limiter.requestedTokens: ${LIMIT_INVESTIGATIONS_COST:12}
+                - name: CircuitBreaker
+                  args:
+                    name: commerce-api
+                    fallbackUri: forward:/fallback/writes
+            # Live progress stays open for minutes, so the usual time limit does not apply.
+            - id: progress
+              uri: ${API_URL:http://localhost:8080}
+              predicates:
+                - Path=/api/v1/cases/*/investigations/*/stream
+                - Method=GET
+              filters:
+                - AddResponseHeader=Cache-Control, no-store
+                - name: RequestRateLimiter
+                  args: &userLimit
+                    key-resolver: "#{@userKey}"
+                    redis-rate-limiter.replenishRate: ${LIMIT_USER_RATE:20}
+                    redis-rate-limiter.burstCapacity: ${LIMIT_USER_BURST:40}
+              metadata:
+                response-timeout: -1
+            # Reading is safe to repeat, so this is the only route with retries.
+            - id: reads
+              uri: ${API_URL:http://localhost:8080}
+              predicates:
+                - Path=/api/**
+                - Method=GET
+              filters:
+                - AddResponseHeader=Cache-Control, no-store
+                - name: RequestRateLimiter
+                  args: *userLimit
+                - name: CircuitBreaker
+                  args:
+                    name: commerce-api
+                    fallbackUri: forward:/fallback/reads
+                - name: Retry
+                  args:
+                    retries: 2
+                    methods: GET
+                    statuses: BAD_GATEWAY,SERVICE_UNAVAILABLE,GATEWAY_TIMEOUT
+                    backoff:
+                      firstBackoff: 50ms
+                      maxBackoff: 200ms
+                      factor: 2
+            - id: writes
+              uri: ${API_URL:http://localhost:8080}
+              predicates:
+                - Path=/api/**
+              filters:
+                - AddResponseHeader=Cache-Control, no-store
+                - name: RequestRateLimiter
+                  args: *userLimit
+                - name: CircuitBreaker
+                  args:
+                    name: commerce-api
+                    fallbackUri: forward:/fallback/writes
+            # The console has the same address as the API, so no cross-site rules are needed.
+            - id: console
+              uri: ${CONSOLE_URL:http://localhost:3000}
+              predicates:
+                - Path=/**
+                - Method=GET,HEAD
+gateway:
+  address-limit:
+    rate: ${LIMIT_ADDRESS_RATE:500}
+    burst: ${LIMIT_ADDRESS_BURST:1000}
+  # How many of our own load balancers stand in front and add to X-Forwarded-For.
+  trusted-proxies: ${TRUSTED_PROXIES:0}
+resilience4j:
+  circuitbreaker:
+    instances:
+      commerce-api:
+        sliding-window-size: 20
+        minimum-number-of-calls: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        automatic-transition-from-open-to-half-open-enabled: true
+        # Too many calls at once is our own limit, not a failure of the API.
+        ignore-exceptions:
+          - io.github.resilience4j.bulkhead.BulkheadFullException
+  bulkhead:
+    instances:
+      commerce-api:
+        # Without this the default is only 25.
+        max-concurrent-calls: ${MAX_CONCURRENT_CALLS:150}
+        max-wait-duration: 0
+  timelimiter:
+    instances:
+      commerce-api:
+        timeout-duration: 11s
+management:
+  # Health has its own port, which the outside never reaches.
+  server:
+    port: ${MANAGEMENT_PORT:9080}
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  health:
+    redis:
+      enabled: false
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+  tracing:
+    sampling:
+      probability: ${TRACE_SAMPLING:1.0}
+    export:
+      enabled: ${OTEL_ENABLED:false}
+  logging:
+    export:
+      otlp:
+        enabled: ${OTEL_LOGS_ENABLED:false}
+  opentelemetry:
+    resource-attributes:
+      service.name: commerce-gateway
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/traces
+    logging:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/logs
+  otlp:
+    metrics:
+      export:
+        enabled: ${OTEL_ENABLED:false}
+        url: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/metrics
+        step: 15s

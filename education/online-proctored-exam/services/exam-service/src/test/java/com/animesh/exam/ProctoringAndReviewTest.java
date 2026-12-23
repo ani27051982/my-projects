@@ -6,9 +6,9 @@ import static org.awaitility.Awaitility.await;
 import static org.springframework.http.HttpMethod.DELETE;
 
 import com.animesh.exam.review.RiskSignalListener;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
@@ -70,6 +70,7 @@ class ProctoringAndReviewTest extends IntegrationTest {
         consent(attemptId, NOTICE, true);
 
         assertThat(code(window(attemptId, 1, Map.of("duration_seconds", 61)))).isEqualTo(400);
+        assertThat(code(window(attemptId, 1, Map.of("duration_seconds", 0)))).isEqualTo(400);
         assertThat(code(window(attemptId, 1, Map.of("face_missing_seconds", 31)))).isEqualTo(400);
         assertThat(code(window(attemptId, 1, Map.of("paste_count", -1)))).isEqualTo(400);
         assertThat(code(window(attemptId, 1, Map.of()))).isEqualTo(202);
@@ -86,7 +87,7 @@ class ProctoringAndReviewTest extends IntegrationTest {
     void anExamWithoutProctoringTakesNoConsent() {
         Map<String, Object> exam = new HashMap<>(examBody(1));
         exam.put("proctored", false);
-        String examId = post("/v1/exams", "teacher", "instructor", exam).getBody().get("exam_id").asText();
+        String examId = post("/v1/exams", "teacher", "instructor", exam).getBody().get("exam_id").asString();
         post("/v1/exams/" + examId + "/publish", "teacher", "instructor", null);
         assertThat(code(consent(start(examId, "s1"), NOTICE, true))).isEqualTo(409);
     }
@@ -105,7 +106,7 @@ class ProctoringAndReviewTest extends IntegrationTest {
         assertThat(waitForCase(attemptId, 0.95)).as("still one case").isEqualTo(caseId);
 
         JsonNode detail = get("/v1/reviews/" + caseId, "r1", "reviewer").getBody();
-        assertThat(detail.at("/risk/reasons/0/label").asText()).isEqualTo("More than one face");
+        assertThat(detail.at("/risk/reasons/0/label").asString()).isEqualTo("More than one face");
         assertThat(detail.get("timeline")).hasSize(1);
         assertThat(detail.at("/session/camera").asBoolean()).isTrue();
         assertThat(deleteAfter("proctor_windows", attemptId)).as("an open case keeps its evidence").isNull();
@@ -114,22 +115,36 @@ class ProctoringAndReviewTest extends IntegrationTest {
         assertThat(code(appeal(attemptId))).as("nothing decided yet").isEqualTo(409);
 
         assertThat(code(decide(caseId, "r1", "guilty"))).isEqualTo(400);
-        assertThat(decide(caseId, "r1", "needs_follow_up").getBody().get("status").asText()).isEqualTo("decided");
+        assertThat(decide(caseId, "r1", "needs_follow_up").getBody().get("status").asString()).isEqualTo("decided");
         assertThat(code(decide(caseId, "r2", "no_action"))).isEqualTo(409);
         assertThat(deleteAfter("proctor_windows", attemptId)).as("retention starts").isNotNull();
         JsonNode seen = get(studentView, "s1", "student").getBody();
-        assertThat(seen.get("reason").asText()).isEqualTo(REASON);
+        assertThat(seen.get("reason").asString()).isEqualTo(REASON);
         assertThat(seen.has("reviewer_id")).isFalse();
         assertThat(code(settle(caseId, "r2"))).as("no appeal yet").isEqualTo(409);
 
         assertThat(code(appeal(attemptId))).isEqualTo(201);
         assertThat(deleteAfter("risk_assessments", attemptId)).as("an appeal keeps the evidence").isNull();
         assertThat(code(settle(caseId, "r1"))).as("same reviewer").isEqualTo(403);
-        assertThat(settle(caseId, "r2").getBody().at("/appeal/outcome").asText()).isEqualTo("overturned");
-        assertThat(get(studentView, "s1", "student").getBody().at("/appeal/outcome").asText()).isEqualTo("overturned");
+        assertThat(settle(caseId, "r2").getBody().at("/appeal/outcome").asString()).isEqualTo("overturned");
+        assertThat(get(studentView, "s1", "student").getBody().at("/appeal/outcome").asString()).isEqualTo("overturned");
         assertThat(get("/v1/reviews?status=closed", "r1", "reviewer").getBody()).hasSize(1);
         assertThat(code(get("/v1/reviews?status=nonsense", "r1", "reviewer"))).isEqualTo(400);
-        assertThat(event("review.case.opened.v1", caseId, sent -> true).at("/payload/source").asText()).isEqualTo("risk_model");
+        signal(attemptId, 0.97, true);
+        await().atMost(Duration.ofSeconds(30)).until(() ->
+                get("/v1/reviews/" + caseId, "r1", "reviewer").getBody().at("/risk/score").asDouble() == 0.97);
+        assertThat(get("/v1/reviews?status=open", "r1", "reviewer").getBody()).as("a settled case stays settled").isEmpty();
+        assertThat(event("review.case.opened.v1", caseId, sent -> true).at("/payload/source").asString()).isEqualTo("risk_model");
+    }
+
+    @Test
+    void whoSharesNothingIsMeasuredOnlyInTheBrowserAndHasNoReviewWithoutACase() {
+        String attemptId = start(publishedExam(1), "s1");
+        JsonNode session = consent(attemptId, NOTICE, false).getBody();
+        assertThat(session.get("active_signals")).hasSize(1);
+        assertThat(session.at("/active_signals/0").asString()).isEqualTo("browser");
+        post("/v1/attempts/" + attemptId + "/submit", "s1", "student", null);
+        assertThat(code(get("/v1/attempts/" + attemptId + "/review", "s1", "student"))).isEqualTo(404);
     }
 
     @Test
@@ -137,14 +152,14 @@ class ProctoringAndReviewTest extends IntegrationTest {
         String attemptId = start(publishedExam(1), "s1");
         Map<String, Object> body = Map.of("attempt_id", attemptId);
         JsonNode opened = post("/v1/reviews", "r1", "reviewer", body).getBody();
-        assertThat(opened.get("source").asText()).isEqualTo("manual");
+        assertThat(opened.get("source").asString()).isEqualTo("manual");
         assertThat(post("/v1/reviews", "r2", "reviewer", body).getBody().get("case_id")).isEqualTo(opened.get("case_id"));
         assertThat(code(post("/v1/reviews", "r1", "reviewer", Map.of("attempt_id", "missing")))).isEqualTo(404);
         assertThat(code(get("/v1/reviews/missing", "r1", "reviewer"))).isEqualTo(404);
         assertThat(code(get("/v1/reviews", "s1", "student"))).isEqualTo(403);
 
         post("/v1/attempts/" + attemptId + "/submit", "s1", "student", null);
-        decide(opened.get("case_id").asText(), "r1", "no_action");
+        decide(opened.get("case_id").asString(), "r1", "no_action");
         assertThat(code(appeal(attemptId))).isEqualTo(409);
     }
 
@@ -152,6 +167,8 @@ class ProctoringAndReviewTest extends IntegrationTest {
     void unreadableAndUnknownSignalsDontStopTheListener() {
         kafka.send(RiskSignalListener.TOPIC, tenant, "not json");
         kafka.send(RiskSignalListener.TOPIC, tenant, "{\"tenant_id\": \"" + tenant + "\"}");
+        kafka.send(RiskSignalListener.TOPIC, tenant, "{\"tenant_id\": \"" + tenant + "\", \"payload\": {}}");
+        kafka.send(RiskSignalListener.TOPIC, tenant, "{\"payload\": {\"attempt_id\": \"a\"}}");
         signal("no-such-attempt", 0.99, true);
 
         String attemptId = start(publishedExam(1), "s1");
@@ -163,9 +180,9 @@ class ProctoringAndReviewTest extends IntegrationTest {
 
     @Test
     void policySearchAnswersOrSaysThatItIsDown() {
-        assertThat(get("/v1/policies/search?q=other people", "r1", "reviewer").getBody().at("/passages/0/document_id").asText())
+        assertThat(get("/v1/policies/search?q=other people", "r1", "reviewer").getBody().at("/passages/0/document_id").asString())
                 .isEqualTo("exam-conduct");
-        assertThat(get("/v1/policies/search?q=break", "r1", "reviewer").getBody().at("/error/code").asText()).isEqualTo("UNAVAILABLE");
+        assertThat(get("/v1/policies/search?q=break", "r1", "reviewer").getBody().at("/error/code").asString()).isEqualTo("UNAVAILABLE");
         assertThat(code(get("/v1/policies/search?q=x", "s1", "student"))).isEqualTo(403);
         assertThat(get("/v1/proctoring/notice", "s1", "student").getBody().get("sections")).hasSize(5);
     }
@@ -201,7 +218,7 @@ class ProctoringAndReviewTest extends IntegrationTest {
                 "data_quality", List.of(Map.of("code", "short_session", "message", "Little was measured")));
         try {
             kafka.send(RiskSignalListener.TOPIC, attemptId, json.writeValueAsString(Map.of("tenant_id", tenant, "payload", payload))).join();
-        } catch (JsonProcessingException error) {
+        } catch (JacksonException error) {
             throw new AssertionError(error);
         }
     }
@@ -209,8 +226,8 @@ class ProctoringAndReviewTest extends IntegrationTest {
     private String waitForCase(String attemptId, double score) {
         return await().atMost(Duration.ofSeconds(30)).until(() -> {
             for (JsonNode review : get("/v1/reviews?status=open", "r1", "reviewer").getBody()) {
-                if (review.get("attempt_id").asText().equals(attemptId) && review.get("score").asDouble() == score) {
-                    return review.get("case_id").asText();
+                if (review.get("attempt_id").asString().equals(attemptId) && review.get("score").asDouble() == score) {
+                    return review.get("case_id").asString();
                 }
             }
             return null;
@@ -244,7 +261,7 @@ class ProctoringAndReviewTest extends IntegrationTest {
     private JsonNode parse(String value) {
         try {
             return json.readTree(value);
-        } catch (JsonProcessingException error) {
+        } catch (JacksonException error) {
             throw new AssertionError(error);
         }
     }

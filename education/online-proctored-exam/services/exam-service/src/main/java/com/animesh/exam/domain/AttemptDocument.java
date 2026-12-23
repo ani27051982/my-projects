@@ -4,6 +4,7 @@ package com.animesh.exam.domain;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.index.CompoundIndex;
@@ -25,6 +26,7 @@ public class AttemptDocument {
     @Field("student_id") private String studentId;
     @Field("idempotency_key") private String idempotencyKey;
     @Field("attempt_number") private int attemptNumber;
+    private List<PaperItem> paper;
     private AttemptStatus status;
     @Field("submit_reason") private SubmitReason submitReason;
     private Map<String, Object> answers = new LinkedHashMap<>();
@@ -39,7 +41,7 @@ public class AttemptDocument {
 
     /** Starts an attempt. The deadline is fixed here, on the server, from the duration and any extra time. */
     public AttemptDocument(String id, ExamDocument exam, String studentId, String idempotencyKey,
-            int attemptNumber, int extraTimePercent, Instant createdAt) {
+            int attemptNumber, int extraTimePercent, List<PaperItem> paper, Instant createdAt) {
         this.id = id;
         this.examId = exam.getId();
         this.examVersion = exam.getVersion();
@@ -47,6 +49,7 @@ public class AttemptDocument {
         this.studentId = studentId;
         this.idempotencyKey = idempotencyKey;
         this.attemptNumber = attemptNumber;
+        this.paper = List.copyOf(paper);
         this.status = AttemptStatus.IN_PROGRESS;
         this.createdAt = createdAt;
         this.updatedAt = createdAt;
@@ -68,13 +71,16 @@ public class AttemptDocument {
     public String getStudentId() { return studentId; }
     public String getIdempotencyKey() { return idempotencyKey; }
     public int getAttemptNumber() { return attemptNumber; }
+    public List<PaperItem> getPaper() { return paper == null ? List.of() : List.copyOf(paper); }
     public AttemptStatus getStatus() { return status; }
     public SubmitReason getSubmitReason() { return submitReason; }
     public Map<String, Object> getAnswers() { return Map.copyOf(answers); }
     public Map<String, Mark> getMarks() { return Map.copyOf(marks); }
     public long getSequence() { return sequence; }
     public Instant getCreatedAt() { return createdAt; }
-    public Instant getUpdatedAt() { return updatedAt; }
     public Instant getExpiresAt() { return expiresAt; }
     public Instant getSubmittedAt() { return submittedAt; }
+
+    /** One question of this student's paper, with the order of its options. */
+    public record PaperItem(@Field("question_id") String questionId, List<String> options) { }
 }

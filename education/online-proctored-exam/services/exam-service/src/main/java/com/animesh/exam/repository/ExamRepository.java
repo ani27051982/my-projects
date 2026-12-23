@@ -11,5 +11,5 @@ public interface ExamRepository {
     Optional<ExamDocument> findByIdAndTenant(String examId, String tenantId);
     Optional<ExamDocument> findPublishedByIdAndTenant(String examId, String tenantId);
     List<ExamDocument> findByTenant(String tenantId, boolean publishedOnly);
-    Optional<ExamDocument> publish(String examId, String tenantId, Instant now);
+    Optional<ExamDocument> publish(String examId, String tenantId, List<ExamDocument.Question> questions, Instant now);
 }

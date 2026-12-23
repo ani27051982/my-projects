@@ -27,5 +27,4 @@ public class RiskAssessmentDocument {
 
     public String getTenantId() { return tenantId; }
     public RiskSignal getSignal() { return signal; }
-    public Instant getDeleteAfter() { return deleteAfter; }
 }

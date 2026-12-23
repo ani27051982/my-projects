@@ -1,7 +1,6 @@
 // Author: Animesh Kumar Dubey
 package com.animesh.exam;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -12,10 +11,12 @@ import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
+import org.springframework.boot.micrometer.metrics.test.autoconfigure.AutoConfigureMetrics;
+import org.springframework.boot.micrometer.tracing.test.autoconfigure.AutoConfigureTracing;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.resttestclient.TestRestTemplate;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
@@ -28,7 +29,8 @@ import org.springframework.kafka.test.context.EmbeddedKafka;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.containers.MongoDBContainer;
+import org.testcontainers.mongodb.MongoDBContainer;
+import tools.jackson.databind.JsonNode;
 
 /**
  * The whole service against a real MongoDB replica set and a real Kafka broker, called over HTTP.
@@ -36,13 +38,15 @@ import org.testcontainers.containers.MongoDBContainer;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {"outbox.poll-delay=100", "spring.kafka.bootstrap-servers=${spring.embedded.kafka.brokers}"})
-@AutoConfigureObservability(tracing = false)
+@AutoConfigureMetrics
+@AutoConfigureTracing
+@AutoConfigureTestRestTemplate
 @ActiveProfiles("local")
 @EmbeddedKafka(partitions = 1, topics = {"proctor.signal.generated.v1", "proctor.signal.generated.v1.dlq",
         "proctor.features.v1", "review.case.opened.v1"})
 @Import(IntegrationTest.TestClock.class)
 abstract class IntegrationTest {
-    private static final MongoDBContainer MONGO = new MongoDBContainer("mongo:8.0");
+    private static final MongoDBContainer MONGO = new MongoDBContainer("mongo:8.0").withReplicaSet();
     private static final HttpServer AI_SERVICE = startAiService();
 
     static {
@@ -56,7 +60,7 @@ abstract class IntegrationTest {
 
     @DynamicPropertySource
     static void addresses(DynamicPropertyRegistry properties) {
-        properties.add("spring.data.mongodb.uri", () -> MONGO.getReplicaSetUrl("exam_test"));
+        properties.add("spring.mongodb.uri", () -> MONGO.getReplicaSetUrl("exam_test"));
         properties.add("exam.ai-service.url", () -> "http://localhost:" + AI_SERVICE.getAddress().getPort());
     }
 
@@ -84,7 +88,7 @@ abstract class IntegrationTest {
 
     /** A published, proctored exam of 60 minutes with one choice (2 points) and one text question (5 points). */
     String publishedExam(int maxAttempts) {
-        String examId = post("/v1/exams", "teacher", "instructor", examBody(maxAttempts)).getBody().get("exam_id").asText();
+        String examId = post("/v1/exams", "teacher", "instructor", examBody(maxAttempts)).getBody().get("exam_id").asString();
         post("/v1/exams/" + examId + "/publish", "teacher", "instructor", null);
         return examId;
     }
@@ -98,7 +102,7 @@ abstract class IntegrationTest {
     }
 
     String start(String examId, String student) {
-        return post("/v1/exams/" + examId + "/attempts", student, "student", null).getBody().get("attempt_id").asText();
+        return post("/v1/exams/" + examId + "/attempts", student, "student", null).getBody().get("attempt_id").asString();
     }
 
     ResponseEntity<JsonNode> save(String attemptId, String student, String question, Object answer, long sequence) {

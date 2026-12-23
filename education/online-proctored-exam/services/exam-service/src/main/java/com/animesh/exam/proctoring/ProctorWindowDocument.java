@@ -38,5 +38,4 @@ public class ProctorWindowDocument {
     public int getSequence() { return sequence; }
     public Instant getStartedAt() { return startedAt; }
     public Measurements getMeasurements() { return measurements; }
-    public Instant getDeleteAfter() { return deleteAfter; }
 }

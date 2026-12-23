@@ -20,13 +20,14 @@ import com.animesh.exam.proctoring.ProctoringService;
 import com.animesh.exam.review.ReviewService;
 import com.animesh.exam.support.Caller;
 import com.animesh.exam.support.TransactionRetry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -35,11 +36,15 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RestController;
 
 /** Both profiles are on, as after a mistake in a deployment: the production rules must win. */
 @WebMvcTest(controllers = {ExamController.class, ReviewController.class}, properties = "OIDC_ISSUER_URI=https://sign-in.example/realms/exam")
 @ActiveProfiles({"prod", "local"})
-@Import({ProductionSecurityConfiguration.class, LocalSecurityConfiguration.class, TransactionRetry.class})
+@Import({ProductionSecurityConfiguration.class, LocalSecurityConfiguration.class, TransactionRetry.class,
+        SimpleMeterRegistry.class, ClockConfiguration.class, ProductionSecurityTest.Seen.class})
 class ProductionSecurityTest {
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
@@ -77,6 +82,13 @@ class ProductionSecurityTest {
     }
 
     @Test
+    void everyWayToReadAnIdentityHeaderGivesTheToken() throws Exception {
+        String seen = mvc.perform(get("/v1/exams/seen").header("Authorization", "Bearer student").header(Caller.TENANT_HEADER, "south", "west")
+                .header("X-Other", "kept")).andReturn().getResponse().getContentAsString();
+        assertThat(seen).isEqualTo("[north] [kept]");
+    }
+
+    @Test
     void checksTheRoleOfEveryArea() throws Exception {
         expect("student", get("/v1/reviews"), 403);
         expect("student", get("/v1/policies/search?q=x"), 403);
@@ -100,6 +112,14 @@ class ProductionSecurityTest {
 
     private void expect(String token, MockHttpServletRequestBuilder request, int code) throws Exception {
         mvc.perform(request.header("Authorization", "Bearer " + token)).andExpect(status().is(code));
+    }
+
+    @RestController
+    static class Seen {
+        @GetMapping("/v1/exams/seen")
+        String headers(@RequestHeader(Caller.TENANT_HEADER) List<String> tenant, @RequestHeader("X-Other") List<String> other) {
+            return tenant + " " + other;
+        }
     }
 
     private void token(String value, Map<String, Object> claims) {

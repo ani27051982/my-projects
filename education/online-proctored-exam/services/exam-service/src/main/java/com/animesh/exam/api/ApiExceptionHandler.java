@@ -8,6 +8,7 @@ import com.animesh.exam.domain.ApiExceptions.NotFound;
 import com.animesh.exam.domain.ApiExceptions.Unavailable;
 import java.time.Instant;
 import java.util.stream.Collectors;
+import org.springframework.context.MessageSourceResolvable;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -41,11 +42,11 @@ public class ApiExceptionHandler {
     @ExceptionHandler(MethodArgumentNotValidException.class)
     ResponseEntity<ErrorBody> invalidBody(MethodArgumentNotValidException error) { return invalid(fieldMessages(error.getFieldErrors().stream())); }
 
-    /** Raised instead of the one above when the method also has constraints on a header or a parameter. */
+    /** For the constraints on a header or a parameter. */
     @ExceptionHandler(HandlerMethodValidationException.class)
     ResponseEntity<ErrorBody> invalidArguments(HandlerMethodValidationException error) {
         return invalid(error.getAllErrors().stream()
-                .map(problem -> problem instanceof FieldError field ? describe(field) : problem.getDefaultMessage())
+                .map(MessageSourceResolvable::getDefaultMessage)
                 .sorted().collect(Collectors.joining("; ")));
     }
 

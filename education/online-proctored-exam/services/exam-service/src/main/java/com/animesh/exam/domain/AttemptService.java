@@ -7,6 +7,7 @@ import com.animesh.exam.domain.ApiExceptions.NotFound;
 import com.animesh.exam.outbox.OutboxService;
 import com.animesh.exam.repository.AttemptRepository;
 import com.animesh.exam.repository.ExamRepository;
+import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -34,6 +35,7 @@ public class AttemptService {
     private final OutboxService outbox;
     private final Clock clock;
     private final Duration saveGrace;
+    private final SecureRandom random = new SecureRandom();
 
     public AttemptService(AttemptRepository repository, ExamRepository exams, AccommodationService accommodations,
             MarkingService marking, OutboxService outbox, Clock clock,
@@ -66,11 +68,17 @@ public class AttemptService {
         if (previous.size() >= exam.getMaxAttempts()) {
             throw new Conflict("no attempts are left for this exam");
         }
+        if (exam.getOpensAt() != null && now.isBefore(exam.getOpensAt())) {
+            throw new Conflict("the exam opens at " + exam.getOpensAt());
+        }
+        if (exam.getClosesAt() != null && now.isAfter(exam.getClosesAt())) {
+            throw new Conflict("the exam closed at " + exam.getClosesAt());
+        }
 
         int extraTimePercent = accommodations.find(tenantId, examId, studentId)
                 .map(AccommodationDocument::getExtraTimePercent).orElse(0);
         AttemptDocument inserted = repository.insert(new AttemptDocument(UUID.randomUUID().toString(), exam,
-                studentId, idempotencyKey, previous.size() + 1, extraTimePercent, now));
+                studentId, idempotencyKey, previous.size() + 1, extraTimePercent, PaperMaker.draw(exam, random), now));
         outbox.enqueue("exam.attempt.started.v1", inserted.getId(), tenantId,
                 Map.of("attempt_id", inserted.getId(), "exam_id", examId,
                         "exam_version", inserted.getExamVersion(), "attempt_number", inserted.getAttemptNumber(),
@@ -80,6 +88,12 @@ public class AttemptService {
 
     public AttemptDocument get(String attemptId, String tenantId, String studentId) {
         return ownedAttempt(attemptId, tenantId, studentId);
+    }
+
+    /** The student's own paper in its own order, without solutions. */
+    public List<ExamDocument.Question> paper(AttemptDocument attempt) {
+        return exams.findByIdAndTenant(attempt.getExamId(), attempt.getTenantId()).orElseThrow(() -> new NotFound("exam"))
+                .questionsOf(attempt.getPaper()).stream().map(ExamDocument.Question::withoutSolution).toList();
     }
 
     public List<AttemptDocument> listOwn(String tenantId, String studentId) {
@@ -111,7 +125,7 @@ public class AttemptService {
         if (sequence <= current.getSequence()) throw new Conflict(STALE_SEQUENCE);
         ExamDocument exam = exams.findPublishedByIdAndTenant(current.getExamId(), tenantId)
                 .orElseThrow(() -> new NotFound("exam"));
-        AnswerValidator.validate(exam, questionId, answer);
+        AnswerValidator.validate(exam.questionsOf(current.getPaper()), questionId, answer);
 
         AttemptDocument saved = repository
                 .saveAnswerIfSequenceAdvances(attemptId, tenantId, studentId, questionId, answer, sequence, clock.instant())
@@ -146,7 +160,7 @@ public class AttemptService {
                 .orElseThrow(() -> new NotFound("exam"));
         // Read inside this transaction: a save that lands in between makes MongoDB abort and the retry marks it too.
         Optional<AttemptDocument> submitted = repository.submitIfInProgress(attempt.getId(), attempt.getTenantId(),
-                reason, marking.automaticMarks(exam, attempt.getAnswers(), now), now);
+                reason, marking.automaticMarks(exam.questionsOf(attempt.getPaper()), attempt.getAnswers(), now), now);
         submitted.ifPresent(closed -> outbox.enqueue("exam.attempt.submitted.v1", closed.getId(), closed.getTenantId(),
                 Map.of("attempt_id", closed.getId(), "exam_id", closed.getExamId(),
                         "exam_version", closed.getExamVersion(), "answer_count", closed.getAnswers().size(),

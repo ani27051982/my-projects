@@ -27,9 +27,9 @@ public class MarkingService {
     }
 
     /** Multiple choice is marked at once, and so is a question left empty. Written answers wait for a person. */
-    Map<String, Mark> automaticMarks(ExamDocument exam, Map<String, Object> answers, Instant now) {
+    Map<String, Mark> automaticMarks(List<ExamDocument.Question> paper, Map<String, Object> answers, Instant now) {
         Map<String, Mark> marks = new LinkedHashMap<>();
-        for (ExamDocument.Question question : exam.getQuestions()) {
+        for (ExamDocument.Question question : paper) {
             Object answer = answers.get(question.id());
             if (answer == null || answer.toString().isBlank()) {
                 marks.put(question.id(), Mark.automatic(0, now));
@@ -42,7 +42,7 @@ public class MarkingService {
 
     public AttemptDocument mark(String attemptId, String tenantId, String markerId, String questionId, int points, String comment) {
         AttemptDocument attempt = attempts.findById(attemptId, tenantId).orElseThrow(() -> new NotFound("attempt"));
-        ExamDocument.Question question = examOf(attempt).findQuestion(questionId)
+        ExamDocument.Question question = paperOf(attempt).stream().filter(item -> item.id().equals(questionId)).findFirst()
                 .orElseThrow(() -> new InvalidRequest("question does not belong to this exam"));
         if (question.isMultipleChoice()) throw new InvalidRequest("multiple choice questions are marked automatically");
         if (points > question.points()) throw new InvalidRequest("this question is worth at most " + question.points());
@@ -52,20 +52,21 @@ public class MarkingService {
     }
 
     public Result result(AttemptDocument attempt) {
-        ExamDocument exam = examOf(attempt);
+        List<ExamDocument.Question> paper = paperOf(attempt);
         boolean submitted = attempt.getStatus() == AttemptStatus.SUBMITTED;
         Map<String, Mark> marks = submitted ? attempt.getMarks() : Map.of();
-        List<QuestionResult> questions = exam.getQuestions().stream()
+        List<QuestionResult> questions = paper.stream()
                 .map(question -> QuestionResult.of(question, marks.get(question.id()))).toList();
         boolean complete = submitted && questions.stream().allMatch(question -> question.points() != null);
         Integer score = complete ? questions.stream().mapToInt(QuestionResult::points).sum() : null;
         String status = !submitted ? "in_progress" : complete ? "final" : "awaiting_marking";
         return new Result(attempt.getId(), status, score,
-                exam.getQuestions().stream().mapToInt(ExamDocument.Question::points).sum(), questions);
+                paper.stream().mapToInt(ExamDocument.Question::points).sum(), questions);
     }
 
-    private ExamDocument examOf(AttemptDocument attempt) {
-        return exams.findByIdAndTenant(attempt.getExamId(), attempt.getTenantId()).orElseThrow(() -> new NotFound("exam"));
+    private List<ExamDocument.Question> paperOf(AttemptDocument attempt) {
+        return exams.findByIdAndTenant(attempt.getExamId(), attempt.getTenantId())
+                .orElseThrow(() -> new NotFound("exam")).questionsOf(attempt.getPaper());
     }
 
     public record Result(String attemptId, String status, Integer score, int maxScore, List<QuestionResult> questions) { }

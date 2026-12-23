@@ -43,9 +43,9 @@ public class MongoExamRepository implements ExamRepository {
     }
 
     @Override
-    public Optional<ExamDocument> publish(String id, String tenantId, Instant now) {
+    public Optional<ExamDocument> publish(String id, String tenantId, List<ExamDocument.Question> questions, Instant now) {
         Query query = Query.query(byId(id, tenantId).and("status").is("DRAFT"));
-        Update update = new Update().set("status", "PUBLISHED").set("publishedAt", now);
+        Update update = new Update().set("status", "PUBLISHED").set("questions", questions).set("publishedAt", now);
         return Optional.ofNullable(mongo.findAndModify(query, update,
                 FindAndModifyOptions.options().returnNew(true), ExamDocument.class));
     }

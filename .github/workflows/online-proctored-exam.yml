@@ -247,6 +247,8 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     needs: [java, gateway, python, frontend]
+    permissions:
+      contents: write
     defaults:
       run:
         working-directory: education/online-proctored-exam
@@ -275,6 +277,15 @@ jobs:
           BASE_URL: http://localhost:5173
       - name: Every scrape target is up and every dashboard panel has data
         run: python3 monitoring/check_monitoring.py
+      - name: A picture of the dashboard, and all pictures to the branch "exam-pictures" for the README
+        working-directory: ${{ github.workspace }}
+        env:
+          GRAFANA_URL: http://localhost:3000
+          BADGE_BRANCH: exam-pictures
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          npm --prefix education/online-proctored-exam/frontend run e2e -- grafana
+          bash .github/scripts/publish_coverage_badges.sh education/online-proctored-exam/frontend/e2e/artifacts/journey
       - uses: actions/upload-artifact@v4
         if: always()
         with:

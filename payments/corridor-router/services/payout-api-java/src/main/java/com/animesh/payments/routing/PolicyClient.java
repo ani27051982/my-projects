@@ -1,7 +1,6 @@
 // Author: Animesh Kumar Dubey
 package com.animesh.payments.routing;
 
-import com.animesh.payments.config.CorridorProperties;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.List;
@@ -18,12 +17,9 @@ import org.springframework.web.client.RestClientException;
 @Component
 public class PolicyClient {
     private final RestClient client;
-    private final String adminToken;
 
-    public PolicyClient(RestClient policyRestClient, CorridorProperties properties) {
+    public PolicyClient(RestClient policyRestClient) {
         this.client = policyRestClient;
-        String token = properties.policy() == null ? null : properties.policy().adminToken();
-        this.adminToken = token == null ? "" : token;
     }
 
     /**
@@ -46,30 +42,25 @@ public class PolicyClient {
 
     /** Reports what happened on a route; returns the normalised failure reason, if any. */
     public Reason reportOutcome(String routeId, boolean success, long latencyMs, String reasonText) {
-        try {
-            OutcomeResponse response = client.post().uri("/v1/outcomes")
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(new OutcomeRequest(routeId, success, latencyMs, reasonText))
-                    .retrieve().body(OutcomeResponse.class);
-            return response == null ? null : response.reason();
-        } catch (RestClientException error) {
-            return null; // health feedback is best effort; the payout result is already stored
-        }
+        OutcomeResponse response = client.post().uri("/v1/outcomes")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(new OutcomeRequest(routeId, success, latencyMs, reasonText))
+                .retrieve().body(OutcomeResponse.class);
+        return response == null ? null : response.reason();
     }
 
     /** Turns the routing kill switch on or off; operators call this through the admin API. */
     public Map<String, Object> setKillSwitch(boolean enabled) {
-        return client.post().uri(b -> b.path("/v1/admin/kill-switch").queryParam("enabled", enabled).build())
-                .header("X-Admin-Token", adminToken).retrieve().body(MAP);
+        return client.post().uri(b -> b.path("/v1/admin/kill-switch").queryParam("enabled", enabled).build()).retrieve().body(MAP);
     }
 
     public Map<String, Object> rollout() {
-        return client.get().uri("/v1/admin/rollout").header("X-Admin-Token", adminToken)
+        return client.get().uri("/v1/admin/rollout")
                 .retrieve().body(MAP);
     }
 
     public Map<String, Object> setRollout(String mode, int canaryPercent) {
-        return client.post().uri("/v1/admin/rollout").header("X-Admin-Token", adminToken)
+        return client.post().uri("/v1/admin/rollout")
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("mode", mode, "canary_percent", canaryPercent)).retrieve().body(MAP);
     }

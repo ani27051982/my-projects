@@ -35,6 +35,17 @@ spring:
       security.protocol: ${KAFKA_SECURITY_PROTOCOL:PLAINTEXT}
   security:
     oauth2:
+      # This service's own sign-in, used when corridor.policy.client-registration is set.
+      client:
+        registration:
+          route-policy:
+            provider: keycloak
+            client-id: ${SERVICE_CLIENT_ID:corridor-payout-api}
+            client-secret: ${SERVICE_CLIENT_SECRET:}
+            authorization-grant-type: client_credentials
+        provider:
+          keycloak:
+            token-uri: ${OIDC_TOKEN_URI:${OIDC_ISSUER_URI:http://localhost:8081/realms/corridor}/protocol/openid-connect/token}
       resourceserver:
         jwt:
           issuer-uri: ${OIDC_ISSUER_URI:http://localhost:8081/realms/corridor}
@@ -64,6 +75,10 @@ management:
       export:
         otlp:
           endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/traces
+    logging:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/logs
   otlp:
     metrics:
       export:
@@ -71,7 +86,16 @@ management:
   logging:
     export:
       otlp:
-        enabled: false
+        enabled: ${OTEL_LOGS_ENABLED:false}
+# The payout saga. A replica that restarts under the same executor id continues its own payouts, so
+# give every replica a stable name (a StatefulSet does).
+dbos:
+  application:
+    name: corridor-payout-api
+    version: "1"
+  executor-id: ${SAGA_EXECUTOR_ID:${HOSTNAME:local}}
+  datasource:
+    schema: dbos
 corridor:
   security:
     # A merchant API key for local runs only. Map keys are not resolved from placeholders, so
@@ -81,8 +105,10 @@ corridor:
   policy:
     base-url: ${ROUTE_POLICY_URL:http://localhost:8000}
     timeout: ${ROUTE_POLICY_TIMEOUT:800ms}
-    # Sent as X-Admin-Token on the route policy's admin endpoints. Set it from a secret.
-    admin-token: ${ROUTE_POLICY_ADMIN_TOKEN:}
+    # "route-policy" signs in at Keycloak before each call; empty calls without a token.
+    client-registration: ${ROUTE_POLICY_CLIENT_REGISTRATION:}
+    max-concurrent: 50
+    pause-for: PT15S
   events:
     enabled: ${CORRIDOR_EVENTS_ENABLED:false}
   webhooks:
@@ -93,7 +119,45 @@ corridor:
     max-attempts: 6
     initial-backoff: PT5S
     timeout: PT3S
-    poll-interval: PT2S
+    max-concurrent-per-host: 5
+    pause-for: PT60S
+  outbox:
+    batch: 50
+    claim-for: PT60S
+    poll-interval: PT1S
+    keep-sent-for: P7D
+  saga:
+    answer-within: PT3S
+    # Longer than the longest wait between two status requests below.
+    stale-after: ${SAGA_STALE_AFTER:PT15M}
+    sweep-interval: ${SAGA_SWEEP_INTERVAL:PT1M}
+    sweep-delay: ${SAGA_SWEEP_INTERVAL:PT1M}
+    resolution-wait: PT24H
+  partners:
+    # "simulated" answers inside this process; "http" sends signed ISO 20022 messages.
+    mode: ${PARTNER_MODE:simulated}
+    urls:
+      atlas-bank: ${PARTNER_ATLAS_URL:http://localhost:8090/atlas-bank}
+      harbor-fx: ${PARTNER_HARBOR_URL:http://localhost:8090/harbor-fx}
+      summit-rails: ${PARTNER_SUMMIT_URL:http://localhost:8090/summit-rails}
+      meridian-pay: ${PARTNER_MERIDIAN_URL:http://localhost:8090/meridian-pay}
+      orbit-wallet: ${PARTNER_ORBIT_URL:http://localhost:8090/orbit-wallet}
+    # Name of a Spring SSL bundle that holds the client certificate for mutual TLS.
+    ssl-bundle: ${PARTNER_SSL_BUNDLE:}
+    signing:
+      type: ${PARTNER_SIGNING_TYPE:PKCS12}
+      location: ${PARTNER_SIGNING_LOCATION:}
+      password: ${PARTNER_SIGNING_PASSWORD:}
+      alias: ${PARTNER_SIGNING_ALIAS:corridor-signing}
+    send-timeout: PT5S
+    status-timeout: PT5S
+    max-concurrent-sends: 20
+    max-concurrent-checks: 5
+    status-checks: ${PARTNER_STATUS_CHECKS:PT5S,PT15S,PT30S,PT1M,PT2M,PT5M,PT10M}
+    breaker:
+      window: 20
+      minimum-calls: 20
+      open-for: PT30S
   routing:
     max-attempts: 3
   compliance:

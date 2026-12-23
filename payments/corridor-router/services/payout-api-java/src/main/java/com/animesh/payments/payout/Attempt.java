@@ -27,7 +27,7 @@ public class Attempt {
     @Column(name = "route_id")
     private String routeId;
     @Enumerated(EnumType.STRING)
-    private PartnerResult.Status status;
+    private AttemptStatus status;
     @Column(name = "partner_reference")
     private String partnerReference;
     @Column(name = "reason_text")
@@ -38,26 +38,52 @@ public class Attempt {
     private long latencyMs;
     @Column(name = "fee_amount")
     private BigDecimal feeAmount;
+    @Column(name = "message_id")
+    private String messageId;
+    @Column(name = "status_checks")
+    private int statusChecks;
     @Column(name = "created_at")
     private Instant createdAt;
+    @Column(name = "updated_at")
+    private Instant updatedAt;
 
     protected Attempt() {
     }
 
-    public Attempt(UUID payoutId, UUID decisionId, int attemptNo, String routeId, PartnerResult result,
-            String isoReason, BigDecimal feeAmount, Instant now) {
+    /** A prepared attempt: the route is chosen and the message id is fixed, but nothing was sent. */
+    public Attempt(UUID payoutId, UUID decisionId, int attemptNo, String routeId, String messageId, Instant now) {
         this.id = UUID.randomUUID();
         this.payoutId = payoutId;
         this.decisionId = decisionId;
         this.attemptNo = attemptNo;
         this.routeId = routeId;
-        this.status = result.status();
+        this.messageId = messageId;
+        this.status = AttemptStatus.PREPARED;
+        this.feeAmount = BigDecimal.ZERO;
+        this.createdAt = now;
+        this.updatedAt = now;
+    }
+
+    /** Stores the final result. */
+    public void apply(PartnerResult result, String isoCode, BigDecimal fee, Instant now) {
+        this.status = AttemptStatus.of(result);
         this.partnerReference = result.reference();
         this.reasonText = result.reasonText();
-        this.isoReason = isoReason;
+        this.isoReason = isoCode;
         this.latencyMs = result.latencyMs();
-        this.feeAmount = feeAmount;
-        this.createdAt = now;
+        this.feeAmount = fee;
+        this.updatedAt = now;
+    }
+
+    /** The partner did not answer. The attempt stays open until its result is known. */
+    public void unanswered(Instant now) {
+        this.status = AttemptStatus.UNKNOWN;
+        this.updatedAt = now;
+    }
+
+    public void statusAsked(Instant now) {
+        this.statusChecks++;
+        this.updatedAt = now;
     }
 
     public UUID getId() {
@@ -81,8 +107,16 @@ public class Attempt {
         return routeId;
     }
 
-    public PartnerResult.Status getStatus() {
+    public AttemptStatus getStatus() {
         return status;
+    }
+
+    public String getMessageId() {
+        return messageId;
+    }
+
+    public int getStatusChecks() {
+        return statusChecks;
     }
 
     public String getPartnerReference() {

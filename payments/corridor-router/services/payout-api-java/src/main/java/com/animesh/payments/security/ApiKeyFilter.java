@@ -11,12 +11,16 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Map;
 import org.springframework.http.MediaType;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * Identifies the merchant from the X-Api-Key header on every /api request. Keys are compared in
- * constant time. A production system would use OAuth2 client credentials or mTLS instead.
+ * Identifies the merchant on every /api request, in one of two ways: an X-Api-Key header, compared in
+ * constant time, or an OAuth2 client token with the role "merchant" and a merchant_id claim, which
+ * Spring Security has already verified. The gateway checks callers too, but this filter decides.
  */
 @Component
 public class ApiKeyFilter extends OncePerRequestFilter {
@@ -37,22 +41,29 @@ public class ApiKeyFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
             FilterChain chain) throws ServletException, IOException {
-        String merchant = merchantFor(request.getHeader("X-Api-Key"));
+        String key = request.getHeader("X-Api-Key");
+        String merchant = key == null ? merchantFromToken() : merchantFor(key);
         if (merchant == null) {
             response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
             response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
             response.getWriter().write(
-                    "{\"title\":\"Unauthorized\",\"status\":401,\"detail\":\"Missing or unknown API key\"}");
+                    "{\"title\":\"Unauthorized\",\"status\":401,\"detail\":\"Missing or unknown credentials\"}");
             return;
         }
         request.setAttribute(MERCHANT_ATTRIBUTE, merchant);
         chain.doFilter(request, response);
     }
 
-    private String merchantFor(String presented) {
-        if (presented == null || presented.isBlank()) {
-            return null;
+    private static String merchantFromToken() {
+        if (SecurityContextHolder.getContext().getAuthentication() instanceof JwtAuthenticationToken token
+                && token.getAuthorities().contains(new SimpleGrantedAuthority(SecurityConfiguration.MERCHANT_ROLE))) {
+            String merchant = token.getToken().getClaimAsString("merchant_id");
+            return merchant == null || merchant.isBlank() ? null : merchant;
         }
+        return null;
+    }
+
+    private String merchantFor(String presented) {
         byte[] given = presented.getBytes(StandardCharsets.UTF_8);
         String match = null;
         for (Map.Entry<String, String> entry : keys.entrySet()) {

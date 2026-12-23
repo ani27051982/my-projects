@@ -4,6 +4,7 @@ package com.animesh.payments.partner;
 import com.animesh.payments.payout.Payout;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.UUID;
 import org.springframework.stereotype.Component;
 
 /**
@@ -14,9 +15,22 @@ import org.springframework.stereotype.Component;
 public class Pacs008Mapper {
     private static final String NS = "urn:iso:std:iso:20022:tech:xsd:pacs.008.001.08";
 
-    public Pacs008Message map(Payout payout, int attemptNo, String merchantName, Instant now) {
-        String messageId = "MSG-" + payout.getId().toString().substring(0, 8) + "-" + attemptNo;
-        String endToEndId = "E2E-" + payout.getId();
+    /**
+     * The payout id without hyphens plus the attempt number. It is unique for every attempt, which
+     * status requests rely on, and stays within the 35 characters that ISO 20022 allows.
+     */
+    public static String messageId(UUID payoutId, int attemptNo) {
+        return compact(payoutId) + "-" + attemptNo;
+    }
+
+    static String compact(UUID id) {
+        return id.toString().replace("-", "");
+    }
+
+    public Pacs008Message map(Payout payout, int attemptNo, Instant now) {
+        String messageId = messageId(payout.getId(), attemptNo);
+        String endToEndId = compact(payout.getId());
+        String merchantName = payout.getMerchantId();
         String amount = payout.getAmount().setScale(2).toPlainString();
         String purpose = payout.getPurpose() == null ? "OTHER" : payout.getPurpose();
         String xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"

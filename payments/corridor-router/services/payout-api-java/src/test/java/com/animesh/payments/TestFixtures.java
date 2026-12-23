@@ -16,11 +16,11 @@ public final class TestFixtures {
     public static CorridorProperties properties() {
         return new CorridorProperties(
                 new CorridorProperties.Security(Map.of("key-1", "merchant-1")),
-                new CorridorProperties.Policy("http://policy", Duration.ofMillis(500), "adm"),
+                new CorridorProperties.Policy("http://policy", Duration.ofMillis(500), "", 0, null),
                 new CorridorProperties.Routing(3),
                 new CorridorProperties.Compliance(List.of("Blocked Test Person"),
                         Map.of("INR-EUR", new BigDecimal("250000")), new BigDecimal("10000"),
                         Set.of("FAMILY", "TRADE", "OTHER")),
-                new CorridorProperties.Simulation(42));
+                new CorridorProperties.Simulation(42), new CorridorProperties.Events(true), null);
     }
 }

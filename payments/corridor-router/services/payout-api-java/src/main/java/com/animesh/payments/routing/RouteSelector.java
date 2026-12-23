@@ -12,7 +12,6 @@ import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestClientException;
 
 /**
  * Chooses a route through the policy service and falls back to the static cheapest-quote rule if
@@ -22,9 +21,9 @@ import org.springframework.web.client.RestClientException;
 public class RouteSelector {
     public static final String FALLBACK_VERSION = "rules-fallback";
     private static final Logger LOG = LoggerFactory.getLogger(RouteSelector.class);
-    private final PolicyClient policy;
+    private final PolicyGuard policy;
 
-    public RouteSelector(PolicyClient policy) {
+    public RouteSelector(PolicyGuard policy) {
         this.policy = policy;
     }
 
@@ -35,17 +34,19 @@ public class RouteSelector {
         if (remaining.isEmpty()) {
             return Optional.empty();
         }
+        Optional<PolicyDecision> answer;
         try {
-            PolicyDecision decision = policy.choose(request);
-            if (decision != null && remaining.stream().anyMatch(c -> c.routeId().equals(decision.routeId()))) {
+            answer = policy.choose(request);
+        } catch (NoRouteException error) {
+            return Optional.empty();
+        }
+        if (answer.isPresent()) {
+            PolicyDecision decision = answer.get();
+            if (remaining.stream().anyMatch(c -> c.routeId().equals(decision.routeId()))) {
                 return Optional.of(new RouteSelection(decision.routeId(), decision.propensities(),
                         decision.policyVersion(), decision.mode(), decision.explored()));
             }
             LOG.warn("Policy returned a route outside the allowed set; using the static rule");
-        } catch (NoRouteException error) {
-            return Optional.empty();
-        } catch (RestClientException error) {
-            LOG.warn("Route policy unavailable ({}); using the static rule", error.getMessage());
         }
         return Optional.of(cheapest(remaining, request.context().amount()));
     }

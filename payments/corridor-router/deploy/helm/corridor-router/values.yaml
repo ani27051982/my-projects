@@ -8,8 +8,9 @@ imagePullSecrets: []
 
 images:
   registry: ""            # for example 123456789012.dkr.ecr.ap-south-1.amazonaws.com
-  tag: "0.2.0"
+  tag: "0.3.0"
   pullPolicy: IfNotPresent
+  gateway: corridor-gateway
   payoutApi: corridor-payout-api
   routePolicy: corridor-route-policy
   featureServer: corridor-feature-server
@@ -28,9 +29,11 @@ config:
   database:
     jdbcUrl: jdbc:postgresql://postgres:5432/corridor?sslmode=prefer
     user: corridor
+    poolSize: 20
   redis:
     connectionString: redis:6379   # Feast format, for example host:6380,ssl=true,password=...
-    fromSecret: false              # read REDIS_CONNECTION_STRING from the secret instead
+    url: redis://redis:6379        # the same server for the gateway and the shared switches
+    fromSecret: false              # read REDIS_CONNECTION_STRING and REDIS_URL from the secret instead
   kafka:
     bootstrapServers: kafka:9092
     eventsEnabled: true
@@ -41,6 +44,25 @@ config:
   oidc:
     issuerUri: https://auth.example.com/realms/corridor
     jwkSetUri: ""                  # defaults to <issuer>/protocol/openid-connect/certs
+    tokenUri: ""                   # defaults to <issuer>/protocol/openid-connect/token
+    serviceClientId: corridor-payout-api
+  clickhouse:                      # analytics, weekly report and training data
+    url: ""                        # for example https://<host>:8443
+    user: default
+    database: corridor
+  partners:
+    mode: simulated                # "http" sends signed ISO 20022 messages over mutual TLS
+    urls: {}                       # atlas, harbor, summit, meridian and orbit, each with its address
+    tlsSecret: ""                  # Secret with tls.crt, tls.key (our client certificate) and ca.crt
+    signing:
+      type: PKCS12                 # or PKCS11 for a hardware security module
+      location: file:/etc/partners/signing/signing.p12
+      alias: corridor-signing
+      secret: ""                   # Secret with the PKCS12 file or the PKCS11 configuration
+  fx:
+    feedUrl: https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml
+    intervalSeconds: 60
+    partnerBaseUrl: ""             # partners answer under <base>/<partner>/quotes
   otel:
     enabled: false
     endpoint: http://otel-collector.observability:4318
@@ -49,8 +71,10 @@ config:
   mlflow:
     trackingUri: ""                # for example http://mlflow.mlops:5000
 
-# Secret with DATABASE_PASSWORD, ROUTE_POLICY_ADMIN_TOKEN, WEBHOOK_SIGNING_SECRET,
-# optional REDIS_CONNECTION_STRING and KAFKA_SASL_* keys, and MERCHANT_KEYS_JSON ({"corridor":{"security":{"api-keys":{"<key>":"<merchant>"}}}}).
+# Secret with DATABASE_PASSWORD, SERVICE_CLIENT_SECRET (the payout API's Keycloak client),
+# WEBHOOK_SIGNING_SECRET and MERCHANT_KEYS_JSON ({"corridor":{"security":{"api-keys":{"<key>":"<merchant>"}}}}).
+# When the matching feature is on, also: REDIS_CONNECTION_STRING and REDIS_URL, KAFKA_SASL_* keys,
+# CLICKHOUSE_PASSWORD, DATABASE_READ_URL, PARTNER_SIGNING_PASSWORD, SMTP_USER and SMTP_PASSWORD.
 # In a cloud, sync it from the secret store with the External Secrets Operator or the CSI driver.
 secrets:
   create: false
@@ -68,6 +92,23 @@ containerSecurityContext:
   readOnlyRootFilesystem: true
   capabilities:
     drop: ["ALL"]
+
+# The only way in. Limits are per merchant and second, shared by all replicas through Redis.
+gateway:
+  enabled: true
+  replicaCount: 2
+  limits:
+    payouts: {rate: 10, burst: 20}
+    reads: {rate: 50, burst: 100}
+    address: {rate: 500, burst: 1000}
+  trustedProxies: 1               # load balancers in front that add to X-Forwarded-For
+  resources:
+    requests: {cpu: 250m, memory: 384Mi}
+    limits: {memory: 768Mi}
+  autoscaling: {enabled: false, minReplicas: 2, maxReplicas: 10, targetCPUUtilizationPercentage: 70}
+  podDisruptionBudget: {enabled: true, minAvailable: 1}
+  service: {port: 8088}
+  extraEnv: []
 
 payoutApi:
   enabled: true
@@ -107,6 +148,22 @@ outcomeWorker:
     requests: {cpu: 100m, memory: 256Mi}
     limits: {memory: 512Mi}
 
+# Writes every event to ClickHouse.
+analytics:
+  enabled: false
+  replicaCount: 1
+  resources:
+    requests: {cpu: 50m, memory: 192Mi}
+    limits: {memory: 512Mi}
+
+# Compares the partners' exchange rates with the middle rate every minute.
+fxWorker:
+  enabled: false
+  replicaCount: 1
+  resources:
+    requests: {cpu: 50m, memory: 256Mi}
+    limits: {memory: 512Mi}
+
 featureServer:
   enabled: true
   replicaCount: 2
@@ -119,10 +176,44 @@ featureServer:
 training:
   enabled: false
   schedule: "30 21 * * *"         # 03:00 in India
-  rows: 20000
+  rows: 20000                     # simulated payouts; not used with real traffic
+  useTrainingData: false          # train on the exported real traffic (trainingData below)
   resources:
     requests: {cpu: "2", memory: 4Gi}
     limits: {memory: 8Gi}
+
+# Nightly export of decisions and spreads as Parquet files, without names or accounts.
+trainingData:
+  enabled: false
+  schedule: "30 20 * * *"         # 02:00 in India, before the training
+  size: 20Gi
+  storageClassName: ""
+  accessModes: [ReadWriteMany]
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {memory: 2Gi}
+
+# Optional Ray cluster for large hyperparameter searches; needs the KubeRay operator.
+rayCluster:
+  enabled: false
+  rayVersion: "2.61.0"            # the version in the trainer image
+  head:
+    resources: {requests: {cpu: 500m, memory: 2Gi}, limits: {memory: 4Gi}}
+  workers:
+    min: 0
+    max: 8
+    resources: {requests: {cpu: "2", memory: 4Gi}, limits: {memory: 8Gi}}
+
+# Mails the week's figures every Monday; the summary is written by vLLM when it is enabled.
+weeklyReport:
+  enabled: false
+  schedule: "30 2 * * 1"          # Monday 08:00 in India
+  to: ""
+  from: corridor-router@example.com
+  smtp: {host: "", port: 587, signIn: true}
+  resources:
+    requests: {cpu: 50m, memory: 192Mi}
+    limits: {memory: 512Mi}
 
 # Optional vLLM server for the reason normaliser on a GPU node pool.
 vllm:
@@ -135,17 +226,29 @@ vllm:
   tolerations:
     - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}
 
-ingress:
+# Kubernetes Gateway API. Uses a Gateway you already have, or creates one of the given class.
+publicRoute:
   enabled: false
-  className: nginx
   host: payouts.example.com
+  createGateway: true
+  gatewayClassName: ""            # for example eg (Envoy Gateway) or the cloud's own class
+  existingGateway: {name: "", namespace: ""}
   annotations: {}
   tls: {enabled: true, secretName: corridor-router-tls}
 
+# PodMonitors and alert rules for the Prometheus Operator.
+monitoring:
+  enabled: false
+  labels: {}
+
 networkPolicy:
   enabled: true
-  # Pods allowed to reach the payout API, such as the ingress controller's namespace.
+  # Pods allowed to reach the API gateway, such as the namespace of the public load balancer's proxy.
   ingressFrom:
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: ingress-nginx
+          kubernetes.io/metadata.name: envoy-gateway-system
+  prometheusFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring

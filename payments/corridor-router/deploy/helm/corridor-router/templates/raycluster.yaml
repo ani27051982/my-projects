@@ -1,0 +1,56 @@
+{{/* Author: Animesh Kumar Dubey */}}
+{{- if .Values.rayCluster.enabled }}
+{{- $ctx := dict "root" $ "component" "ray" }}
+{{- with .Values.rayCluster }}
+# A Ray cluster for large hyperparameter searches; needs the KubeRay operator. Start a search with
+#   RAY_ADDRESS=ray://<head service>:10001 python -m app.tune --data /data --storage /data/ray
+apiVersion: ray.io/v1
+kind: RayCluster
+metadata:
+  name: {{ include "corridor.componentName" $ctx }}
+  labels:
+    {{- include "corridor.componentLabels" $ctx | nindent 4 }}
+spec:
+  rayVersion: {{ .rayVersion | quote }}
+  enableInTreeAutoscaling: true
+  headGroupSpec:
+    rayStartParams:
+      dashboard-host: 127.0.0.1
+      num-cpus: "0"            # the head only coordinates
+    template: {{- include "corridor.rayPod" (dict "root" $ "container" "ray-head" "resources" .head.resources) | nindent 6 }}
+  workerGroupSpecs:
+    - groupName: search
+      replicas: {{ .workers.min }}
+      minReplicas: {{ .workers.min }}
+      maxReplicas: {{ .workers.max }}
+      rayStartParams: {}
+      template: {{- include "corridor.rayPod" (dict "root" $ "container" "ray-worker" "resources" .workers.resources) | nindent 8 }}
+{{- end }}
+{{- end }}
+{{- define "corridor.rayPod" }}
+metadata:
+  labels:
+    {{- include "corridor.componentLabels" (dict "root" .root "component" "ray") | nindent 4 }}
+spec:
+  {{- include "corridor.podDefaults" .root | nindent 2 }}
+  containers:
+    - name: {{ .container }}
+      image: {{ include "corridor.image" (dict "root" .root "name" .root.Values.images.trainer) | quote }}
+      imagePullPolicy: {{ .root.Values.images.pullPolicy }}
+      env:
+        - {name: HOME, value: /tmp}
+      securityContext:
+        {{- toYaml .root.Values.containerSecurityContext | nindent 8 }}
+      volumeMounts:
+        - {name: tmp, mountPath: /tmp}
+        {{- if .root.Values.trainingData.enabled }}
+        - {name: data, mountPath: /data}
+        {{- end }}
+      resources:
+        {{- toYaml .resources | nindent 8 }}
+  volumes:
+    - {name: tmp, emptyDir: {}}
+    {{- if .root.Values.trainingData.enabled }}
+    - {name: data, persistentVolumeClaim: {claimName: {{ include "corridor.componentName" (dict "root" .root "component" "training-data") }}}}
+    {{- end }}
+{{- end }}

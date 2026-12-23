@@ -3,13 +3,17 @@
 {{- $component := "payout-api" }}
 {{- $ctx := dict "root" $ "component" $component }}
 {{- with .Values.payoutApi }}
+# A StatefulSet, because a replica continues its own payouts after a restart and knows them by its
+# name. Payouts of a replica that never comes back are taken over by the sweep.
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet
 metadata:
   name: {{ include "corridor.componentName" $ctx }}
   labels:
     {{- include "corridor.componentLabels" $ctx | nindent 4 }}
 spec:
+  serviceName: {{ include "corridor.componentName" $ctx }}-pods
+  podManagementPolicy: Parallel
   {{- if not .autoscaling.enabled }}
   replicas: {{ .replicaCount }}
   {{- end }}
@@ -45,8 +49,31 @@ spec:
             - name: DATABASE_PASSWORD
               valueFrom: {secretKeyRef: {name: {{ include "corridor.secretName" $ }}, key: DATABASE_PASSWORD}}
             - {name: ROUTE_POLICY_URL, value: {{ include "corridor.url" (dict "root" $ "component" "route-policy" "port" $.Values.routePolicy.service.port) | quote }}}
-            - name: ROUTE_POLICY_ADMIN_TOKEN
-              valueFrom: {secretKeyRef: {name: {{ include "corridor.secretName" $ }}, key: ROUTE_POLICY_ADMIN_TOKEN}}
+            - {name: ROUTE_POLICY_CLIENT_REGISTRATION, value: route-policy}
+            - {name: SERVICE_CLIENT_ID, value: {{ $.Values.config.oidc.serviceClientId | quote }}}
+            - name: SERVICE_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: {{ include "corridor.secretName" $ }}, key: SERVICE_CLIENT_SECRET}}
+            - {name: OIDC_TOKEN_URI, value: {{ include "corridor.tokenUri" $ | quote }}}
+            - name: SAGA_EXECUTOR_ID
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - {name: DATABASE_POOL_SIZE, value: {{ $.Values.config.database.poolSize | quote }}}
+            - {name: PARTNER_MODE, value: {{ $.Values.config.partners.mode | quote }}}
+            {{- if eq $.Values.config.partners.mode "http" }}
+            {{- range $partner, $url := $.Values.config.partners.urls }}
+            - {name: PARTNER_{{ $partner | upper }}_URL, value: {{ $url | quote }}}
+            {{- end }}
+            # Client certificate, key and the partners' CA from the Secret in partners.tlsSecret.
+            - {name: PARTNER_SSL_BUNDLE, value: partners}
+            - {name: SPRING_SSL_BUNDLE_PEM_PARTNERS_KEYSTORE_CERTIFICATE, value: "file:/etc/partners/tls/tls.crt"}
+            - {name: SPRING_SSL_BUNDLE_PEM_PARTNERS_KEYSTORE_PRIVATEKEY, value: "file:/etc/partners/tls/tls.key"}
+            - {name: SPRING_SSL_BUNDLE_PEM_PARTNERS_TRUSTSTORE_CERTIFICATE, value: "file:/etc/partners/tls/ca.crt"}
+            # PKCS12 file, or PKCS11 with the configuration of an HSM, from partners.signing.secret.
+            - {name: PARTNER_SIGNING_TYPE, value: {{ $.Values.config.partners.signing.type | quote }}}
+            - {name: PARTNER_SIGNING_LOCATION, value: {{ $.Values.config.partners.signing.location | quote }}}
+            - {name: PARTNER_SIGNING_ALIAS, value: {{ $.Values.config.partners.signing.alias | quote }}}
+            - name: PARTNER_SIGNING_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ include "corridor.secretName" $ }}, key: PARTNER_SIGNING_PASSWORD}}
+            {{- end }}
             - name: WEBHOOK_SIGNING_SECRET
               valueFrom: {secretKeyRef: {name: {{ include "corridor.secretName" $ }}, key: WEBHOOK_SIGNING_SECRET}}
             - name: SPRING_APPLICATION_JSON
@@ -63,14 +90,17 @@ spec:
             {{- end }}
             - {name: OIDC_ISSUER_URI, value: {{ $.Values.config.oidc.issuerUri | quote }}}
             - {name: OIDC_JWK_SET_URI, value: {{ include "corridor.jwkSetUri" $ | quote }}}
-            - {name: OTEL_ENABLED, value: {{ $.Values.config.otel.enabled | quote }}}
-            - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ $.Values.config.otel.endpoint | quote }}}
+            {{- include "corridor.otelEnv" $ | nindent 12 }}
             - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=75 -Djava.io.tmpdir=/tmp"}
             {{- with .extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
+            {{- if eq $.Values.config.partners.mode "http" }}
+            - {name: partner-tls, mountPath: /etc/partners/tls, readOnly: true}
+            - {name: partner-signing, mountPath: /etc/partners/signing, readOnly: true}
+            {{- end }}
           startupProbe:
             httpGet: {path: /actuator/health/liveness, port: http}
             periodSeconds: 5
@@ -85,6 +115,10 @@ spec:
             {{- toYaml .resources | nindent 12 }}
       volumes:
         - {name: tmp, emptyDir: {}}
+        {{- if eq $.Values.config.partners.mode "http" }}
+        - {name: partner-tls, secret: {secretName: {{ required "config.partners.tlsSecret is required" $.Values.config.partners.tlsSecret }}}}
+        - {name: partner-signing, secret: {secretName: {{ required "config.partners.signing.secret is required" $.Values.config.partners.signing.secret }}}}
+        {{- end }}
       {{- with .nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -105,6 +139,20 @@ spec:
     {{- include "corridor.selectorLabels" $ctx | nindent 4 }}
   ports:
     - {name: http, port: {{ .service.port }}, targetPort: http}
-{{- include "corridor.scaling" (dict "root" $ "component" $component "spec" .) }}
+---
+# Gives every replica its stable name.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "corridor.componentName" $ctx }}-pods
+  labels:
+    {{- include "corridor.componentLabels" $ctx | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "corridor.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - {name: http, port: {{ .service.port }}, targetPort: http}
+{{- include "corridor.scaling" (dict "root" $ "component" $component "spec" . "kind" "StatefulSet") }}
 {{- end }}
 {{- end }}

@@ -23,7 +23,7 @@ log = logging.getLogger("route-policy.features")
 
 FEATURE_VIEW = "route_health"
 PUSH_SOURCE = "route_health_push"
-FEATURES = ("success_ewma", "cusum", "state_code", "observations")
+FEATURES = ("success_ewma", "cusum", "state_code", "observations", "updated_at")
 STATES = ("ok", "degraded", "down")
 
 
@@ -71,6 +71,7 @@ class FeatureServerClient:
                 cusum=float(columns["cusum"][i] or 0.0),
                 observations=int(columns["observations"][i] or 0),
                 state=STATES[min(max(state_code, 0), 2)],
+                updated_at=float(columns["updated_at"][i] or 0.0),
             )
         return out
 
@@ -85,6 +86,7 @@ class FeatureServerClient:
                 "cusum": [health.cusum],
                 "state_code": [STATES.index(health.state)],
                 "observations": [health.observations],
+                "updated_at": [health.updated_at],
                 "event_timestamp": [ts],
             },
         }

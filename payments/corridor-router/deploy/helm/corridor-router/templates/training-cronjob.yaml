@@ -32,14 +32,25 @@ spec:
               imagePullPolicy: {{ $.Values.images.pullPolicy }}
               securityContext:
                 {{- toYaml $.Values.containerSecurityContext | nindent 16 }}
-              args: ["python", "-m", "app.train", "--rows", {{ .Values.training.rows | quote }},
+              args: ["python", "-m", "app.train",
+                     {{- if .Values.training.useTrainingData }}
+                     "--data", "/data",
+                     {{- else }}
+                     "--rows", {{ .Values.training.rows | quote }},
+                     {{- end }}
                      "--out", "/tmp/models", "--mlflow-uri", {{ required "config.mlflow.trackingUri is required" .Values.config.mlflow.trackingUri | quote }}]
               env:
                 - {name: HOME, value: /tmp}
               volumeMounts:
                 - {name: tmp, mountPath: /tmp}
+                {{- if .Values.training.useTrainingData }}
+                - {name: data, mountPath: /data, readOnly: true}
+                {{- end }}
               resources:
                 {{- toYaml .Values.training.resources | nindent 16 }}
           volumes:
             - {name: tmp, emptyDir: {}}
+            {{- if .Values.training.useTrainingData }}
+            - {name: data, persistentVolumeClaim: {claimName: {{ include "corridor.componentName" (dict "root" $ "component" "training-data") }}}}
+            {{- end }}
 {{- end }}

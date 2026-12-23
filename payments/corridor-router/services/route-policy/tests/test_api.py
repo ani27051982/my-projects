@@ -77,7 +77,9 @@ def test_exclude_and_down_partners(client):
     assert health["atlas-swift"]["state"] == "down"
     body = _route(client, exclude=["summit-sepa"]).json()
     assert body["route_id"] == "harbor-swift"
-    resp = _route(client, exclude=["summit-sepa", "harbor-swift"])
+    last = _route(client, exclude=["summit-sepa", "harbor-swift"]).json()
+    assert last["route_id"] == "atlas-swift", "a doubtful partner is better than none"
+    resp = _route(client, exclude=["summit-sepa", "harbor-swift", "atlas-swift"])
     assert resp.status_code == 409
 
 

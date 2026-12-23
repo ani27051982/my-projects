@@ -36,6 +36,20 @@ def test_bootstrap_and_promotion():
     assert not promote(est, live_value=est.dr_high)
 
 
+def test_a_down_route_rests_and_comes_back_with_its_first_success():
+    now = [1000.0]
+    mon = HealthMonitor(clock=lambda: now[0])
+    for _ in range(40):
+        mon.record("r1", False, 5000)
+    h = mon.get("r1")
+    assert h.state == "down" and h.resting(1030, 60) and not h.resting(1060, 60)
+    now[0] = 1070
+    mon.record("r1", False, 5000)
+    assert mon.get("r1").resting(1100, 60), "a failed try starts a new rest"
+    back = mon.record("r1", True, 200)
+    assert back.state == "ok" and back.success_ewma == 0.7 and back.cusum == 0
+
+
 def test_health_detects_degradation_then_down():
     mon = HealthMonitor(HealthConfig(min_observations=5, threshold=2.0))
     for _ in range(10):

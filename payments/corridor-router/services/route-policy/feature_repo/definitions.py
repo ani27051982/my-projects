@@ -25,6 +25,7 @@ route_health = FeatureView(
         Field(name="cusum", dtype=Float64),
         Field(name="state_code", dtype=Int64),
         Field(name="observations", dtype=Int64),
+        Field(name="updated_at", dtype=Float64),
     ],
     online=True,
     source=route_health_push,

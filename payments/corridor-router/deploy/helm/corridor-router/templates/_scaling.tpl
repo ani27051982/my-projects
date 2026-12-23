@@ -1,5 +1,5 @@
 {{/* Author: Animesh Kumar Dubey */}}
-{{/* HPA and PDB for a component. Call with (dict "root" $ "component" "x" "spec" .Values.x). */}}
+{{/* HPA and PDB for a component. Call with (dict "root" $ "component" "x" "spec" .Values.x "kind" "Deployment"). */}}
 {{- define "corridor.scaling" -}}
 {{- $ctx := dict "root" .root "component" .component }}
 {{- if .spec.autoscaling.enabled }}
@@ -13,7 +13,7 @@ metadata:
 spec:
   scaleTargetRef:
     apiVersion: apps/v1
-    kind: Deployment
+    kind: {{ .kind | default "Deployment" }}
     name: {{ include "corridor.componentName" $ctx }}
   minReplicas: {{ .spec.autoscaling.minReplicas }}
   maxReplicas: {{ .spec.autoscaling.maxReplicas }}

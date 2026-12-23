@@ -1,0 +1,80 @@
+{{/* Author: Animesh Kumar Dubey */}}
+{{/* The Python workers. They serve no requests: outcome-worker shares partner health, analytics fills
+     ClickHouse, fx-worker watches the partners' exchange rates. */}}
+{{- $features := include "corridor.url" (dict "root" $ "component" "feature-server" "port" .Values.featureServer.service.port) }}
+{{- $events := .Values.config.kafka.eventsEnabled }}
+{{- $workers := dict
+  "outcome-worker" (dict "on" (and .Values.outcomeWorker.enabled .Values.featureServer.enabled $events) "spec" .Values.outcomeWorker "module" "app.worker")
+  "analytics" (dict "on" (and .Values.analytics.enabled $events) "spec" .Values.analytics "module" "app.analytics")
+  "fx-worker" (dict "on" (and .Values.fxWorker.enabled $events) "spec" .Values.fxWorker "module" "app.fx_worker") }}
+{{- range $component, $worker := $workers }}
+{{- if $worker.on }}
+{{- $ctx := dict "root" $ "component" $component }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "corridor.componentName" $ctx }}
+  labels:
+    {{- include "corridor.componentLabels" $ctx | nindent 4 }}
+spec:
+  replicas: {{ $worker.spec.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "corridor.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "corridor.componentLabels" $ctx | nindent 8 }}
+        {{- with $.Values.serviceAccount.labels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- include "corridor.podDefaults" $ | nindent 6 }}
+      containers:
+        - name: {{ $component }}
+          image: {{ include "corridor.image" (dict "root" $ "name" $.Values.images.routePolicy) | quote }}
+          imagePullPolicy: {{ $.Values.images.pullPolicy }}
+          command: ["python", "-m", {{ $worker.module | quote }}]
+          securityContext:
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          env:
+            {{- include "corridor.kafkaEnv" $ | nindent 12 }}
+            {{- include "corridor.otelEnv" $ | nindent 12 }}
+            {{- if eq $component "outcome-worker" }}
+            - {name: FEATURE_SERVER_URL, value: {{ $features | quote }}}
+            {{- else if eq $component "analytics" }}
+            {{- include "corridor.clickhouseEnv" $ | nindent 12 }}
+            {{- else }}
+            {{- include "corridor.redisUrlEnv" $ | nindent 12 }}
+            - {name: FX_FEED_URL, value: {{ $.Values.config.fx.feedUrl | quote }}}
+            - {name: FX_INTERVAL_SECONDS, value: {{ $.Values.config.fx.intervalSeconds | quote }}}
+            - {name: PARTNER_BASE_URL, value: {{ required "config.fx.partnerBaseUrl is required" $.Values.config.fx.partnerBaseUrl | quote }}}
+            {{- with $.Values.config.partners.tlsSecret }}
+            - {name: PARTNER_CA_CERT, value: /etc/partners/tls/ca.crt}
+            - {name: PARTNER_CLIENT_CERT, value: /etc/partners/tls/tls.crt}
+            - {name: PARTNER_CLIENT_KEY, value: /etc/partners/tls/tls.key}
+            {{- end }}
+            {{- end }}
+          {{- if eq $component "outcome-worker" }}
+          ports:
+            - {name: metrics, containerPort: 9100, protocol: TCP}
+          livenessProbe:
+            httpGet: {path: /metrics, port: metrics}
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          {{- end }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            {{- if and (eq $component "fx-worker") $.Values.config.partners.tlsSecret }}
+            - {name: partner-tls, mountPath: /etc/partners/tls, readOnly: true}
+            {{- end }}
+          resources:
+            {{- toYaml $worker.spec.resources | nindent 12 }}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        {{- if and (eq $component "fx-worker") $.Values.config.partners.tlsSecret }}
+        - {name: partner-tls, secret: {secretName: {{ $.Values.config.partners.tlsSecret }}}}
+        {{- end }}
+{{- end }}
+{{- end }}

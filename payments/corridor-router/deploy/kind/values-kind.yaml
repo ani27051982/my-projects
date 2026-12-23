@@ -10,17 +10,29 @@ config:
     user: corridor
   redis:
     connectionString: redis:6379
+    url: redis://redis:6379
   kafka:
     eventsEnabled: false   # no Kafka in the kind test; Docker Compose covers the event path
   oidc:
-    issuerUri: http://keycloak.invalid/realms/corridor
+    issuerUri: http://keycloak:8080/realms/corridor
 secrets:
   create: true
   values:
     DATABASE_PASSWORD: kind-only-password
-    ROUTE_POLICY_ADMIN_TOKEN: kind-admin-token
+    SERVICE_CLIENT_SECRET: local-service-secret   # as in infra/keycloak/corridor-realm.json
     WEBHOOK_SIGNING_SECRET: kind-webhook-secret
     MERCHANT_KEYS_JSON: '{"corridor":{"security":{"api-keys":{"kind-key":"merchant-kind"}}}}'
+gateway:
+  replicaCount: 1
+  trustedProxies: 1
+  resources:
+    requests: {cpu: 50m, memory: 256Mi}
+    limits: {memory: 768Mi}
+publicRoute:
+  enabled: true
+  host: payouts.kind.test
+  gatewayClassName: eg
+  tls: {enabled: false}
 payoutApi:
   replicaCount: 1
   resources:
@@ -39,4 +51,6 @@ featureServer:
 networkPolicy:
   enabled: true
   ingressFrom:
-    - podSelector: {}   # any pod in the namespace, so the test's port-forward and curl work
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: envoy-gateway-system

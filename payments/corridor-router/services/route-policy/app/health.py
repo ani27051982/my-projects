@@ -5,12 +5,16 @@ For each route we keep an exponentially weighted success rate and latency, and
 a one-sided CUSUM on the failure indicator. CUSUM adds up how much each failure
 rate observation exceeds the baseline plus a slack; when the sum crosses a
 threshold, the route is marked degraded. A route whose smoothed success rate
-falls below the down threshold is taken out of routing until it recovers.
+falls below the down threshold is taken out of routing. After a minute of rest a
+few small payouts may try it again (app/guardrails.py); the first one that settles
+brings it back, because a partner that is back should not wait for its average.
 """
 
 from __future__ import annotations
 
 import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 
@@ -22,6 +26,7 @@ class HealthConfig:
     threshold: float = 3.0  # CUSUM value that flags a degradation
     down_success: float = 0.5  # EWMA success below this means down
     min_observations: int = 20
+    recovered_success: float = 0.7  # where the average restarts when a down route settles again
 
 
 @dataclass
@@ -32,10 +37,15 @@ class RouteHealth:
     latency_ewma_ms: float = 0.0
     cusum: float = 0.0
     state: str = "ok"
+    updated_at: float = 0.0  # seconds since 1970
 
     def score(self) -> float:
         """Health in [0, 1] fed to the policy as a feature."""
         return 0.0 if self.state == "down" else round(self.success_ewma, 4)
+
+    def resting(self, now: float, rest: float) -> bool:
+        """Down, and its last result is too recent to try again."""
+        return self.state == "down" and now - self.updated_at < rest
 
     def as_dict(self) -> dict:
         return {
@@ -49,8 +59,11 @@ class RouteHealth:
 
 
 class HealthMonitor:
-    def __init__(self, config: HealthConfig | None = None) -> None:
+    def __init__(
+        self, config: HealthConfig | None = None, clock: Callable[[], float] = time.time
+    ) -> None:
         self.config = config or HealthConfig()
+        self.clock = clock
         self._routes: dict[str, RouteHealth] = {}
         self._lock = threading.Lock()
 
@@ -59,6 +72,7 @@ class HealthMonitor:
         with self._lock:
             h = self._routes.setdefault(route_id, RouteHealth(route_id))
             h.observations += 1
+            h.updated_at = self.clock()
             if h.observations == 1:
                 h.success_ewma = 1.0 if success else 0.0
                 h.latency_ewma_ms = latency_ms
@@ -67,6 +81,9 @@ class HealthMonitor:
                 h.latency_ewma_ms += cfg.alpha * (latency_ms - h.latency_ewma_ms)
             failure = 0.0 if success else 1.0
             h.cusum = max(0.0, h.cusum + failure - cfg.baseline_failure - cfg.slack)
+            if success and h.state == "down":
+                h.success_ewma = max(h.success_ewma, cfg.recovered_success)
+                h.cusum = 0.0
             h.state = self._state(h)
             return h
 

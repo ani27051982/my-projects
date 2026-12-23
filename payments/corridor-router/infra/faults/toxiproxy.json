@@ -1,0 +1,7 @@
+[
+  {"name": "partners", "listen": "0.0.0.0:8090", "upstream": "partner-simulator:8090", "enabled": true},
+  {"name": "policy", "listen": "0.0.0.0:8000", "upstream": "route-policy:8000", "enabled": true},
+  {"name": "kafka", "listen": "0.0.0.0:9093", "upstream": "kafka:9093", "enabled": true},
+  {"name": "redis", "listen": "0.0.0.0:6379", "upstream": "redis:6379", "enabled": true},
+  {"name": "postgres", "listen": "0.0.0.0:5432", "upstream": "postgres:5432", "enabled": true}
+]

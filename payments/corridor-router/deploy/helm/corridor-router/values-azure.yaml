@@ -2,7 +2,7 @@
 # Azure Kubernetes Service. Fill the <...> values from `terraform output` in deploy/terraform/azure.
 images:
   registry: <acr_login_server>
-  tag: "0.2.0"
+  tag: "0.3.0"
 serviceAccount:
   annotations:
     azure.workload.identity/client-id: <workload_identity_client_id>   # Key Vault read
@@ -28,6 +28,8 @@ config:
     trackingUri: http://mlflow.mlops:5000                # artifacts in the storage account from Terraform
 secrets:
   existingSecret: corridor-router-secrets   # synced from Key Vault by the CSI driver or External Secrets
+gateway:
+  autoscaling: {enabled: true, minReplicas: 2, maxReplicas: 10, targetCPUUtilizationPercentage: 70}
 payoutApi:
   autoscaling: {enabled: true, minReplicas: 3, maxReplicas: 12, targetCPUUtilizationPercentage: 70}
 routePolicy:
@@ -38,15 +40,14 @@ training:
 vllm:
   enabled: false                 # turn on with the GPU pool (Standard_NC4as_T4_v3, NVIDIA T4)
   nodeSelector: {workload: gpu}
-ingress:
+publicRoute:
   enabled: true
-  className: webapprouting.kubernetes.azure.com   # AKS application routing add-on (managed NGINX)
-  host: payouts.<your-domain>
+  host: payouts.example.com        # your own domain
+  gatewayClassName: azure-alb-external   # Application Gateway for Containers
   annotations:
-    cert-manager.io/cluster-issuer: letsencrypt
+    alb.networking.azure.io/alb-namespace: alb-infra
+    alb.networking.azure.io/alb-name: corridor-router
   tls: {enabled: true, secretName: corridor-router-tls}
 networkPolicy:
   ingressFrom:
-    - namespaceSelector:
-        matchLabels:
-          kubernetes.io/metadata.name: app-routing-system
+    - ipBlock: {cidr: 10.30.0.0/16}   # the virtual network: the load balancer sends to pod IPs

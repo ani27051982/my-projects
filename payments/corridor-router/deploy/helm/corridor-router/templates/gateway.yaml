@@ -1,0 +1,82 @@
+{{/* Author: Animesh Kumar Dubey */}}
+{{- if .Values.gateway.enabled }}
+{{- $component := "gateway" }}
+{{- $ctx := dict "root" $ "component" $component }}
+{{- with .Values.gateway }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "corridor.componentName" $ctx }}
+  labels:
+    {{- include "corridor.componentLabels" $ctx | nindent 4 }}
+spec:
+  {{- if not .autoscaling.enabled }}
+  replicas: {{ .replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "corridor.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "corridor.componentLabels" $ctx | nindent 8 }}
+    spec:
+      {{- include "corridor.podDefaults" $ | nindent 6 }}
+      containers:
+        - name: {{ $component }}
+          image: {{ include "corridor.image" (dict "root" $ "name" $.Values.images.gateway) | quote }}
+          imagePullPolicy: {{ $.Values.images.pullPolicy }}
+          securityContext:
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          ports:
+            - {name: http, containerPort: 8088, protocol: TCP}
+            - {name: management, containerPort: 9088, protocol: TCP}
+          env:
+            - {name: PAYOUT_API_URL, value: {{ include "corridor.url" (dict "root" $ "component" "payout-api" "port" $.Values.payoutApi.service.port) | quote }}}
+            {{- include "corridor.redisUrlEnv" $ | nindent 12 }}
+            - {name: OIDC_ISSUER_URI, value: {{ $.Values.config.oidc.issuerUri | quote }}}
+            - {name: OIDC_JWK_SET_URI, value: {{ include "corridor.jwkSetUri" $ | quote }}}
+            - {name: LIMIT_PAYOUTS_RATE, value: {{ .limits.payouts.rate | quote }}}
+            - {name: LIMIT_PAYOUTS_BURST, value: {{ .limits.payouts.burst | quote }}}
+            - {name: LIMIT_READS_RATE, value: {{ .limits.reads.rate | quote }}}
+            - {name: LIMIT_READS_BURST, value: {{ .limits.reads.burst | quote }}}
+            - {name: LIMIT_ADDRESS_RATE, value: {{ .limits.address.rate | quote }}}
+            - {name: LIMIT_ADDRESS_BURST, value: {{ .limits.address.burst | quote }}}
+            - {name: TRUSTED_PROXIES, value: {{ .trustedProxies | quote }}}
+            {{- include "corridor.otelEnv" $ | nindent 12 }}
+            - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=75 -Djava.io.tmpdir=/tmp"}
+            {{- with .extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+          startupProbe:
+            httpGet: {path: /actuator/health/liveness, port: management}
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: {path: /actuator/health/liveness, port: management}
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: {path: /actuator/health/readiness, port: management}
+            periodSeconds: 5
+          resources:
+            {{- toYaml .resources | nindent 12 }}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "corridor.componentName" $ctx }}
+  labels:
+    {{- include "corridor.componentLabels" $ctx | nindent 4 }}
+spec:
+  selector:
+    {{- include "corridor.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - {name: http, port: {{ .service.port }}, targetPort: http}
+    - {name: management, port: 9088, targetPort: management}
+{{- include "corridor.scaling" (dict "root" $ "component" $component "spec" .) }}
+{{- end }}
+{{- end }}

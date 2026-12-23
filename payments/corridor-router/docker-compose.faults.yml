@@ -1,0 +1,37 @@
+# Author: Animesh Kumar Dubey
+# Failure tests: the payout API and the gateway reach everything through Toxiproxy, which
+# infra/faults/run_faults.py uses to cut or silence one connection at a time.
+services:
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.13.0
+    command: ["-host=0.0.0.0", "-config=/toxiproxy.json"]
+    volumes: ["./infra/faults/toxiproxy.json:/toxiproxy.json:ro"]
+    ports: ["127.0.0.1:8474:8474"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  payout-api:
+    environment:
+      JDBC_DATABASE_URL: jdbc:postgresql://toxiproxy:5432/corridor
+      ROUTE_POLICY_URL: http://toxiproxy:8000
+      KAFKA_BOOTSTRAP_SERVERS: toxiproxy:9093
+      PARTNER_ATLAS_URL: https://toxiproxy:8090/atlas-bank
+      PARTNER_HARBOR_URL: https://toxiproxy:8090/harbor-fx
+      PARTNER_SUMMIT_URL: https://toxiproxy:8090/summit-rails
+      PARTNER_MERIDIAN_URL: https://toxiproxy:8090/meridian-pay
+      PARTNER_ORBIT_URL: https://toxiproxy:8090/orbit-wallet
+      # Short waits, so that a test takes seconds; long enough to outlast every cut.
+      PARTNER_STATUS_CHECKS: PT5S,PT10S,PT15S,PT30S,PT1M,PT2M
+      SAGA_SWEEP_INTERVAL: PT10S
+      SAGA_STALE_AFTER: PT3M
+    depends_on:
+      toxiproxy:
+        condition: service_started
+
+  gateway:
+    environment:
+      REDIS_URL: redis://toxiproxy:6379
+    depends_on:
+      toxiproxy:
+        condition: service_started

@@ -1,0 +1,40 @@
+Metadata-Version: 2.4
+Name: crewops
+Version: 1.0.0
+Summary: CrewOps Python services: data, delay graph neural network, Monte Carlo risk, CP-SAT recovery, NOTAM and briefing LLM services, ML pipeline
+Author: Animesh Kumar Dubey
+License-Expression: MIT
+Requires-Python: <3.14,>=3.13
+Requires-Dist: numpy<2.6,>=2.5
+Requires-Dist: pandas==3.1.2
+Requires-Dist: polars==2.2.0
+Requires-Dist: pyarrow==26.0.1
+Requires-Dist: scikit-learn==1.10.0
+Requires-Dist: torch==2.15.0
+Requires-Dist: torch-geometric==2.8.1
+Requires-Dist: ortools==9.15.6755
+Requires-Dist: fastapi==0.168.4
+Requires-Dist: uvicorn==0.58.0
+Requires-Dist: pydantic==2.14.4
+Requires-Dist: httpx>=0.28
+Requires-Dist: confluent-kafka==2.16.2
+Requires-Dist: redis>=6
+Requires-Dist: psycopg[binary]==3.3.10
+Requires-Dist: pymongo==4.20.3
+Requires-Dist: prometheus-client>=0.23
+Requires-Dist: jsonschema>=4.25
+Requires-Dist: typer>=0.16
+Requires-Dist: nycflights13==0.0.3
+Requires-Dist: airportsdata==20261207
+Requires-Dist: setuptools
+Provides-Extra: mlops
+Requires-Dist: mlflow==3.19.0; extra == "mlops"
+Requires-Dist: ray[tune]==2.61.0; extra == "mlops"
+Provides-Extra: llm
+Requires-Dist: transformers==5.27.1; extra == "llm"
+Provides-Extra: dev
+Requires-Dist: pytest==9.2.0; extra == "dev"
+Requires-Dist: pytest-cov; extra == "dev"
+Requires-Dist: hypothesis==6.177.3; extra == "dev"
+Requires-Dist: testcontainers==4.15.0; extra == "dev"
+Requires-Dist: ruff; extra == "dev"

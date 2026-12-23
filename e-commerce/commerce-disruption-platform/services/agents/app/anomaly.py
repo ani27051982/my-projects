@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import threading
 from collections import OrderedDict, deque
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -106,15 +107,62 @@ def generate_normal_traffic(count: int = 4_000, seed: int = ANOMALY_SEED) -> np.
     )
 
 
-_FOREST_CACHE: dict[float, IsolationForest] = {}
+class CompactForest:
+    """The scores of a fitted IsolationForest, for one event at a time.
+
+    scikit-learn prepares every call for thousands of rows, which costs about ten milliseconds.
+    Intake asks about a single event, up to 150 times a second. Here all trees stand in one set of
+    arrays, and the event walks down all of them together.
+    """
+
+    def __init__(self, forest: IsolationForest) -> None:
+        trees = [tree.tree_ for tree in forest.estimators_]
+        starts = np.cumsum([0, *(tree.node_count for tree in trees)])
+        self._roots = starts[:-1]
+        self._feature = np.concatenate([tree.feature for tree in trees])
+        self._threshold = np.concatenate([tree.threshold for tree in trees])
+        self._leaf = np.concatenate([tree.children_left for tree in trees]) < 0
+        children = [
+            np.stack([tree.children_left, tree.children_right], axis=1) + start
+            for tree, start in zip(trees, starts, strict=False)
+        ]
+        self._children = np.concatenate(children)
+        # How far down each node is, plus the usual correction for the rows that ended there.
+        self._path = np.concatenate(
+            [tree.compute_node_depths() - 1 + _average_path(tree.n_node_samples) for tree in trees]
+        )
+        self._scale = len(trees) * float(_average_path(np.array([forest.max_samples_]))[0])
+        self._limit = -float(forest.offset_)
+
+    def score(self, row: Sequence[float]) -> tuple[float, bool]:
+        """The anomaly score in [0, 1], and whether it is over the forest's own limit."""
+        values = np.asarray(row, dtype=np.float32)
+        nodes = self._roots
+        while not self._leaf[nodes].all():
+            right = values[self._feature[nodes]] > self._threshold[nodes]
+            nodes = np.where(self._leaf[nodes], nodes, self._children[nodes, right.astype(int)])
+        score = float(2.0 ** (-self._path[nodes].sum() / self._scale))
+        return min(max(score, 0.0), 1.0), score > self._limit
+
+
+def _average_path(samples: np.ndarray) -> np.ndarray:
+    """Average length of a failed search in a binary search tree, as in the original paper."""
+    samples = np.asarray(samples, dtype=float)
+    many = np.maximum(samples, 3.0)
+    length = 2.0 * (np.log(many - 1.0) + np.euler_gamma) - 2.0 * (many - 1.0) / many
+    return np.where(samples <= 1, 0.0, np.where(samples == 2, 1.0, length))
+
+
+_FOREST_CACHE: dict[float, CompactForest] = {}
 _FOREST_LOCK = threading.Lock()
 
 
-def _fit_forest(rows: np.ndarray, contamination: float) -> IsolationForest:
-    return IsolationForest(n_estimators=150, contamination=contamination, random_state=11).fit(rows)
+def _fit_forest(rows: np.ndarray, contamination: float) -> CompactForest:
+    forest = IsolationForest(n_estimators=150, contamination=contamination, random_state=11)
+    return CompactForest(forest.fit(rows))
 
 
-def _default_forest(contamination: float) -> IsolationForest:
+def _default_forest(contamination: float) -> CompactForest:
     """Fit the synthetic baseline once per process and contamination level."""
     with _FOREST_LOCK:
         if contamination not in _FOREST_CACHE:
@@ -208,13 +256,6 @@ class AnomalyDetector:
                 state.seen_events.popitem(last=False)
             return row
 
-    def score_rows(self, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Anomaly score in [0, 1] (higher is stranger) and the anomaly flag per row."""
-        matrix = np.asarray(rows, dtype=float)
-        scores = np.clip(-self._forest.score_samples(matrix), 0.0, 1.0)
-        flags = self._forest.decision_function(matrix) < 0
-        return scores, flags
-
     def assess(
         self,
         tenant_id: str,
@@ -228,10 +269,10 @@ class AnomalyDetector:
         row = self.observe(
             tenant_id, event_id, source, disruption_type, entity_id, summary, occurred_at
         )
-        scores, flags = self.score_rows(np.asarray([row]))
+        score, unusual = self._forest.score(row)
         return {
-            "score": round(float(scores[0]), 4),
-            "is_anomaly": bool(flags[0]),
+            "score": round(score, 4),
+            "is_anomaly": unusual,
             "model": self.model_name,
         }
 

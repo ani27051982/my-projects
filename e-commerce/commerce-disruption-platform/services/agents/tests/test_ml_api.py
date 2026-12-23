@@ -8,8 +8,6 @@ import app.main as main
 from app.anomaly import AnomalyDetector
 from app.risk import RiskModelUnavailableError
 
-HEADERS = {"X-Service-Token": "unit-token"}
-
 
 def event(**overrides):
     payload = {
@@ -26,14 +24,13 @@ def event(**overrides):
 
 
 @pytest.fixture
-def client(monkeypatch):
-    monkeypatch.setenv("SERVICE_TOKEN", "unit-token")
+def client(monkeypatch, signed_in):
     monkeypatch.setattr(main, "anomaly_detector", AnomalyDetector())
-    return TestClient(main.app)
+    return TestClient(main.app, headers=signed_in)
 
 
 def test_event_assessment_contract(client):
-    response = client.post("/internal/v1/events/assess", headers=HEADERS, json=event())
+    response = client.post("/internal/v1/events/assess", json=event())
     assert response.status_code == 200
     body = response.json()
     assert set(body) == {"triage", "anomaly"}
@@ -55,19 +52,12 @@ def test_event_assessment_contract(client):
     assert body["anomaly"]["model"] == "isolation-forest-synthetic-v1"
 
 
-def test_event_assessment_requires_service_token(client):
-    response = client.post("/internal/v1/events/assess", json=event())
-    assert response.status_code == 401
-
-
 @pytest.mark.parametrize(
     "summary",
     ["\x00\x07\x1b[31m", "💥🔥" * 1_000, "' OR 1=1; --", "{}" * 2_000, "   ", "\u202e\u200b" * 50],
 )
 def test_odd_text_never_breaks_assessment(client, summary):
-    response = client.post(
-        "/internal/v1/events/assess", headers=HEADERS, json=event(summary=summary)
-    )
+    response = client.post("/internal/v1/events/assess", json=event(summary=summary))
     assert response.status_code == 200
     assert response.json()["triage"]["category"] in {
         "supplier_delay",
@@ -90,7 +80,7 @@ def test_odd_text_never_breaks_assessment(client, summary):
     ],
 )
 def test_event_assessment_validates_input(client, overrides):
-    response = client.post("/internal/v1/events/assess", headers=HEADERS, json=event(**overrides))
+    response = client.post("/internal/v1/events/assess", json=event(**overrides))
     assert response.status_code == 422
 
 
@@ -100,7 +90,7 @@ def test_failing_triage_provider_falls_back_to_keywords(client, monkeypatch):
             raise RuntimeError("model crashed")
 
     monkeypatch.setattr(main, "event_triage", Broken())
-    response = client.post("/internal/v1/events/assess", headers=HEADERS, json=event())
+    response = client.post("/internal/v1/events/assess", json=event())
     assert response.status_code == 200
     assert response.json()["triage"]["provider"] == "keyword"
 
@@ -111,7 +101,7 @@ def test_unexpected_assessment_failure_is_retryable_and_hides_details(client, mo
             raise RuntimeError("tenant tenant-a internal state")
 
     monkeypatch.setattr(main, "anomaly_detector", Broken())
-    response = client.post("/internal/v1/events/assess", headers=HEADERS, json=event())
+    response = client.post("/internal/v1/events/assess", json=event())
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "EVENT_ASSESSMENT_UNAVAILABLE"
     assert "internal state" not in response.text
@@ -120,7 +110,6 @@ def test_unexpected_assessment_failure_is_retryable_and_hides_details(client, mo
 def test_forecast_endpoint(client):
     response = client.post(
         "/internal/v1/forecasts",
-        headers=HEADERS,
         json={"on_hand_units": 240, "daily_demand_units": 480, "carrier_delay_hours": 12},
     )
     assert response.status_code == 200
@@ -137,17 +126,16 @@ def test_forecast_endpoint(client):
     assert set(body["hours_until_stockout"]) == {"p10", "p50", "p90"}
 
 
-def test_forecast_endpoint_auth_and_validation(client, monkeypatch):
+def test_forecast_endpoint_validation(client, monkeypatch):
     payload = {"on_hand_units": 1, "daily_demand_units": 1}
-    assert client.post("/internal/v1/forecasts", json=payload).status_code == 401
     bad = {**payload, "carrier_delay_hours": 9_000}
-    assert client.post("/internal/v1/forecasts", headers=HEADERS, json=bad).status_code == 422
+    assert client.post("/internal/v1/forecasts", json=bad).status_code == 422
     extra = {**payload, "tenant_secret": 1}
-    assert client.post("/internal/v1/forecasts", headers=HEADERS, json=extra).status_code == 422
+    assert client.post("/internal/v1/forecasts", json=extra).status_code == 422
     monkeypatch.setattr(
         main.forecaster, "predict", lambda features: (_ for _ in ()).throw(ValueError("range"))
     )
-    response = client.post("/internal/v1/forecasts", headers=HEADERS, json=payload)
+    response = client.post("/internal/v1/forecasts", json=payload)
     assert response.status_code == 422
     assert response.json()["detail"]["code"] == "INVALID_FORECAST_FEATURES"
 
@@ -160,7 +148,7 @@ def test_risk_score_includes_explanations_and_maps_unavailable_model(client, mon
         "warehouse_backlog_orders": 50,
         "daily_demand_units": 100,
     }
-    body = client.post("/internal/v1/risk/score", headers=HEADERS, json=payload).json()
+    body = client.post("/internal/v1/risk/score", json=payload).json()
     assert body["explanations"]["method"] == "linear_shap"
     assert len(body["explanations"]["contributions"]) == 5
     monkeypatch.setattr(
@@ -168,6 +156,6 @@ def test_risk_score_includes_explanations_and_maps_unavailable_model(client, mon
         "predict",
         lambda features: (_ for _ in ()).throw(RiskModelUnavailableError("down")),
     )
-    response = client.post("/internal/v1/risk/score", headers=HEADERS, json=payload)
+    response = client.post("/internal/v1/risk/score", json=payload)
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "RISK_MODEL_UNAVAILABLE"

@@ -1,200 +1,160 @@
 # Author: Animesh Kumar Dubey
-"""HTTP boundary tests for health and internal service authentication."""
+"""HTTP boundary: health, scoring and the three steps of a knowledge document."""
 
+import pytest
 from fastapi.testclient import TestClient
 
-from app.domain import DisruptionAnalysis
-from app.main import app
+import app.main as main
 from app.providers import AIProviderError
 
+DOCUMENT = {
+    "tenant_id": "tenant-a",
+    "source_id": "policy-1",
+    "title": "Policy",
+    "category": "refund_policy",
+    "text": "Allowed policy text",
+    "version": 3,
+}
+VERSION = {"tenant_id": "tenant-a", "source_id": "policy-1", "version": 3}
+RISK = {
+    "inventory_coverage_hours": 12,
+    "supplier_delay_hours": 24,
+    "carrier_delay_hours": 2,
+    "warehouse_backlog_orders": 50,
+    "daily_demand_units": 100,
+}
 
-def disruption_payload():
-    return {
-        "tenant_id": "tenant-a",
-        "event_id": "event-1",
-        "disruption_type": "supplier_delay",
-        "summary": "Supplier shipment is delayed.",
-        "affected_skus": ["SKU-1"],
-        "region": "west",
-        "signals": [
-            {
-                "source": "supplier",
-                "entity_id": "supplier-1",
-                "description": "Estimated arrival delayed.",
-                "observed_at": "2026-12-19T10:00:00Z",
-                "attributes": {"delay_hours": 24},
-            }
-        ],
-    }
+
+class Retriever:
+    def __init__(self, error=None):
+        self.error = error
+        self.calls = []
+
+    def _call(self, name, *args, **kwargs):
+        self.calls.append((name, args, kwargs))
+        if self.error:
+            raise self.error
+        return "chunk-abc"
+
+    def ingest(self, *args, **kwargs):
+        return self._call("ingest", *args, **kwargs)
+
+    def activate(self, *args):
+        return self._call("activate", *args)
+
+    def remove(self, *args):
+        return self._call("remove", *args)
+
+
+@pytest.fixture
+def client(signed_in):
+    return TestClient(main.app, headers=signed_in)
+
+
+@pytest.fixture
+def with_retriever():
+    def use(retriever):
+        main.app.state.retriever = retriever
+        return retriever
+
+    yield use
+    if hasattr(main.app.state, "retriever"):
+        del main.app.state.retriever
 
 
 def test_liveness_is_public_and_minimal():
-    response = TestClient(app).get("/health/live")
-    assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    response = TestClient(main.app).get("/health/live")
+    assert (response.status_code, response.json()) == (200, {"status": "ok"})
 
 
-def test_readiness_fails_before_dependencies_initialize():
-    response = TestClient(app).get("/health/ready")
-    assert response.status_code == 503
-    assert response.json()["detail"]["code"] == "SERVICE_NOT_READY"
+def test_readiness_follows_the_startup(with_retriever):
+    client = TestClient(main.app)
+    response = client.get("/health/ready")
+    assert (response.status_code, response.json()["detail"]["code"]) == (503, "SERVICE_NOT_READY")
+    with_retriever(object())
+    assert client.get("/health/ready").json() == {"status": "ready"}
 
 
-def test_analysis_rejects_missing_service_token():
-    response = TestClient(app).post(
-        "/internal/v1/disruptions/analyze",
-        json={},
-    )
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/internal/v1/risk/score", RISK),
+        ("/internal/v1/knowledge/documents", DOCUMENT),
+        ("/internal/v1/knowledge/activate", VERSION),
+        ("/internal/v1/knowledge/remove", VERSION),
+        ("/internal/v1/events/assess", {}),
+        ("/internal/v1/forecasts", {}),
+        ("/internal/v1/simulations", {}),
+    ],
+)
+def test_no_internal_call_works_without_a_service_token(path, body, issuer, monkeypatch):
+    monkeypatch.setitem(main.app.dependency_overrides, main.service_auth, issuer.auth())
+    response = TestClient(main.app).post(path, json=body)
     assert response.status_code == 401
     assert response.json()["detail"]["code"] == "SERVICE_AUTH_FAILED"
 
 
-def test_risk_api_requires_service_token_and_returns_explainable_prediction(monkeypatch):
-    payload = {
-        "inventory_coverage_hours": 12,
-        "supplier_delay_hours": 24,
-        "carrier_delay_hours": 2,
-        "warehouse_backlog_orders": 50,
-        "daily_demand_units": 100,
-    }
-    monkeypatch.setenv("SERVICE_TOKEN", "unit-token")
-    client = TestClient(app)
-    assert client.post("/internal/v1/risk/score", json=payload).status_code == 401
-    response = client.post(
-        "/internal/v1/risk/score",
-        headers={"X-Service-Token": "unit-token"},
-        json=payload,
-    )
+def test_investigations_have_no_http_door(client):
+    assert client.post("/internal/v1/disruptions/analyze", json={}).status_code == 404
+
+
+def test_risk_score_is_explained(client):
+    response = client.post("/internal/v1/risk/score", json=RISK)
     assert response.status_code == 200
     assert response.json()["risk_band"] in {"low", "medium", "high"}
 
 
-def test_ready_when_graph_and_retriever_are_initialized():
-    app.state.graph = object()
-    app.state.retriever = object()
-    try:
-        assert TestClient(app).get("/health/ready").json() == {"status": "ready"}
-    finally:
-        del app.state.graph
-        del app.state.retriever
+def test_risk_features_out_of_range_are_a_client_error(client, monkeypatch):
+    def refuse(_):
+        raise ValueError("range")
 
-
-def test_analysis_returns_graph_result(monkeypatch):
-    monkeypatch.setenv("SERVICE_TOKEN", "unit-token")
-    app.state.graph = object()
-    app.state.provider = object()
-    app.state.retriever = object()
-    monkeypatch.setattr(
-        "app.main.analyze_disruption",
-        lambda graph, body, run_id: DisruptionAnalysis(
-            event_id=body.event_id,
-            workflow_run_id=run_id,
-            status="insufficient_evidence",
-            risk_band="unknown",
-            findings=[],
-            evidence=[],
-            recommendations=[],
-            approval_required=True,
-        ),
-    )
-    response = TestClient(app).post(
-        "/internal/v1/disruptions/analyze",
-        headers={"X-Service-Token": "unit-token"},
-        json=disruption_payload(),
-    )
-    assert response.status_code == 200
-    assert response.json()["event_id"] == "event-1"
-    for field in ("graph", "provider", "retriever"):
-        delattr(app.state, field)
-
-
-def test_analysis_maps_provider_errors_to_retryable_response(monkeypatch):
-    monkeypatch.setenv("SERVICE_TOKEN", "unit-token")
-    app.state.graph = object()
-    app.state.provider = object()
-    app.state.retriever = object()
-    monkeypatch.setattr(
-        "app.main.analyze_disruption",
-        lambda *args: (_ for _ in ()).throw(AIProviderError("provider down")),
-    )
-    response = TestClient(app).post(
-        "/internal/v1/disruptions/analyze",
-        headers={"X-Service-Token": "unit-token"},
-        json=disruption_payload(),
-    )
-    assert response.status_code == 503
-    assert response.json()["detail"]["retryable"] is True
-    for field in ("graph", "provider", "retriever"):
-        delattr(app.state, field)
-
-
-def test_analysis_hides_unexpected_exception_details(monkeypatch):
-    monkeypatch.setenv("SERVICE_TOKEN", "unit-token")
-    app.state.graph = object()
-    app.state.provider = object()
-    app.state.retriever = object()
-    monkeypatch.setattr(
-        "app.main.analyze_disruption",
-        lambda *args: (_ for _ in ()).throw(RuntimeError("sensitive internal detail")),
-    )
-    response = TestClient(app).post(
-        "/internal/v1/disruptions/analyze",
-        headers={"X-Service-Token": "unit-token"},
-        json=disruption_payload(),
-    )
-    assert response.status_code == 500
-    assert "sensitive internal detail" not in response.text
-    for field in ("graph", "provider", "retriever"):
-        delattr(app.state, field)
-
-
-def test_knowledge_ingestion_success_and_validation_error(monkeypatch):
-    monkeypatch.setenv("SERVICE_TOKEN", "unit-token")
-
-    class Retriever:
-        def ingest(self, *args):
-            if args[-1] == "bad":
-                raise ValueError("invalid chunk")
-            return "chunk-abc"
-
-    app.state.retriever = Retriever()
-    payload = {
-        "tenant_id": "tenant-a",
-        "source_id": "policy-1",
-        "title": "Policy",
-        "category": "refund_policy",
-        "text": "Allowed policy text",
-    }
-    client = TestClient(app)
-    headers = {"X-Service-Token": "unit-token"}
-    assert (
-        client.post("/internal/v1/knowledge/documents", headers=headers, json=payload).status_code
-        == 201
-    )
-    payload["text"] = "bad"
-    response = client.post("/internal/v1/knowledge/documents", headers=headers, json=payload)
+    monkeypatch.setattr(main.risk_scorer, "predict", refuse)
+    response = client.post("/internal/v1/risk/score", json=RISK)
     assert response.status_code == 422
-    del app.state.retriever
+    assert response.json()["detail"]["code"] == "INVALID_RISK_FEATURES"
 
 
-def test_knowledge_ingestion_maps_provider_failure(monkeypatch):
-    monkeypatch.setenv("SERVICE_TOKEN", "unit-token")
+def test_a_new_document_version_is_indexed_but_not_yet_searched(client, with_retriever):
+    retriever = with_retriever(Retriever())
+    response = client.post("/internal/v1/knowledge/documents", json=DOCUMENT)
+    assert response.status_code == 201
+    assert response.json() == {"status": "indexed", "chunk_id": "chunk-abc"}
+    assert retriever.calls[0][2] == {"version": 3, "active": False}
 
-    class Retriever:
-        def ingest(self, *args):
-            raise AIProviderError("internal embedding issue")
 
-    app.state.retriever = Retriever()
-    response = TestClient(app).post(
-        "/internal/v1/knowledge/documents",
-        headers={"X-Service-Token": "unit-token"},
-        json={
-            "tenant_id": "tenant-a",
-            "source_id": "policy-1",
-            "title": "Policy",
-            "category": "refund_policy",
-            "text": "Allowed policy text",
-        },
-    )
-    assert response.status_code == 503
-    del app.state.retriever
+@pytest.mark.parametrize(
+    ("error", "status", "code"),
+    [
+        (ValueError("invalid chunk"), 422, "INVALID_KNOWLEDGE_DOCUMENT"),
+        (AIProviderError("secret detail"), 503, "EMBEDDING_PROVIDER_UNAVAILABLE"),
+        (OSError("qdrant host 10.0.0.5 refused"), 503, "KNOWLEDGE_INDEX_UNAVAILABLE"),
+    ],
+)
+def test_indexing_failures_say_whether_to_try_again(client, with_retriever, error, status, code):
+    with_retriever(Retriever(error))
+    response = client.post("/internal/v1/knowledge/documents", json=DOCUMENT)
+    assert (response.status_code, response.json()["detail"]["code"]) == (status, code)
+    assert "secret" not in response.text and "10.0.0.5" not in response.text
+
+
+def test_switching_and_removing_versions(client, with_retriever):
+    retriever = with_retriever(Retriever())
+    answer = client.post("/internal/v1/knowledge/activate", json=VERSION)
+    assert answer.json() == {"status": "active"}
+    answer = client.post("/internal/v1/knowledge/remove", json=VERSION)
+    assert answer.json() == {"status": "removed"}
+    assert [name for name, *_ in retriever.calls] == ["activate", "remove"]
+    assert retriever.calls[0][1] == ("tenant-a", "policy-1", 3)
+
+
+@pytest.mark.parametrize(
+    ("step", "error", "status"),
+    [
+        ("activate", LookupError("not there"), 422),
+        ("activate", OSError("down"), 503),
+        ("remove", OSError("down"), 503),
+    ],
+)
+def test_failures_of_a_switch(client, with_retriever, step, error, status):
+    with_retriever(Retriever(error))
+    assert client.post(f"/internal/v1/knowledge/{step}", json=VERSION).status_code == status

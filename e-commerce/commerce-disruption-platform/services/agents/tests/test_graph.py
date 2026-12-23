@@ -3,11 +3,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
+import time
 
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 
+from app.budget import TokenBudgetExceededError
 from app.domain import DisruptionRequest, RecoveryOption, RetrievedEvidence
 from app.graph import (
     PeerAnswer,
@@ -20,7 +23,9 @@ from app.graph import (
     WorkflowLimits,
     analyze_disruption,
     create_graph,
+    run_steps,
 )
+from app.providers import AIProviderError
 from app.risk import RiskModelUnavailableError, RiskScorer
 
 ALL_AGENTS = ["inventory", "fulfillment", "customer_impact"]
@@ -359,7 +364,7 @@ def test_review_is_skipped_when_only_synthesis_fits_the_budget():
         {"model": model, "retriever": FakeRetriever()},
         WorkflowLimits(max_model_calls=6, max_question_rounds=0),
     )
-    state = graph.invoke(
+    running = graph.ainvoke(
         {
             "request": sample_request().model_dump(),
             "messages": [],
@@ -370,6 +375,7 @@ def test_review_is_skipped_when_only_synthesis_fits_the_budget():
         },
         config={"configurable": {"thread_id": "budget"}},
     )
+    state = asyncio.run(running)
     assert "review" not in model.calls
     assert state["model_calls"] == 6
 
@@ -551,3 +557,144 @@ def test_unavailable_risk_model_is_reported_as_a_tool_error():
 
     model = ScriptedModel(plan=plan_for("inventory"), specialist=specialist)
     assert run(model, risk_model=Unavailable()).findings[0].status == "supported"
+
+
+# When steps fail ----------------------------------------------------------------------------
+
+
+def failing(only, error, mode="investigate"):
+    def specialist(agent, now, prompt):
+        if agent == only and now == mode:
+            raise error
+        return finding(f"{agent} {now}")
+
+    return specialist
+
+
+def notices(result):
+    return [item.content for item in result.conversation if item.kind == "notice"]
+
+
+def test_a_failing_specialist_leaves_a_visible_gap():
+    model = ScriptedModel(specialist=failing("fulfillment", AIProviderError("down")))
+    result = run(model)
+    by_agent = {item.agent: item for item in result.findings}
+    assert by_agent["fulfillment"].status == "insufficient_evidence"
+    assert by_agent["fulfillment"].warnings == ["step_failed"]
+    assert by_agent["inventory"].status == "supported"
+    assert notices(result) == ["fulfillment did not finish its step (AIProviderError)."]
+    assert result.status == "recommendations_ready"
+    # Plan, two specialists, two calls assumed for the failed one, follow-up, review, synthesis.
+    assert result.model_calls == 8
+
+
+def test_a_slow_specialist_is_cut_off_and_the_others_count():
+    def specialist(agent, mode, prompt):
+        if agent == "inventory":
+            time.sleep(0.6)
+        return finding(f"{agent} {mode}")
+
+    started = time.monotonic()
+    result = run(ScriptedModel(specialist=specialist), limits=WorkflowLimits(step_seconds=0.25))
+    assert notices(result) == ["inventory did not finish its step (NodeTimeoutError)."]
+    assert result.status == "recommendations_ready"
+    assert time.monotonic() - started < 5
+
+
+def test_a_failed_revision_keeps_the_first_finding():
+    model = ScriptedModel(
+        specialist=failing("inventory", AIProviderError("down"), mode="revise"),
+        review=lambda prompt: revise("inventory"),
+    )
+    result = run(model)
+    by_agent = {item.agent: item for item in result.findings}
+    assert by_agent["inventory"].summary == "inventory investigate"
+    assert len(notices(result)) == 1
+
+
+def raising(error):
+    def answer(*_):
+        raise error
+
+    return answer
+
+
+def test_a_failed_review_or_follow_up_is_skipped_with_a_notice():
+    result = run(ScriptedModel(review=raising(AIProviderError("down"))))
+    assert notices(result) == ["The findings were not reviewed (AIProviderError)."]
+    assert result.status == "recommendations_ready"
+    result = run(ScriptedModel(coordinate=raising(AIProviderError("down"))))
+    plans = [item.content for item in result.conversation if item.kind == "plan"]
+    assert "No follow-up round (AIProviderError)." in plans
+    assert result.status == "recommendations_ready"
+
+
+@pytest.mark.parametrize("step", ["plan", "synth"])
+def test_without_a_plan_or_a_synthesis_there_is_no_result(step):
+    with pytest.raises(AIProviderError):
+        run(ScriptedModel(**{step: raising(AIProviderError("down"))}))
+
+
+@pytest.mark.parametrize("step", ["specialist", "coordinate", "review"])
+def test_an_empty_budget_ends_the_run_at_once(step):
+    model = ScriptedModel(**{step: raising(TokenBudgetExceededError("used up"))})
+    with pytest.raises(TokenBudgetExceededError):
+        run(model)
+    assert "synth" not in model.calls
+
+
+# Continuing after an interruption -----------------------------------------------------------
+
+
+def all_states(graph, run_id="run-1"):
+    async def collect():
+        return [state async for state in run_steps(graph, sample_request(), run_id)]
+
+    return asyncio.run(collect())
+
+
+def test_a_cut_off_run_continues_and_pays_for_no_step_twice():
+    saver = InMemorySaver()
+    first = ScriptedModel(review=raising(KeyboardInterrupt()))
+    services = {"model": first, "retriever": FakeRetriever()}
+    with pytest.raises(KeyboardInterrupt):
+        all_states(create_graph(saver, services))
+    assert first.calls[0] == "plan"
+
+    second = ScriptedModel()
+    services = {"model": second, "retriever": FakeRetriever()}
+    states = all_states(create_graph(saver, services))
+    assert second.calls == ["review", "synth"]
+    assert states[-1]["recommendations"]
+    assert states[-1]["model_calls"] == 7
+
+    third = ScriptedModel()
+    graph = create_graph(saver, {"model": third, "retriever": FakeRetriever()})
+    assert analyze_disruption(graph, sample_request(), "run-1").status == "recommendations_ready"
+    assert third.calls == []  # Finished: the stored result is enough.
+
+
+def test_tool_inputs_are_kept_for_learning():
+    features = {"inventory_coverage_hours": 6.0, "supplier_delay_hours": 48.0}
+
+    def specialist(agent, mode, prompt):
+        if agent == "inventory" and "Tool results" not in prompt:
+            return finding(
+                tool_requests=[
+                    ToolRequest(tool="risk_score", features=features),
+                    ToolRequest(tool="search_evidence", query="tool: stock"),
+                ]
+            )
+        return finding()
+
+    result = run(ScriptedModel(specialist=specialist), risk_model=RiskScorer())
+    (tool_run,) = result.tool_runs
+    assert (tool_run.agent, tool_run.tool) == ("inventory", "risk_score")
+    assert tool_run.features["supplier_delay_hours"] == 48.0
+    assert tool_run.features["warehouse_backlog_orders"] == 0
+    assert tool_run.result["risk_band"] in {"low", "medium", "high"}
+
+
+def test_a_step_needs_time():
+    with pytest.raises(ValueError, match="step_seconds"):
+        WorkflowLimits(step_seconds=0)

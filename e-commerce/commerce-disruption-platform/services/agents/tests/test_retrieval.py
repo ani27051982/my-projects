@@ -1,97 +1,144 @@
 # Author: Animesh Kumar Dubey
-"""Qdrant adapter tests verify tenant scope and document validation."""
+"""Knowledge in a real, in-memory Qdrant: tenant scope, versions, and the order of evidence."""
 
 import pytest
+from qdrant_client import QdrantClient, models
 
+import app.retrieval as retrieval
+from app.evaluation import HashingEmbedder
 from app.retrieval import KnowledgeRetriever
 
-
-class FakeEmbedder:
-    def __init__(self, vector=None):
-        self.vector = vector or [0.1, 0.2, 0.3]
-        self.inputs = []
-
-    def embed(self, text):
-        self.inputs.append(text)
-        return self.vector
+CATEGORY = ["refund_policy"]
 
 
-class FakeQdrant:
-    def __init__(self, *, wrong_tenant=False):
-        self.wrong_tenant = wrong_tenant
-        self.last_filter = None
-        self.last_point = None
-
-    def upsert(self, **kwargs):
-        self.last_point = kwargs["points"][0]
-
-    def query_points(self, **kwargs):
-        self.last_filter = kwargs["query_filter"]
-        tenant = "other-tenant" if self.wrong_tenant else "tenant-a"
-        return type(
-            "Result",
-            (),
-            {
-                "points": [
-                    type(
-                        "Point",
-                        (),
-                        {
-                            "payload": {
-                                "tenant_id": tenant,
-                                "source_id": "policy-1",
-                                "chunk_id": "chunk-1",
-                                "title": "Policy",
-                                "text": "Use alternate stock only after checking capacity.",
-                            },
-                            "score": 0.82,
-                        },
-                    )()
-                ]
-            },
-        )()
+@pytest.fixture
+def knowledge(monkeypatch):
+    client = QdrantClient(":memory:")
+    monkeypatch.setattr(retrieval, "QdrantClient", lambda **_: client)
+    monkeypatch.setenv("QDRANT_COLLECTION", "unit")
+    monkeypatch.setenv("EMBEDDING_DIMENSION", "64")
+    monkeypatch.delenv("RERANKER", raising=False)
+    found = KnowledgeRetriever.from_environment(HashingEmbedder(64))
+    found.client = client
+    return found
 
 
-def test_ingest_rejects_empty_and_overlong_chunks():
-    retriever = KnowledgeRetriever(FakeQdrant(), FakeEmbedder(), "knowledge", 3)
-    with pytest.raises(ValueError, match="1 to 12000"):
-        retriever.ingest("tenant-a", "source-1", "Playbook", "fulfillment", " ")
-    with pytest.raises(ValueError, match="1 to 12000"):
-        retriever.ingest("tenant-a", "source-1", "Playbook", "fulfillment", "x" * 12_001)
+def texts(knowledge, tenant="tenant-a", query="refund"):
+    return [item.excerpt for item in knowledge.retrieve(tenant, query, CATEGORY)]
 
 
-def test_ingest_rejects_vector_dimension_mismatch():
-    retriever = KnowledgeRetriever(FakeQdrant(), FakeEmbedder([0.1]), "knowledge", 3)
+def put(knowledge, text, version, *, active=False, tenant="tenant-a", source="policy"):
+    return knowledge.ingest(
+        tenant, source, "Refunds", CATEGORY[0], text, version=version, active=active
+    )
+
+
+def test_text_must_have_a_sensible_length(knowledge):
+    for text in (" ", "x" * 12_001):
+        with pytest.raises(ValueError, match="1 to 12000"):
+            put(knowledge, text, 1)
+
+
+def test_vectors_must_fit_the_collection(knowledge):
+    wrong = KnowledgeRetriever(knowledge.client, HashingEmbedder(8), "unit", 64)
     with pytest.raises(ValueError, match="dimension"):
-        retriever.ingest("tenant-a", "source-1", "Playbook", "fulfillment", "text")
+        put(wrong, "text", 1)
+    with pytest.raises(ValueError, match="dimension"):
+        wrong.retrieve("tenant-a", "refund", CATEGORY)
 
 
-def test_ingest_stores_tenant_and_source_metadata():
-    client = FakeQdrant()
-    retriever = KnowledgeRetriever(client, FakeEmbedder(), "knowledge", 3)
-    chunk_id = retriever.ingest("tenant-a", "source-1", "Playbook", "fulfillment", "source text")
-    assert client.last_point.payload["tenant_id"] == "tenant-a"
-    assert client.last_point.payload["source_id"] == "source-1"
-    assert client.last_point.payload["chunk_id"] == chunk_id
+def test_the_collection_is_created_once(knowledge):
+    chunk = put(knowledge, "Refund within five days.", 1, active=True)
+    again = KnowledgeRetriever.from_environment(HashingEmbedder(64))
+    (evidence,) = again.retrieve("tenant-a", "refund", CATEGORY, limit=99)
+    assert (evidence.chunk_id, evidence.source_id, evidence.title) == (chunk, "policy", "Refunds")
+    assert 0 < evidence.score <= 1
 
 
-def test_retrieve_applies_tenant_filter_and_returns_evidence():
-    client = FakeQdrant()
-    retriever = KnowledgeRetriever(client, FakeEmbedder(), "knowledge", 3)
-    evidence = retriever.retrieve("tenant-a", "carrier delay", ["fulfillment"], limit=99)
-    assert len(evidence) == 1
-    assert evidence[0].chunk_id == "chunk-1"
-    assert evidence[0].score == 0.82
-    assert client.last_filter.must[0].key == "tenant_id"
-    assert client.last_filter.must[0].match.value == "tenant-a"
+def test_a_new_version_replaces_the_old_text_in_three_steps(knowledge):
+    put(knowledge, "Refund within five days.", 1)
+    assert texts(knowledge) == []
+    knowledge.activate("tenant-a", "policy", 1)
+    assert texts(knowledge) == ["Refund within five days."]
+
+    put(knowledge, "Refund within two days.", 2)
+    assert texts(knowledge) == ["Refund within five days."]
+    knowledge.activate("tenant-a", "policy", 2)
+    knowledge.activate("tenant-a", "policy", 2)  # Repeating a step is fine.
+    assert texts(knowledge) == ["Refund within two days."]
+    assert knowledge.client.count("unit").count == 1
 
 
-def test_retrieve_discards_cross_tenant_result_even_if_store_ignores_filter():
-    retriever = KnowledgeRetriever(FakeQdrant(wrong_tenant=True), FakeEmbedder(), "knowledge", 3)
-    assert retriever.retrieve("tenant-a", "carrier delay", ["fulfillment"]) == []
+def test_a_failed_version_is_removed_and_the_old_text_stays(knowledge):
+    put(knowledge, "Refund within five days.", 1, active=True)
+    put(knowledge, "Refund never.", 2)
+    knowledge.remove("tenant-a", "policy", 2)
+    knowledge.remove("tenant-a", "policy", 2)
+    assert texts(knowledge) == ["Refund within five days."]
+    with pytest.raises(LookupError):
+        knowledge.activate("tenant-a", "policy", 2)
 
 
-def test_retrieve_returns_empty_for_missing_tenant_or_categories():
-    retriever = KnowledgeRetriever(FakeQdrant(), FakeEmbedder(), "knowledge", 3)
-    assert retriever.retrieve(" ", "query", ["fulfillment"]) == []
-    assert retriever.retrieve("tenant-a", "query", []) == []
+def test_a_late_retry_does_not_bring_an_old_version_back(knowledge):
+    put(knowledge, "Refund within two days.", 2, active=True)
+    put(knowledge, "Refund within five days.", 1)
+    knowledge.activate("tenant-a", "policy", 1)
+    assert texts(knowledge) == ["Refund within two days."]
+    assert knowledge.has_newer("tenant-a", "policy", 1)
+    assert not knowledge.has_newer("tenant-a", "policy", 2)
+
+
+def test_other_tenants_and_documents_are_never_touched(knowledge):
+    put(knowledge, "Refund of tenant b.", 1, active=True, tenant="tenant-b")
+    put(knowledge, "Refund of cards.", 1, active=True, source="cards")
+    put(knowledge, "Refund within two days.", 2)
+    knowledge.activate("tenant-a", "policy", 2)
+    assert sorted(texts(knowledge)) == ["Refund of cards.", "Refund within two days."]
+    assert texts(knowledge, "tenant-b") == ["Refund of tenant b."]
+
+
+def test_text_from_before_versions_stays_searchable_until_it_is_replaced(knowledge):
+    vector = HashingEmbedder(64).embed("Refund the old way.")
+    old = {
+        "tenant_id": "tenant-a",
+        "source_id": "policy",
+        "chunk_id": "c",
+        "title": "Refunds",
+        "category": CATEGORY[0],
+        "text": "Refund the old way.",
+    }
+    knowledge.client.upsert("unit", [models.PointStruct(id=1, vector=vector, payload=old)])
+    assert texts(knowledge) == []
+    KnowledgeRetriever.from_environment(HashingEmbedder(64))
+    assert texts(knowledge) == ["Refund the old way."]
+    put(knowledge, "Refund the new way.", 1)
+    knowledge.activate("tenant-a", "policy", 1)
+    assert texts(knowledge) == ["Refund the new way."]
+
+
+def test_nothing_is_searched_without_a_tenant_or_a_category(knowledge):
+    put(knowledge, "Refund within five days.", 1, active=True)
+    assert knowledge.retrieve(" ", "refund", CATEGORY) == []
+    assert knowledge.retrieve("tenant-a", "refund", []) == []
+
+
+@pytest.mark.parametrize("payload", [None, {"tenant_id": "tenant-b"}, {"tenant_id": "tenant-a"}])
+def test_a_store_that_ignores_the_filters_still_leaks_nothing(payload):
+    class Careless:
+        def query_points(self, **_):
+            point = type("Point", (), {"payload": payload, "score": 0.9})
+            return type("Result", (), {"points": [point]})
+
+    careless = KnowledgeRetriever(Careless(), HashingEmbedder(8), "unit", 8)
+    assert careless.retrieve("tenant-a", "refund", CATEGORY) == []
+
+
+def test_a_reranker_sees_more_candidates_than_it_returns(knowledge, monkeypatch):
+    monkeypatch.setenv("RERANKER", "lexical")
+    ranked = KnowledgeRetriever.from_environment(HashingEmbedder(64))
+    for number in range(12):
+        put(knowledge, f"Refund rule {number} about parcels.", 1, active=True, source=f"s{number}")
+    put(knowledge, "Goodwill credit needs a team lead.", 1, active=True, source="credit")
+    found = ranked.retrieve("tenant-a", "who approves a goodwill credit", CATEGORY, limit=4)
+    assert len(found) == 4
+    assert found[0].source_id == "credit"

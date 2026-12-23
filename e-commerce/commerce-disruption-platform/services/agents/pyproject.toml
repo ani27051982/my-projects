@@ -2,10 +2,15 @@
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
-addopts = '--cov=app --cov-report=term-missing --cov-fail-under=90 -m "not ml"'
+addopts = '--cov=app --cov-report=term-missing --cov-fail-under=99 -m "not hub"'
 markers = [
-    "ml: real-model tests needing requirements-ml.txt and model downloads (run with -m ml)",
+    "hub: downloads real models from huggingface.co (run with -m hub)",
 ]
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.coverage.run]
+# Lines and branches of every file; nothing is left out.
+branch = true
 
 [tool.ruff]
 line-length = 100

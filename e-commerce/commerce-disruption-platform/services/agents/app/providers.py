@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from collections.abc import Callable
 from typing import Any, Protocol, TypeVar
 
@@ -34,6 +35,10 @@ DEFAULT_DIMENSIONS = {"openai": 1536, "huggingface": 384}
 
 class AIProviderError(RuntimeError):
     """Safe, provider-independent error for model and embedding failures."""
+
+
+class ModelAnswerError(AIProviderError):
+    """The model answered, but not in the required form."""
 
 
 class ProviderConfigurationError(AIProviderError):
@@ -61,35 +66,64 @@ def _provider_setting(name: str, allowed: tuple[str, ...]) -> str:
     return value
 
 
-def _openai_client() -> OpenAI:
+def _openai_client(base_url_setting: str = "LLM_BASE_URL", retries: int = 1) -> OpenAI:
+    """OpenAI itself, or the AI gateway at ``base_url_setting``, which adds the provider's key."""
     api_key = os.getenv("OPENAI_API_KEY", "").strip()
-    if not api_key:
+    base_url = os.getenv(base_url_setting, "").strip() or None
+    if not api_key and not base_url:
         raise ProviderConfigurationError("Model provider is not configured")
-    return OpenAI(api_key=api_key, timeout=_timeout(), max_retries=1)
+    return OpenAI(
+        api_key=api_key or "added-by-the-gateway",
+        base_url=base_url,
+        timeout=_timeout(),
+        max_retries=retries,
+    )
 
 
-def _vllm_client() -> OpenAI:
+def _vllm_client(retries: int = 1) -> OpenAI:
     base_url = os.getenv("VLLM_BASE_URL", "").strip()
     if not base_url:
         raise ProviderConfigurationError("VLLM_BASE_URL must be set when LLM_PROVIDER=vllm")
     # vLLM accepts any key unless it was started with --api-key; the client needs a value.
     api_key = os.getenv("VLLM_API_KEY", "").strip() or "not-required"
-    return OpenAI(api_key=api_key, base_url=base_url, timeout=_timeout(), max_retries=1)
+    return OpenAI(api_key=api_key, base_url=base_url, timeout=_timeout(), max_retries=retries)
+
+
+def system_message(system_prompt: str, response_type: type[BaseModel]) -> str:
+    """The instructions, followed by the JSON schema of the wanted answer."""
+    schema = json.dumps(response_type.model_json_schema())
+    return f"{system_prompt}\n\nReturn one JSON object matching this JSON Schema:\n{schema}"
 
 
 class OpenAIChatModel:
     """Structured output over any OpenAI-compatible chat endpoint (OpenAI or vLLM)."""
 
-    def __init__(self, client: Any, model: str, *, guided_json: bool = False) -> None:
+    def __init__(
+        self,
+        client: Any,
+        model: str,
+        *,
+        strict_schema: bool = False,
+        on_usage: Callable[[int], None] | None = None,
+    ) -> None:
         self._client = client
         self._model = model
-        self._guided_json = guided_json
+        self._strict_schema = strict_schema
+        self._on_usage = on_usage
 
     @property
     def model_name(self) -> str:
         return self._model
 
-    def generate(self, system_prompt: str, user_prompt: str, response_type: type[ModelT]) -> ModelT:
+    def generate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        response_type: type[ModelT],
+        *,
+        timeout: float | None = None,
+    ) -> ModelT:
+        """``timeout`` shortens the usual time limit of one call, and never extends it."""
         schema = response_type.model_json_schema()
         request: dict[str, Any] = {
             "model": self._model,
@@ -97,25 +131,32 @@ class OpenAIChatModel:
             "messages": [
                 {
                     "role": "system",
-                    "content": f"{system_prompt}\n\nReturn one JSON object matching this "
-                    f"JSON Schema:\n{json.dumps(schema)}",
+                    "content": system_message(system_prompt, response_type),
                 },
                 {"role": "user", "content": user_prompt},
             ],
         }
-        if self._guided_json:
+        if self._strict_schema:
             # vLLM constrains decoding to the schema; the prompt still carries it for the model.
-            request["extra_body"] = {"guided_json": schema}
+            request["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": response_type.__name__, "schema": schema},
+            }
         else:
             request["response_format"] = {"type": "json_object"}
+        if timeout is not None:
+            request["timeout"] = min(timeout, _timeout())
         try:
             response = self._client.chat.completions.create(**request)
+            usage = getattr(response, "usage", None)
+            if self._on_usage and usage:
+                self._on_usage(int(usage.total_tokens or 0))
             content = response.choices[0].message.content
             if not content:
-                raise AIProviderError("Model returned an empty response")
+                raise ModelAnswerError("Model returned an empty response")
             return response_type.model_validate_json(content)
         except ValidationError as error:
-            raise AIProviderError("Model response did not match the required schema") from error
+            raise ModelAnswerError("Model response did not match the required schema") from error
         except AIProviderError:
             raise
         except Exception as error:  # Provider exceptions vary; details stay out of API responses.
@@ -187,6 +228,19 @@ class HuggingFaceEmbedder:
             raise AIProviderError("Embedding provider request failed") from error
 
 
+def wait_until_ready(embedder: Embedder, seconds: float = 60.0) -> bool:
+    """The AI gateway may start after this service. Returns whether it answered in time."""
+    ends_at = time.monotonic() + seconds
+    while True:
+        try:
+            embedder.embed("Are you there?")
+            return True
+        except AIProviderError:
+            if time.monotonic() >= ends_at:
+                return False
+            time.sleep(1)
+
+
 def configured_embedding_dimension() -> int:
     """EMBEDDING_DIMENSION if set, otherwise the default of the selected embedding provider."""
     provider = _provider_setting("EMBEDDING_PROVIDER", EMBEDDING_PROVIDERS)
@@ -202,17 +256,31 @@ def configured_embedding_dimension() -> int:
     return value
 
 
-def build_language_model(provider: str | None = None) -> OpenAIChatModel:
-    """Build the chat model named by ``provider``, or selected by LLM_PROVIDER."""
+def build_language_model(
+    provider: str | None = None,
+    *,
+    model: str | None = None,
+    retries: int = 1,
+    on_usage: Callable[[int], None] | None = None,
+) -> OpenAIChatModel:
+    """Build the chat model named by ``provider``, or selected by LLM_PROVIDER.
+
+    ``model`` replaces LLM_MODEL, for example for the second model of a failover pair.
+    """
     if provider is None:
         provider = _provider_setting("LLM_PROVIDER", LLM_PROVIDERS)
     elif provider not in LLM_PROVIDERS:
         raise ProviderConfigurationError(f"LLM provider must be one of: {', '.join(LLM_PROVIDERS)}")
+    model = model or os.getenv("LLM_MODEL", "").strip()
     if provider == "vllm":
-        model = os.getenv("LLM_MODEL", "").strip() or DEFAULT_VLLM_MODEL
-        return OpenAIChatModel(_vllm_client(), model, guided_json=True)
-    model = os.getenv("LLM_MODEL", "").strip() or DEFAULT_OPENAI_CHAT_MODEL
-    return OpenAIChatModel(_openai_client(), model)
+        return OpenAIChatModel(
+            _vllm_client(retries),
+            model or DEFAULT_VLLM_MODEL,
+            strict_schema=True,
+            on_usage=on_usage,
+        )
+    client = _openai_client(retries=retries)
+    return OpenAIChatModel(client, model or DEFAULT_OPENAI_CHAT_MODEL, on_usage=on_usage)
 
 
 def build_embedder() -> Embedder:
@@ -226,22 +294,4 @@ def build_embedder() -> Embedder:
             device=os.getenv("EMBEDDING_DEVICE", "").strip() or "cpu",
         )
     model = os.getenv("EMBEDDING_MODEL", "").strip() or DEFAULT_OPENAI_EMBEDDING_MODEL
-    return OpenAIEmbedder(_openai_client(), model)
-
-
-class OpenAIAdapter:
-    """Backwards-compatible OpenAI adapter offering both chat and embeddings."""
-
-    def __init__(self) -> None:
-        client = _openai_client()
-        self._client = client
-        self._chat = OpenAIChatModel(client, os.getenv("LLM_MODEL", DEFAULT_OPENAI_CHAT_MODEL))
-        self._embedder = OpenAIEmbedder(
-            client, os.getenv("EMBEDDING_MODEL", DEFAULT_OPENAI_EMBEDDING_MODEL)
-        )
-
-    def generate(self, system_prompt: str, user_prompt: str, response_type: type[ModelT]) -> ModelT:
-        return self._chat.generate(system_prompt, user_prompt, response_type)
-
-    def embed(self, text: str) -> list[float]:
-        return self._embedder.embed(text)
+    return OpenAIEmbedder(_openai_client("EMBEDDING_BASE_URL"), model)

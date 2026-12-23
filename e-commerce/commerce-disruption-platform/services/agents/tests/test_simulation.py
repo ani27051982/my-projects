@@ -14,7 +14,6 @@ from app.simulation import DigitalTwin, SkuTwin, build_twin, simulate
 from tests.test_graph import ScriptedModel, run, sample_request
 
 ACTIONS = ["reroute_inventory", "split_shipment", "substitute_sku", "hold_for_review"]
-HEADERS = {"X-Service-Token": "unit-token"}
 
 
 def scope(**overrides) -> SimulationRequest:
@@ -180,22 +179,20 @@ def endpoint_body(**overrides):
     return body
 
 
-def test_simulation_endpoint_requires_service_token(monkeypatch):
-    monkeypatch.setenv("SERVICE_TOKEN", "unit-token")
+def test_simulation_endpoint_requires_a_signed_in_caller(signed_in, issuer):
     client = TestClient(app)
     assert client.post("/internal/v1/simulations", json=endpoint_body()).status_code == 401
-    wrong = {"X-Service-Token": "wrong"}
+    stranger = {"Authorization": f"Bearer {issuer.token(roles=())}"}
     assert (
-        client.post("/internal/v1/simulations", headers=wrong, json=endpoint_body()).status_code
-        == 401
+        client.post("/internal/v1/simulations", headers=stranger, json=endpoint_body()).status_code
+        == 403
     )
 
 
-def test_simulation_endpoint_returns_the_deterministic_result(monkeypatch):
-    monkeypatch.setenv("SERVICE_TOKEN", "unit-token")
+def test_simulation_endpoint_returns_the_deterministic_result(signed_in):
     response = TestClient(app).post(
         "/internal/v1/simulations",
-        headers=HEADERS,
+        headers=signed_in,
         json=endpoint_body(action_type="substitute_sku"),
     )
     assert response.status_code == 200
@@ -212,10 +209,9 @@ def test_simulation_endpoint_returns_the_deterministic_result(monkeypatch):
         {"tenant_id": ""},
     ],
 )
-def test_simulation_endpoint_validates_the_body(monkeypatch, overrides):
-    monkeypatch.setenv("SERVICE_TOKEN", "unit-token")
+def test_simulation_endpoint_validates_the_body(signed_in, overrides):
     response = TestClient(app).post(
-        "/internal/v1/simulations", headers=HEADERS, json=endpoint_body(**overrides)
+        "/internal/v1/simulations", headers=signed_in, json=endpoint_body(**overrides)
     )
     assert response.status_code == 422
 

@@ -6,9 +6,10 @@
 #   pip install -r requirements.txt -r requirements-ml.txt \
 #       --extra-index-url https://download.pytorch.org/whl/cpu
 # Used for: EMBEDDING_PROVIDER=huggingface (sentence-transformers), TRIAGE_PROVIDER=huggingface
-# (transformers zero-shot), RISK_MODEL_URI and app.training (mlflow), the SHAP cross-check (shap).
+# (transformers zero-shot), RISK_MODEL_URI and app.training (mlflow, peft), the SHAP cross-check (shap).
 torch>=2.6,<3
 transformers>=4.48,<6
 sentence-transformers>=3.4,<7
 shap>=0.46,<1
 mlflow>=3.1,<4
+peft>=0.17,<1

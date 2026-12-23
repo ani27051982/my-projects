@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -126,6 +126,15 @@ class AgentMessage(BaseModel):
     cited_chunk_ids: list[str] = Field(default_factory=list, max_length=20)
 
 
+class ToolRun(BaseModel):
+    """One model tool call with its exact inputs, so that the models can learn from outcomes."""
+
+    agent: AgentName
+    tool: Literal["risk_score", "forecast"]
+    features: dict[str, float]
+    result: dict[str, Any]
+
+
 class DisruptionAnalysis(BaseModel):
     """Public result returned to the Java case API."""
 
@@ -137,5 +146,6 @@ class DisruptionAnalysis(BaseModel):
     evidence: list[RetrievedEvidence]
     recommendations: list[RecoveryOption]
     conversation: list[AgentMessage] = Field(default_factory=list)
+    tool_runs: list[ToolRun] = Field(default_factory=list)
     model_calls: int = Field(default=0, ge=0)
     approval_required: Literal[True] = True

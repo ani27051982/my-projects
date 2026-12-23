@@ -2,6 +2,7 @@
 
 Every regeneration is a new version; old versions are kept with the fact sheet they were written from.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -33,23 +34,41 @@ class BriefingStore:
         self.max_tries = max_tries
 
     def ensure_indexes(self) -> None:
-        self.briefings.create_index([("briefing_id", ASCENDING), ("version", ASCENDING)], unique=True,
-                                    name="briefing_version_unique")
+        self.briefings.create_index(
+            [("briefing_id", ASCENDING), ("version", ASCENDING)], unique=True, name="briefing_version_unique"
+        )
         self.briefings.create_index([("shift_id", ASCENDING), ("version", DESCENDING)], name="shift_version")
 
     def latest_version(self, bid: str) -> int:
         doc = self.briefings.find_one({"briefing_id": bid}, sort=[("version", DESCENDING)])
         return int(doc["version"]) if doc else 0
 
-    def save(self, shift_id: str, audience: str, text: str, facts: dict[str, Any], grounded: bool,
-             template_fallback: bool, ungrounded: list[str] | None = None, attempts: int = 1) -> dict[str, Any]:
+    def save(
+        self,
+        shift_id: str,
+        audience: str,
+        text: str,
+        facts: dict[str, Any],
+        grounded: bool,
+        template_fallback: bool,
+        ungrounded: list[str] | None = None,
+        attempts: int = 1,
+    ) -> dict[str, Any]:
         """Insert the next version; a concurrent writer that took the same number makes us try the next one."""
         bid = briefing_id(shift_id, audience)
         for _ in range(self.max_tries):
             doc = {
-                "briefing_id": bid, "shift_id": shift_id, "audience": audience, "version": self.latest_version(bid) + 1,
-                "text": text, "facts": facts, "grounded": grounded, "template_fallback": template_fallback,
-                "ungrounded": ungrounded or [], "attempts": attempts, "created_at": datetime.now(UTC),
+                "briefing_id": bid,
+                "shift_id": shift_id,
+                "audience": audience,
+                "version": self.latest_version(bid) + 1,
+                "text": text,
+                "facts": facts,
+                "grounded": grounded,
+                "template_fallback": template_fallback,
+                "ungrounded": ungrounded or [],
+                "attempts": attempts,
+                "created_at": datetime.now(UTC),
             }
             try:
                 self.briefings.insert_one(doc)

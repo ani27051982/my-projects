@@ -1,5 +1,6 @@
 """MLflow logging to a local file store (an mlruns folder beside the git-ignored artifacts directory), or to the
 server named by MLFLOW_TRACKING_URI, and registration of a saved model bundle under an alias."""
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -36,9 +37,15 @@ def flatten(results: dict, prefix: str = "") -> dict[str, float]:
     return out
 
 
-def log_run(tracking_dir: str | Path, run_name: str, params: dict[str, Any], metrics: dict[str, float],
-            artifacts: list[str | Path] | None = None, tags: dict[str, str] | None = None,
-            experiment: str = "crewops-delay") -> str:
+def log_run(
+    tracking_dir: str | Path,
+    run_name: str,
+    params: dict[str, Any],
+    metrics: dict[str, float],
+    artifacts: list[str | Path] | None = None,
+    tags: dict[str, str] | None = None,
+    experiment: str = "crewops-delay",
+) -> str:
     configure(tracking_dir, experiment)
     import mlflow
 
@@ -64,9 +71,14 @@ def _transient(exc: BaseException) -> bool:
     return isinstance(exc, ConnectionError | TimeoutError) or "Connection" in name or "Timeout" in name
 
 
-def register_bundle(bundle_dir: str | Path, name: str = "delay-gnn", alias: str = "candidate",
-                    tracking_dir: str | Path | None = None, experiment: str = "crewops-delay",
-                    attempts: int = 3) -> dict[str, Any]:
+def register_bundle(
+    bundle_dir: str | Path,
+    name: str = "delay-gnn",
+    alias: str = "candidate",
+    tracking_dir: str | Path | None = None,
+    experiment: str = "crewops-delay",
+    attempts: int = 3,
+) -> dict[str, Any]:
     """Log the bundle folder as the artifacts of a new run, create a model version from it and point the alias
     at that version. MLFLOW_TRACKING_URI wins when set; otherwise the local file store at tracking_dir.
     Calls to a tracking server are retried on connection errors and timeouts."""
@@ -95,8 +107,9 @@ def register_bundle(bundle_dir: str | Path, name: str = "delay-gnn", alias: str 
 
     meta = json.loads((bundle / "bundle.json").read_text()).get("meta", {})
     version_tag = str(meta.get("version", "unversioned"))
-    retry = Retry(max_attempts=attempts, base_delay=1.0, max_delay=10.0, retry_on=(), retry_if=_transient,
-                  name="mlflow-register")
+    retry = Retry(
+        max_attempts=attempts, base_delay=1.0, max_delay=10.0, retry_on=(), retry_if=_transient, name="mlflow-register"
+    )
 
     def log_bundle() -> tuple[str, str]:
         with mlflow.start_run(run_name=f"register-{version_tag}") as run:
@@ -115,11 +128,20 @@ def register_bundle(bundle_dir: str | Path, name: str = "delay-gnn", alias: str 
                 raise
 
     retry.call(ensure_model)
-    version = retry.call(client.create_model_version, name, source=source, run_id=run_id,
-                         tags={"model_version": version_tag})
+    version = retry.call(
+        client.create_model_version, name, source=source, run_id=run_id, tags={"model_version": version_tag}
+    )
     retry.call(client.set_registered_model_alias, name, alias, version.version)
-    return {"name": name, "version": int(version.version), "alias": alias, "model_uri": f"models:/{name}@{alias}",
-            "run_id": run_id, "source": source, "model_version": version_tag, "tracking_uri": uri}
+    return {
+        "name": name,
+        "version": int(version.version),
+        "alias": alias,
+        "model_uri": f"models:/{name}@{alias}",
+        "run_id": run_id,
+        "source": source,
+        "model_version": version_tag,
+        "tracking_uri": uri,
+    }
 
 
 def configure_env() -> None:

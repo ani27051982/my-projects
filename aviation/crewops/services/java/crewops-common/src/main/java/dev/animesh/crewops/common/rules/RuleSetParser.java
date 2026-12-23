@@ -30,14 +30,25 @@ public final class RuleSetParser {
 
     /** The bundled copy of rules/part117.json. */
     public static RuleSet bundledDefault() {
-        try (InputStream in = RuleSetParser.class.getResourceAsStream(DEFAULT_RESOURCE)) {
-            if (in == null) {
-                throw new IllegalStateException("missing " + DEFAULT_RESOURCE);
-            }
-            return parse(MAPPER.readTree(in));
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        return read(RuleSetParser.class.getResourceAsStream(DEFAULT_RESOURCE), DEFAULT_RESOURCE);
+    }
+
+    /**
+     * Reads, closes and parses {@code in}; {@code in} is null when the resource {@code name} was not found.
+     * The bytes are read here rather than by Jackson, so a failed read or close surfaces as an
+     * UncheckedIOException naming the resource.
+     */
+    static RuleSet read(InputStream in, String name) {
+        if (in == null) {
+            throw new IllegalStateException("missing " + name);
         }
+        byte[] json;
+        try (InputStream stream = in) {
+            json = stream.readAllBytes();
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot read " + name, e);
+        }
+        return parse(MAPPER.readTree(json));
     }
 
     public static RuleSet parse(JsonNode root) {

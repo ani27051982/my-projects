@@ -6,6 +6,7 @@ minute), retry with back-off and full jitter on timeouts, transport errors, 429 
 and a bulkhead. While a source's circuit is open the poller skips it, counts the cycle as unavailable and
 carries on with the other source; the replay feed is never affected.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -76,28 +77,61 @@ def observation(raw: str, now: datetime) -> dict[str, Any] | None:
     if not fields["station"] or "day" not in fields:
         return None
     at = metar_time(fields["day"], fields["hour"], fields["minute"], now)
-    return {"station": fields["station"], "observed_at": at.isoformat(),
-            **{k: fields[k] for k in ("temp_c", "wind_kt", "gust_kt", "visibility_mi", "precip_in")},
-            "raw": raw.strip()}
+    return {
+        "station": fields["station"],
+        "observed_at": at.isoformat(),
+        **{k: fields[k] for k in ("temp_c", "wind_kt", "gust_kt", "visibility_mi", "precip_in")},
+        "raw": raw.strip(),
+    }
 
 
 class HttpFetcher:
     """httpx client behind rate limiter, retry, circuit breaker and bulkhead."""
 
-    def __init__(self, name: str, base_url: str, timeout: float = 10.0, metrics: Metrics | None = None,
-                 transport: httpx.BaseTransport | None = None, rate_per_min: float = 100.0, retries: int = 2,
-                 breaker: CircuitBreaker | None = None, sleep: Callable[[float], None] | None = None) -> None:
+    def __init__(
+        self,
+        name: str,
+        base_url: str,
+        timeout: float = 10.0,
+        metrics: Metrics | None = None,
+        transport: httpx.BaseTransport | None = None,
+        rate_per_min: float = 100.0,
+        retries: int = 2,
+        breaker: CircuitBreaker | None = None,
+        sleep: Callable[[float], None] | None = None,
+    ) -> None:
         self.name = name
-        self.http = httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout, transport=transport,
-                                 headers={"User-Agent": "crewops-ingest"})
+        self.http = httpx.Client(
+            base_url=base_url.rstrip("/"),
+            timeout=timeout,
+            transport=transport,
+            headers={"User-Agent": "crewops-ingest"},
+        )
         kwargs: dict[str, Any] = {"sleep": sleep} if sleep is not None else {}
-        self.limiter = RateLimiter(name, rate=rate_per_min / 60.0, burst=max(int(rate_per_min // 10), 1),
-                                   max_wait=timeout, metrics=metrics, **kwargs)
-        self.breaker = breaker or CircuitBreaker(name, failure_threshold=3, reset_timeout=60.0,
-                                                 failure_on=(TransientSourceError,), metrics=metrics)
-        self.guard = Policy(breaker=self.breaker, bulkhead=Bulkhead(name, max_concurrent=4, metrics=metrics),
-                            retry=Retry(max_attempts=retries + 1, base_delay=1.0, max_delay=20.0,
-                                        retry_on=(TransientSourceError,), name=name, metrics=metrics, **kwargs))
+        self.limiter = RateLimiter(
+            name,
+            rate=rate_per_min / 60.0,
+            burst=max(int(rate_per_min // 10), 1),
+            max_wait=timeout,
+            metrics=metrics,
+            **kwargs,
+        )
+        self.breaker = breaker or CircuitBreaker(
+            name, failure_threshold=3, reset_timeout=60.0, failure_on=(TransientSourceError,), metrics=metrics
+        )
+        self.guard = Policy(
+            breaker=self.breaker,
+            bulkhead=Bulkhead(name, max_concurrent=4, metrics=metrics),
+            retry=Retry(
+                max_attempts=retries + 1,
+                base_delay=1.0,
+                max_delay=20.0,
+                retry_on=(TransientSourceError,),
+                name=name,
+                metrics=metrics,
+                **kwargs,
+            ),
+        )
 
     @property
     def breakers(self) -> list[CircuitBreaker]:
@@ -127,8 +161,9 @@ class HttpFetcher:
 class AwcMetarFetcher(HttpFetcher):
     """Current METARs from the Aviation Weather Center Data API (GET /metar?ids=...&format=raw)."""
 
-    def __init__(self, base_url: str = AWC_URL, clock: Callable[[], datetime] = lambda: datetime.now(UTC),
-                 **kwargs: Any) -> None:
+    def __init__(
+        self, base_url: str = AWC_URL, clock: Callable[[], datetime] = lambda: datetime.now(UTC), **kwargs: Any
+    ) -> None:
         super().__init__("metar-source", base_url, **kwargs)
         self.clock = clock
 
@@ -155,8 +190,11 @@ class HttpNotamFetcher(HttpFetcher):
             raise SourceError("notam-source: expected a JSON list")
         out = []
         for item in items:
-            notam_id, station, text = (item.get("notam_id") or item.get("id"), item.get("station") or item.get("icao"),
-                                       item.get("text"))
+            notam_id, station, text = (
+                item.get("notam_id") or item.get("id"),
+                item.get("station") or item.get("icao"),
+                item.get("text"),
+            )
             if notam_id and station and text:
                 out.append({"notam_id": str(notam_id), "station": str(station), "text": str(text)})
         return out
@@ -166,8 +204,15 @@ class SourcePoller:
     """One poll cycle fetches every configured source and publishes what is new; a source that fails or whose
     circuit is open is reported as unavailable and skipped until the next cycle."""
 
-    def __init__(self, bus: Bus, stations: Iterable[str], weather: WeatherSource | None = None,
-                 notams: NotamSource | None = None, metrics: Metrics | None = None, remember: int = 5000) -> None:
+    def __init__(
+        self,
+        bus: Bus,
+        stations: Iterable[str],
+        weather: WeatherSource | None = None,
+        notams: NotamSource | None = None,
+        metrics: Metrics | None = None,
+        remember: int = 5000,
+    ) -> None:
         self.bus = bus
         self.stations = [s.strip().upper() for s in stations if s.strip()]
         self.weather = weather
@@ -218,9 +263,11 @@ class SourcePoller:
         def notam_key(item: dict[str, Any]) -> str:
             return f"notam:{item['notam_id']}"
 
-        self.last = {"polled_at": now,
-                     "weather": self._run("weather", self.weather, WX_TOPIC, wx_key),
-                     "notams": self._run("notam", self.notams, NOTAM_TOPIC, notam_key)}
+        self.last = {
+            "polled_at": now,
+            "weather": self._run("weather", self.weather, WX_TOPIC, wx_key),
+            "notams": self._run("notam", self.notams, NOTAM_TOPIC, notam_key),
+        }
         return self.last
 
     def run(self, stop: threading.Event, every_s: float) -> None:

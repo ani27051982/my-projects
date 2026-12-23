@@ -1,4 +1,5 @@
 """Settings from environment variables, with defaults that match Docker Compose."""
+
 # Author: Animesh Kumar Dubey
 import os
 import re
@@ -34,7 +35,9 @@ def _env(name: str, default: str) -> str:
 class Settings:
     kafka_bootstrap: str = field(default_factory=lambda: _env("KAFKA_BOOTSTRAP", "localhost:9092"))
     redis_url: str = field(default_factory=lambda: _env("REDIS_URL", "redis://localhost:6379/0"))
-    postgres_dsn: str = field(default_factory=lambda: _env("POSTGRES_DSN", "postgresql://crewops:crewops@localhost:5432/crewops"))
+    postgres_dsn: str = field(
+        default_factory=lambda: _env("POSTGRES_DSN", "postgresql://crewops:crewops@localhost:5432/crewops")
+    )
     mongo_url: str = field(default_factory=lambda: _env("MONGO_URL", "mongodb://localhost:27017/crewops"))
     lake_uri: str = field(default_factory=lambda: _env("LAKE_URI", "/tmp/crewops-lake"))
     model_uri: str = field(default_factory=lambda: _env("MODEL_URI", ""))

@@ -1,4 +1,5 @@
 """A small event bus: Kafka in production, an in-memory bus in tests and local runs."""
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -75,10 +76,18 @@ def bus_from_env() -> Bus:
     return MemoryBus()
 
 
-def consume_forever(bootstrap: str, group: str, topics: list[str], handle: Callable[[str, dict[str, Any]], None],
-                    dlq: KafkaBus | None = None, stop: Callable[[], bool] = lambda: False,
-                    retry_on: tuple[type[BaseException], ...] = (), pause_s: float = 2.0, commit: bool = True,
-                    offset_reset: str = "earliest") -> None:  # pragma: no cover
+def consume_forever(
+    bootstrap: str,
+    group: str,
+    topics: list[str],
+    handle: Callable[[str, dict[str, Any]], None],
+    dlq: KafkaBus | None = None,
+    stop: Callable[[], bool] = lambda: False,
+    retry_on: tuple[type[BaseException], ...] = (),
+    pause_s: float = 2.0,
+    commit: bool = True,
+    offset_reset: str = "earliest",
+) -> None:  # pragma: no cover
     """Consume with manual commits (after the handler returns); a message that fails goes to <topic>.dlq with the
     error. A failure listed in `retry_on` (a dependency that is down, such as an open circuit) is not
     dead-lettered: the message is read again after a pause. Each message is handled under its event_id as the
@@ -89,8 +98,14 @@ def consume_forever(bootstrap: str, group: str, topics: list[str], handle: Calla
 
     from crewops.common.logs import correlation
 
-    consumer = Consumer({"bootstrap.servers": bootstrap, "group.id": group, "enable.auto.commit": False,
-                         "auto.offset.reset": offset_reset})
+    consumer = Consumer(
+        {
+            "bootstrap.servers": bootstrap,
+            "group.id": group,
+            "enable.auto.commit": False,
+            "auto.offset.reset": offset_reset,
+        }
+    )
     consumer.subscribe(topics)
     try:
         while not stop():

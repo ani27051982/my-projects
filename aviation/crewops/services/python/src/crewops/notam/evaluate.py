@@ -1,4 +1,5 @@
 """Field-level evaluation of a NOTAM backend over the labelled set, with the review rate."""
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -13,8 +14,17 @@ from crewops.notam.llm import ChatBackend, LlmError, StandInLlm
 from crewops.notam.service import NotamParser
 from crewops.notam.validator import NotamValidator
 
-FIELDS = ("airport", "type", "runway", "taxiway", "start", "end", "end_estimated", "capacity_effect",
-          "capacity_reduction_pct")
+FIELDS = (
+    "airport",
+    "type",
+    "runway",
+    "taxiway",
+    "start",
+    "end",
+    "end_estimated",
+    "capacity_effect",
+    "capacity_reduction_pct",
+)
 F1_GATE = 0.90
 STAND_IN_NOTE = (
     "Deterministic regular-expression rules run over synthetic NOTAMs made by crewops.data.notam_gen, whose "
@@ -38,8 +48,9 @@ def _norm(field: str, value: Any) -> Any:
     return value
 
 
-def evaluate(examples: list[Example], backend: ChatBackend, prompt_version: str = "notam-v1",
-             confidence_min: float = 0.8) -> dict[str, Any]:
+def evaluate(
+    examples: list[Example], backend: ChatBackend, prompt_version: str = "notam-v1", confidence_min: float = 0.8
+) -> dict[str, Any]:
     parser = NotamParser(backend, prompt_version)
     validator = NotamValidator(confidence_min)
     correct = dict.fromkeys(FIELDS, 0)

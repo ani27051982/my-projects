@@ -10,6 +10,7 @@ falls back to this process's memory, a lock that cannot be taken in Redis become
 (so a Redis outage never stops plans from being made), and failed writes and releases are logged (the lock
 expires by itself after 90 seconds).
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -98,8 +99,17 @@ class SolveStats:
 
 
 class SolveWorker:
-    def __init__(self, provider: RosterProvider, bus: Bus, redis: Any = None, metrics: Metrics | None = None,
-                 max_plans: int = 3, workers: int = 8, allow_cancel: bool = True, paths: int | None = None) -> None:
+    def __init__(
+        self,
+        provider: RosterProvider,
+        bus: Bus,
+        redis: Any = None,
+        metrics: Metrics | None = None,
+        max_plans: int = 3,
+        workers: int = 8,
+        allow_cancel: bool = True,
+        paths: int | None = None,
+    ) -> None:
         self.provider = provider
         self.bus = bus
         self.metrics = metrics or Metrics("recovery-solver")
@@ -198,8 +208,9 @@ class SolveWorker:
         elif left <= 0.05:
             result = RankResult("TIMEOUT_NO_PLAN", False, [], 0.0, [])
         else:
-            ranker = PlanRanker(compiled, compiler, event["scenario_id"], self.max_plans, self.allow_cancel,
-                                self.workers)
+            ranker = PlanRanker(
+                compiled, compiler, event["scenario_id"], self.max_plans, self.allow_cancel, self.workers
+            )
             result = ranker.rank(left)
             stats.model = result.stats.get("model", {})
         stats.solve_seconds = result.solve_seconds
@@ -207,6 +218,11 @@ class SolveWorker:
         stats.status = result.status
         self.last, self.last_result = stats, result
         self.metrics.observe("solve", stats.total_seconds)
-        return {"scenario_id": event["scenario_id"], "status": result.status,
-                "proven_optimal": result.proven_optimal, "solve_seconds": round(stats.total_seconds, 3),
-                "binding_rules": result.binding_rules, "options": [p.to_option() for p in result.plans]}
+        return {
+            "scenario_id": event["scenario_id"],
+            "status": result.status,
+            "proven_optimal": result.proven_optimal,
+            "solve_seconds": round(stats.total_seconds, 3),
+            "binding_rules": result.binding_rules,
+            "options": [p.to_option() for p in result.plans],
+        }

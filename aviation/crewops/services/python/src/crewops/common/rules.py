@@ -3,6 +3,7 @@
 This is the Python half of the two independent legality checks; the Java LegalityGuard is the
 other. Both must give the same verdict on every case in rules/fixtures.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -147,11 +148,14 @@ class RuleSet:
             code = rule["code"]
             if kind == "fdp_max_table" and proposed.fdp_hours > self.fdp_limit(proposed) + 1e-9:
                 verdict.violations.append(
-                    Violation(code, f"FDP {proposed.fdp_hours:.2f} h over {self.fdp_limit(proposed):.2f} h"))
+                    Violation(code, f"FDP {proposed.fdp_hours:.2f} h over {self.fdp_limit(proposed):.2f} h")
+                )
             elif kind == "flight_time_max_table" and proposed.flight_hours > self.flight_time_limit(proposed) + 1e-9:
                 verdict.violations.append(
-                    Violation(code, f"flight time {proposed.flight_hours:.2f} h over "
-                                    f"{self.flight_time_limit(proposed):.2f} h"))
+                    Violation(
+                        code, f"flight time {proposed.flight_hours:.2f} h over {self.flight_time_limit(proposed):.2f} h"
+                    )
+                )
             elif kind == "min_rest":
                 before = [d for d in history if d.report < proposed.report]
                 if before:
@@ -167,10 +171,18 @@ class RuleSet:
                 total = sum(getattr(d, attr) for d in window)
                 if total > rule["max_hours"] + 1e-9:
                     verdict.violations.append(
-                        Violation(code, f"{total:.2f} h in {rule['window_hours']} h over {rule['max_hours']} h"))
+                        Violation(code, f"{total:.2f} h in {rule['window_hours']} h over {rule['max_hours']} h")
+                    )
         return verdict
 
 
 def legs_from_json(items: list[dict[str, str]]) -> list[Leg]:
-    return [Leg(datetime.fromisoformat(i["dep"]), datetime.fromisoformat(i["arr"]), bool(i.get("deadhead", False)),
-                i.get("leg_id", "")) for i in items]
+    return [
+        Leg(
+            datetime.fromisoformat(i["dep"]),
+            datetime.fromisoformat(i["arr"]),
+            bool(i.get("deadhead", False)),
+            i.get("leg_id", ""),
+        )
+        for i in items
+    ]

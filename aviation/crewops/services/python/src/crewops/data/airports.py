@@ -1,4 +1,5 @@
 """Airport facts from the airportsdata package (MIT licence)."""
+
 # Author: Animesh Kumar Dubey
 from functools import cache
 from zoneinfo import ZoneInfo

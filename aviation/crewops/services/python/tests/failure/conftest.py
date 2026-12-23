@@ -8,6 +8,7 @@ TOXIPROXY_IMAGE picks the image (default shopify/toxiproxy:2.1.4 from Docker Hub
 ghcr.io/shopify/toxiproxy:2.13.0). The API used here (proxies, toxics, enable/disable, reset) is the same in
 both. No Docker, or an image that cannot be pulled, skips these tests with the reason.
 """
+
 from __future__ import annotations
 
 import os
@@ -40,8 +41,9 @@ class Toxiproxy:
         self.ports = ports  # proxy name -> port on this machine
 
     def create(self, name: str, upstream: str) -> None:
-        self.http.post("/proxies", json={"name": name, "listen": f"0.0.0.0:{PORTS[name]}", "upstream": upstream,
-                                         "enabled": True}).raise_for_status()
+        self.http.post(
+            "/proxies", json={"name": name, "listen": f"0.0.0.0:{PORTS[name]}", "upstream": upstream, "enabled": True}
+        ).raise_for_status()
 
     def address(self, name: str) -> tuple[str, int]:
         return self.host, self.ports[name]
@@ -49,11 +51,13 @@ class Toxiproxy:
     def set_enabled(self, name: str, enabled: bool) -> None:
         self.http.post(f"/proxies/{name}", json={"enabled": enabled}).raise_for_status()
 
-    def add_toxic(self, proxy: str, toxic: str, kind: str, attributes: dict[str, Any],
-                  stream: str = "downstream") -> None:
-        self.http.post(f"/proxies/{proxy}/toxics", json={"name": toxic, "type": kind, "stream": stream,
-                                                          "toxicity": 1.0, "attributes": attributes}
-                       ).raise_for_status()
+    def add_toxic(
+        self, proxy: str, toxic: str, kind: str, attributes: dict[str, Any], stream: str = "downstream"
+    ) -> None:
+        self.http.post(
+            f"/proxies/{proxy}/toxics",
+            json={"name": toxic, "type": kind, "stream": stream, "toxicity": 1.0, "attributes": attributes},
+        ).raise_for_status()
 
     def remove_toxic(self, proxy: str, toxic: str) -> None:
         self.http.delete(f"/proxies/{proxy}/toxics/{toxic}").raise_for_status()
@@ -92,9 +96,12 @@ def _llm_stand_in_server() -> tuple[Any, int, list[dict[str, Any]]]:
         seen.append(body)
         content = backend.complete(body["messages"], body.get("response_format"))
         message = {"role": "assistant", "content": content}
-        return {"id": f"chatcmpl-{len(seen)}", "model": body["model"],
-                "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
-                "usage": {"prompt_tokens": 120, "completion_tokens": 60}}
+        return {
+            "id": f"chatcmpl-{len(seen)}",
+            "model": body["model"],
+            "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
+            "usage": {"prompt_tokens": 120, "completion_tokens": 60},
+        }
 
     port = _free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=port, log_level="warning"))
@@ -142,12 +149,24 @@ def rig() -> Iterator[Rig]:
     started: list[DockerContainer] = []
     server, llm_port, seen = _llm_stand_in_server()
     try:
-        redis = (DockerContainer("redis:7-alpine").with_network(network).with_network_aliases("redis")
-                 .waiting_for(LogMessageWaitStrategy("Ready to accept connections")))
-        mongo = (DockerContainer("mongo:8").with_network(network).with_network_aliases("mongo")
-                 .waiting_for(LogMessageWaitStrategy("Waiting for connections")))
-        proxy = (DockerContainer(image).with_network(network).with_exposed_ports(API_PORT, *PORTS.values())
-                 .with_kwargs(extra_hosts={"host.docker.internal": "host-gateway"}))
+        redis = (
+            DockerContainer("redis:7-alpine")
+            .with_network(network)
+            .with_network_aliases("redis")
+            .waiting_for(LogMessageWaitStrategy("Ready to accept connections"))
+        )
+        mongo = (
+            DockerContainer("mongo:8")
+            .with_network(network)
+            .with_network_aliases("mongo")
+            .waiting_for(LogMessageWaitStrategy("Waiting for connections"))
+        )
+        proxy = (
+            DockerContainer(image)
+            .with_network(network)
+            .with_exposed_ports(API_PORT, *PORTS.values())
+            .with_kwargs(extra_hosts={"host.docker.internal": "host-gateway"})
+        )
         for container in (redis, mongo, proxy):
             container.start()
             started.append(container)

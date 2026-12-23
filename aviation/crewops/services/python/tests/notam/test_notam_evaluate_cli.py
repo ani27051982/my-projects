@@ -49,3 +49,26 @@ def test_write_creates_folders(tmp_path):
     path = write({"a": 1}, tmp_path / "x" / "y.json")
     assert json.loads(path.read_text()) == {"a": 1}
     assert write_jsonl(generate(2), tmp_path / "z" / "n.jsonl").exists()
+
+
+def test_an_unreadable_time_counts_as_a_wrong_window_not_a_crash():
+    class GarbledTimes:
+        """The stand-in's answer with the start time replaced by text that is not a date."""
+
+        model_id = "garbled-times"
+
+        def __init__(self):
+            self.inner = StandInLlm()
+
+        def complete(self, messages, json_schema=None):
+            doc = json.loads(self.inner.complete(messages, json_schema))
+            doc["start"] = "sometime next week"
+            return json.dumps(doc)
+
+    examples = generate(6, seed=5)
+    good = evaluate(examples, StandInLlm())
+    bad = evaluate(examples, GarbledTimes())
+    assert good["field_accuracy"]["start"] == 1.0
+    assert bad["field_accuracy"]["start"] == 0.0
+    assert bad["field_accuracy"]["airport"] == good["field_accuracy"]["airport"]
+    assert bad["review_rate"] == 1.0 and bad["backend_failures"] == 0

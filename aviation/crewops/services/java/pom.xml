@@ -34,7 +34,7 @@
     <jqwik.version>1.10.2</jqwik.version>
     <springdoc.version>3.3.0</springdoc.version>
     <jacoco.version>0.8.16</jacoco.version>
-    <jacoco.minimum.line>0.90</jacoco.minimum.line>
+    <jacoco.minimum.line>0.99</jacoco.minimum.line>
     <spring-cloud.version>2026.0.1</spring-cloud.version>
     <resilience4j.version>2.4.0</resilience4j.version>
     <otel-logback-appender.version>2.34.0-alpha</otel-logback-appender.version>

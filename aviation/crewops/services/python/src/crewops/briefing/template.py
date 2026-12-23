@@ -1,5 +1,6 @@
 """Plain template briefing, filled only from the fact sheet. Used by the stand-in backend and as the
 fallback whenever a model's draft fails the grounding check."""
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -33,8 +34,10 @@ def render(facts: FactSheet, audience: str = "dispatcher") -> str:
         lines.append(f"Crews at risk{threshold}: {len(facts.risks)}.")
         for r in facts.risks[:TOP_RISKS]:
             flights = f" (flights {', '.join(r.flights)})" if r.flights else ""
-            lines.append(f"- Crew {r.crew_id}: {RISK_WORDS.get(r.type, r.type)} risk {fmt_pct(r.probability)} "
-                         f"on pairing {r.pairing_id}{flights}.")
+            lines.append(
+                f"- Crew {r.crew_id}: {RISK_WORDS.get(r.type, r.type)} risk {fmt_pct(r.probability)} "
+                f"on pairing {r.pairing_id}{flights}."
+            )
     else:
         lines.append("No crew is above the risk threshold.")
     if facts.options:
@@ -49,8 +52,10 @@ def render(facts: FactSheet, audience: str = "dispatcher") -> str:
         lines.append(f"Recovery plan status {facts.plan_status}.")
     for n in facts.notams:
         where = f"{n.station} runway {n.runway}" if n.runway else n.station
-        lines.append(f"- NOTAM {n.notam_id}: {where} {EFFECT_WORDS.get(n.capacity_effect, n.capacity_effect)} "
-                     f"from {fmt_time(n.start)} to {fmt_time(n.end)}.")
+        lines.append(
+            f"- NOTAM {n.notam_id}: {where} {EFFECT_WORDS.get(n.capacity_effect, n.capacity_effect)} "
+            f"from {fmt_time(n.start)} to {fmt_time(n.end)}."
+        )
     for w in facts.weather:
         parts = []
         if w.wind_kt is not None:

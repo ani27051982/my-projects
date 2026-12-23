@@ -57,7 +57,7 @@ export default defineConfig({
       include: ['src/**/*.{ts,tsx}'],
       exclude: ['src/main.tsx', 'src/vite-env.d.ts', 'src/api/types.ts', 'src/map/usOutline.ts', 'src/map/airports.ts'],
       reporter: ['text', 'json-summary', 'lcov', 'html'],
-      thresholds: { lines: 90 },
+      thresholds: { lines: 99 },
     },
   },
 });

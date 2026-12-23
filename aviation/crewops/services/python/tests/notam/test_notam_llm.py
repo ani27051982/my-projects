@@ -24,8 +24,11 @@ from crewops.notam.schema import llm_json_schema
 
 
 def chat_answer(content: str) -> dict:
-    return {"id": "x", "object": "chat.completion", "choices": [{"index": 0, "message": {"role": "assistant",
-                                                                                     "content": content}}]}
+    return {
+        "id": "x",
+        "object": "chat.completion",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": content}}],
+    }
 
 
 def test_parse_json_variants():
@@ -96,8 +99,9 @@ def test_client_retries_5xx_timeouts_and_bad_bodies_then_succeeds():
         return httpx.Response(200, json=chat_answer("fine"))
 
     sleeps = []
-    client = LlmClient("http://fake/v1", "m", retries=4, transport=httpx.MockTransport(handler), sleep=sleeps.append,
-                       jitter="none")
+    client = LlmClient(
+        "http://fake/v1", "m", retries=4, transport=httpx.MockTransport(handler), sleep=sleeps.append, jitter="none"
+    )
     assert client.complete([]) == "fine"
     assert sleeps == [0.5, 1.0, 2.0, 4.0]
 
@@ -186,3 +190,16 @@ def test_real_qwen_reads_a_runway_closure():  # pragma: no cover - CI only
     backend = TransformersLlm()
     answer = complete_json(backend, prompts.notam_messages(RWY, "notam-v1"), llm_json_schema(), attempts=3)
     assert answer["airport"] == "KJFK"
+
+
+def test_a_single_attempt_works_without_a_telemetry_call():
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.content)["model"])
+        return httpx.Response(200, json=chat_answer("direct"))
+
+    client = mock_client(handler)
+    assert client._attempt([{"role": "user", "content": "hi"}], None) == "direct"
+    assert seen == ["qwen"]
+    client.close()

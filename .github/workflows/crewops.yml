@@ -1,5 +1,5 @@
 # Author: Animesh Kumar Dubey
-# CI for aviation/crewops: Java (5 modules) and Python tests with 90% line-coverage gates and live badges,
+# CI for aviation/crewops: Java (5 modules, 99% each) and Python (99%) tests with line-coverage gates and live badges,
 # the React console's tests, build and npm audit, the Helm chart linted, rendered and installed in a kind
 # cluster, Terraform checks for AWS, Azure and GCP (format and validate only: nothing is created in any cloud),
 # every container image built, listed (Syft SBOMs) and scanned (Grype; never pushed), the source tree's Maven,
@@ -40,7 +40,7 @@ env:
 
 jobs:
   java:
-    name: Java services (gateway, ops API, roster, notifications), tests and 90% coverage
+    name: Java services (gateway, ops API, roster, notifications), tests and 99% coverage
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -64,13 +64,13 @@ jobs:
             sleep $((attempt * 20))
           done
           exit 1
-      - name: Coverage gate (90%) and a badge per module
+      - name: Coverage gate (99% per module) and a badge per module
         run: |
           status=0
           for module in crewops-common roster-service crew-ops-api notification-service api-gateway; do
             python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py" \
               --report "$module/target/site/jacoco/jacoco.xml" --name "crewops-java--$module" \
-              --label "$module coverage" --out "$GITHUB_WORKSPACE/.coverage-badges" || status=1
+              --label "$module coverage" --fail-under 99 --out "$GITHUB_WORKSPACE/.coverage-badges" || status=1
           done
           exit $status
       - name: Publish coverage badges (and crewops-java, the lowest module)
@@ -82,7 +82,7 @@ jobs:
           BADGE_GROUP_LABEL: java coverage (lowest module)
 
   python:
-    name: Python services and ML, tests and 90% coverage
+    name: Python services and ML, tests and 99% coverage
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -108,11 +108,11 @@ jobs:
           ruff format --check --line-length 120 ../../tests/e2e ../../tests/chaos ../../deploy/security
           ruff check --line-length 120 --select E,F,I,B,UP ../../tests/e2e ../../tests/chaos ../../deploy/security
       # Testcontainers starts real Kafka, PostgreSQL, Redis and MongoDB for the integration tests.
-      - run: pytest -m "not real_llm" --cov=crewops --cov-report=xml:coverage.xml --cov-report=term
-      - name: Coverage gate (90%) and badge
+      - run: pytest -m "not real_llm" --cov=crewops --cov-report=xml:coverage.xml --cov-report=term --cov-fail-under=99
+      - name: Coverage gate (99%) and badge
         run: >-
           python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py"
-          --report coverage.xml --name crewops-python
+          --report coverage.xml --name crewops-python --fail-under 99
           --label "python coverage" --out "$GITHUB_WORKSPACE/.coverage-badges"
       - name: Publish coverage badge
         working-directory: ${{ github.workspace }}
@@ -181,7 +181,7 @@ jobs:
         run: pytest -m real_llm --no-cov -q
 
   frontend:
-    name: React console, lint, tests, 90% coverage and build
+    name: React console, lint, tests, 99% coverage and build
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -204,7 +204,7 @@ jobs:
       - name: Coverage gate (90%) and badge
         run: >-
           python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py"
-          --report coverage/coverage-summary.json --name crewops-frontend
+          --report coverage/coverage-summary.json --name crewops-frontend --fail-under 99
           --label "frontend coverage" --out "$GITHUB_WORKSPACE/.coverage-badges"
       - name: Publish coverage badge
         working-directory: ${{ github.workspace }}

@@ -1,4 +1,5 @@
 """Tests for the Monte Carlo risk engine, the baseline and clustering."""
+
 # Author: Animesh Kumar Dubey
 from datetime import date
 
@@ -20,8 +21,9 @@ def test_run_scores_every_crew_and_emits_contract_items(engine, storm_day, forec
     assert len(run.crews) == len(engine.world.duties_on(run.day))
     assert all(0 <= c.p_breach <= 1 and 0 <= c.p_missed <= 1 for c in run.crews)
     assert run.items and run.clusters
-    contracts.validate("risk.items.v1", envelope({"run_id": run.run_id, "threshold": run.threshold,
-                                                  "items": run.items}))
+    contracts.validate(
+        "risk.items.v1", envelope({"run_id": run.run_id, "threshold": run.threshold, "items": run.items})
+    )
     hot = {i["crew_id"] for i in run.items}
     assert hot == {c for crews in run.clusters.values() for c in crews}
     assert all(i["probability"] >= run.threshold for i in run.items)
@@ -65,9 +67,13 @@ def _share(engine, storm_day):
 def test_horizon_choice_and_fallback(engine, storm_day):
     table = engine.table(storm_day.service_date)
     leg = table.leg_ids[0]
-    q = pd.DataFrame([{"leg_id": leg, "horizon_min": 120, "p10": 1.0, "p50": 2.0, "p90": 3.0},
-                      {"leg_id": leg, "horizon_min": 360, "p10": 7.0, "p50": 8.0, "p90": 9.0},
-                      {"leg_id": "unknown", "horizon_min": 120, "p10": 0.0, "p50": 0.0, "p90": 0.0}])
+    q = pd.DataFrame(
+        [
+            {"leg_id": leg, "horizon_min": 120, "p10": 1.0, "p50": 2.0, "p90": 3.0},
+            {"leg_id": leg, "horizon_min": 360, "p10": 7.0, "p50": 8.0, "p90": 9.0},
+            {"leg_id": "unknown", "horizon_min": 120, "p10": 0.0, "p50": 0.0, "p90": 0.0},
+        ]
+    )
     near = table.sched_dep[0] - 60 * 60
     far = table.sched_dep[0] - 5 * 3600
     assert eng.pick_quantiles(q, table, near)[1][0] == 2.0
@@ -97,10 +103,12 @@ def test_no_block_noise_option(risk_world, storm_day, forecast):
 def test_clusters_merge_crews_that_share_legs(engine, storm_day):
     table = engine.table(storm_day.service_date)
     a, b = table.leg_ids[0], table.leg_ids[1]
-    risks = [eng.CrewRisk("C1", "P1", "ATL", (a,), 0.9, 0.0, {}, a),
-             eng.CrewRisk("C2", "P1", "ATL", (a, b), 0.1, 0.5, {}, b),
-             eng.CrewRisk("C3", "P2", "ORD", (b,), 0.8, 0.0, {}, b),
-             eng.CrewRisk("C4", "P3", "ATL", (b,), 0.1, 0.1, {}, b)]
+    risks = [
+        eng.CrewRisk("C1", "P1", "ATL", (a,), 0.9, 0.0, {}, a),
+        eng.CrewRisk("C2", "P1", "ATL", (a, b), 0.1, 0.5, {}, b),
+        eng.CrewRisk("C3", "P2", "ORD", (b,), 0.8, 0.0, {}, b),
+        eng.CrewRisk("C4", "P3", "ATL", (b,), 0.1, 0.1, {}, b),
+    ]
     out = assign_clusters(risks, 0.3, table, 3, date(2026, 6, 2))
     assert set(out) == {"C1", "C2", "C3"}
     assert out["C1"] == out["C2"] != out["C3"]

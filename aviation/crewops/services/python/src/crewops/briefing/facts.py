@@ -1,5 +1,6 @@
 """The fact sheet: the only thing a briefing may be written from. Built from structured events alone
 (risk items, recovery options, parsed NOTAMs, weather), never from free text."""
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -109,29 +110,60 @@ class FactSheet(BaseModel):
         return _utc(value)
 
     @staticmethod
-    def build(shift_id: str, risk_event: dict[str, Any] | None = None, options_event: dict[str, Any] | None = None,
-              notam_events: Iterable[dict[str, Any]] = (), weather_events: Iterable[dict[str, Any]] = (),
-              now: datetime | None = None) -> FactSheet:
+    def build(
+        shift_id: str,
+        risk_event: dict[str, Any] | None = None,
+        options_event: dict[str, Any] | None = None,
+        notam_events: Iterable[dict[str, Any]] = (),
+        weather_events: Iterable[dict[str, Any]] = (),
+        now: datetime | None = None,
+    ) -> FactSheet:
         """From risk.items.v1, recovery.options.v1, notam.parsed.v1 and wx.observation.v1 payloads."""
-        risks = [RiskFact.model_validate({k: i[k] for k in ("crew_id", "type", "probability", "pairing_id")}
-                                         | {"leg_ids": i.get("leg_ids", [])})
-                 for i in (risk_event or {}).get("items", [])]
+        risks = [
+            RiskFact.model_validate(
+                {k: i[k] for k in ("crew_id", "type", "probability", "pairing_id")} | {"leg_ids": i.get("leg_ids", [])}
+            )
+            for i in (risk_event or {}).get("items", [])
+        ]
         risks.sort(key=lambda r: -r.probability)
-        options = [OptionFact.model_validate({k: o.get(k) for k in ("option_id", "rank", "cost", "robustness",
-                                                                    "crews_changed", "changes")})
-                   for o in (options_event or {}).get("options", [])]
+        options = [
+            OptionFact.model_validate(
+                {k: o.get(k) for k in ("option_id", "rank", "cost", "robustness", "crews_changed", "changes")}
+            )
+            for o in (options_event or {}).get("options", [])
+        ]
         options.sort(key=lambda o: o.rank)
-        notams = [NotamFact(notam_id=n["notam_id"], station=n["station"], runway=n.get("runway"),
-                            start=datetime.fromisoformat(n["closure_start"]),
-                            end=datetime.fromisoformat(n["closure_end"]), capacity_effect=n["capacity_effect"])
-                  for n in notam_events]
-        weather = [WeatherFact(station=w["station"], observed_at=datetime.fromisoformat(w["observed_at"]),
-                               wind_kt=w.get("wind_kt"), gust_kt=w.get("gust_kt"), visibility_mi=w.get("visibility_mi"))
-                   for w in weather_events]
-        return FactSheet(shift_id=shift_id, generated_at=now or datetime.now(UTC),
-                         risk_threshold=(risk_event or {}).get("threshold"),
-                         plan_status=(options_event or {}).get("status"),
-                         risks=risks, options=options, notams=notams, weather=weather)
+        notams = [
+            NotamFact(
+                notam_id=n["notam_id"],
+                station=n["station"],
+                runway=n.get("runway"),
+                start=datetime.fromisoformat(n["closure_start"]),
+                end=datetime.fromisoformat(n["closure_end"]),
+                capacity_effect=n["capacity_effect"],
+            )
+            for n in notam_events
+        ]
+        weather = [
+            WeatherFact(
+                station=w["station"],
+                observed_at=datetime.fromisoformat(w["observed_at"]),
+                wind_kt=w.get("wind_kt"),
+                gust_kt=w.get("gust_kt"),
+                visibility_mi=w.get("visibility_mi"),
+            )
+            for w in weather_events
+        ]
+        return FactSheet(
+            shift_id=shift_id,
+            generated_at=now or datetime.now(UTC),
+            risk_threshold=(risk_event or {}).get("threshold"),
+            plan_status=(options_event or {}).get("status"),
+            risks=risks,
+            options=options,
+            notams=notams,
+            weather=weather,
+        )
 
     # Grounding vocabulary -------------------------------------------------------------------------
     def allowed_tokens(self) -> set[str]:
@@ -154,9 +186,19 @@ class FactSheet(BaseModel):
                 allowed.add(str(int(value)))
 
         def add_time(value: datetime) -> None:
-            allowed.update({f"{value:%H:%M}Z", f"{value:%H%M}Z", f"{value:%H:%M}", f"{value:%H%M}", str(value.day),
-                            f"{value:%d}", f"{value:%Y-%m-%d}", value.isoformat(),
-                            value.isoformat().replace("+00:00", "Z")})
+            allowed.update(
+                {
+                    f"{value:%H:%M}Z",
+                    f"{value:%H%M}Z",
+                    f"{value:%H:%M}",
+                    f"{value:%H%M}",
+                    str(value.day),
+                    f"{value:%d}",
+                    f"{value:%Y-%m-%d}",
+                    value.isoformat(),
+                    value.isoformat().replace("+00:00", "Z"),
+                }
+            )
 
         add_text(self.shift_id)
         add_time(self.generated_at)

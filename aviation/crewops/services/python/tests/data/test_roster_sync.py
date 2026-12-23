@@ -1,5 +1,6 @@
 # Author: Animesh Kumar Dubey
 """roster.changed.v1 applied to the crew world the risk engine and the solver plan with."""
+
 from __future__ import annotations
 
 import copy
@@ -39,11 +40,14 @@ def _two_flyers(world):
 
 def test_reserve_and_swap(world):
     pid, other_pid, crew, other, reserve = _two_flyers(world)
-    assert rsy.apply_change(world, {"type": "SWAP", "crew_id": crew, "pairing_id": pid, "other_crew_id": other,
-                                    "other_pairing_id": other_pid}) == {crew, other}
+    assert rsy.apply_change(
+        world,
+        {"type": "SWAP", "crew_id": crew, "pairing_id": pid, "other_crew_id": other, "other_pairing_id": other_pid},
+    ) == {crew, other}
     assert world.crew_on(pid)[cr.CAPTAIN] == other and world.crew_on(other_pid)[cr.CAPTAIN] == crew
-    assert rsy.apply_change(world, {"type": "RESERVE", "crew_id": other, "pairing_id": pid,
-                                    "other_crew_id": reserve}) == {other, reserve}
+    assert rsy.apply_change(
+        world, {"type": "RESERVE", "crew_id": other, "pairing_id": pid, "other_crew_id": reserve}
+    ) == {other, reserve}
     assert world.crew_on(pid)[cr.CAPTAIN] == reserve and pid not in world.rosters[other]
     with pytest.raises(ValueError, match="does not hold"):
         rsy.apply_change(world, {"type": "RESERVE", "crew_id": other, "pairing_id": pid, "other_crew_id": reserve})
@@ -77,13 +81,25 @@ def test_sync_applies_each_option_once_and_drops_cached_specs(world):
     engine = Engine(world)
     sync = rsy.RosterSync(engine)
     assert rsy.engine_lock(engine) is sync.lock
-    event = envelope({"option_id": "opt-1", "roster_version": 2, "crew_ids": [crew, reserve],
-                      "changes": [{"type": "RESERVE", "crew_id": crew, "pairing_id": pid, "other_crew_id": reserve}]})
+    event = envelope(
+        {
+            "option_id": "opt-1",
+            "roster_version": 2,
+            "crew_ids": [crew, reserve],
+            "changes": [{"type": "RESERVE", "crew_id": crew, "pairing_id": pid, "other_crew_id": reserve}],
+        }
+    )
     assert sync.handle("roster.changed.v1", event) == {crew, reserve}
     assert engine._specs == {} and sync.status() == {"roster_version": 2, "options_applied": 1}
     assert sync.handle("roster.changed.v1", event) == set()  # redelivered: nothing to do
-    bad = envelope({"option_id": "opt-2", "roster_version": 3, "crew_ids": [crew],
-                    "changes": [{"type": "RESERVE", "crew_id": crew, "pairing_id": pid, "other_crew_id": reserve}]})
+    bad = envelope(
+        {
+            "option_id": "opt-2",
+            "roster_version": 3,
+            "crew_ids": [crew],
+            "changes": [{"type": "RESERVE", "crew_id": crew, "pairing_id": pid, "other_crew_id": reserve}],
+        }
+    )
     engine._specs["again"] = 1
     with pytest.raises(ValueError):
         sync.handle("roster.changed.v1", bad)
@@ -100,9 +116,39 @@ def test_risk_engine_sees_the_new_roster(world):
     before = {s.crew_id for s in engine.specs(day)}
     ref = next(r for r in world.duties_on(day))
     reserve = world.reserves(base=world.crews[ref.crew_id].base, rank=world.crews[ref.crew_id].rank)[0]
-    rsy.RosterSync(engine).handle("roster.changed.v1", envelope({
-        "option_id": "opt-r", "roster_version": 2, "crew_ids": [ref.crew_id, reserve],
-        "changes": [{"type": "RESERVE", "crew_id": ref.crew_id, "pairing_id": ref.pairing_id,
-                     "other_crew_id": reserve}]}))
+    rsy.RosterSync(engine).handle(
+        "roster.changed.v1",
+        envelope(
+            {
+                "option_id": "opt-r",
+                "roster_version": 2,
+                "crew_ids": [ref.crew_id, reserve],
+                "changes": [
+                    {"type": "RESERVE", "crew_id": ref.crew_id, "pairing_id": ref.pairing_id, "other_crew_id": reserve}
+                ],
+            }
+        ),
+    )
     after = {s.crew_id for s in engine.specs(day)}
     assert reserve in after and reserve not in before
+
+
+def test_sync_works_for_an_engine_without_cached_specs(world):
+    class Bare:
+        def __init__(self, world):
+            self.world = world
+
+    pid, _, crew, _, reserve = _two_flyers(world)
+    engine = Bare(world)
+    sync = rsy.RosterSync(engine)
+    event = envelope(
+        {
+            "option_id": "opt-bare",
+            "roster_version": 5,
+            "crew_ids": [crew, reserve],
+            "changes": [{"type": "RESERVE", "crew_id": crew, "pairing_id": pid, "other_crew_id": reserve}],
+        }
+    )
+    assert sync.handle("roster.changed.v1", event) == {crew, reserve}
+    assert not hasattr(engine, "_specs") and sync.status() == {"roster_version": 5, "options_applied": 1}
+    assert reserve in engine.world.crew_on(pid).values()

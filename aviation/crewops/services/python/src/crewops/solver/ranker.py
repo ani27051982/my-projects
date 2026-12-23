@@ -6,6 +6,7 @@ a plan that failed would be dropped and counted (none should, because the compil
 legal choices). Robustness is the share of Monte Carlo delay paths in which no crew in the plan
 breaks a rule or misses a connection.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -35,9 +36,15 @@ class Plan:
     solution: Solution
 
     def to_option(self) -> dict[str, Any]:
-        return {"option_id": self.option_id, "rank": self.rank, "cost": round(float(self.cost), 2),
-                "robustness": round(float(self.robustness), 4), "crews_changed": self.crews_changed,
-                "changes": self.changes, "explanation": self.explanation}
+        return {
+            "option_id": self.option_id,
+            "rank": self.rank,
+            "cost": round(float(self.cost), 2),
+            "robustness": round(float(self.robustness), 4),
+            "crews_changed": self.crews_changed,
+            "changes": self.changes,
+            "explanation": self.explanation,
+        }
 
 
 @dataclass
@@ -55,15 +62,23 @@ def _flight(leg_id: str) -> str:
 
 
 class PlanRanker:
-    def __init__(self, compiled: Compiled, compiler: RuleCompiler, scenario_id: str = "scenario",
-                 max_plans: int = 3, allow_cancel: bool = True, workers: int = 8) -> None:
+    def __init__(
+        self,
+        compiled: Compiled,
+        compiler: RuleCompiler,
+        scenario_id: str = "scenario",
+        max_plans: int = 3,
+        allow_cancel: bool = True,
+        workers: int = 8,
+    ) -> None:
         self.compiled = compiled
         self.compiler = compiler
         self.scenario_id = scenario_id
         self.max_plans = max_plans
         self.model = RecoveryModel(compiled, allow_cancel=allow_cancel, workers=workers)
-        self._keep = {(o.crew_id, o.pairing_id): o for o in compiled.options
-                      if o.move == "KEEP" and o.variant == "FULL"}
+        self._keep = {
+            (o.crew_id, o.pairing_id): o for o in compiled.options if o.move == "KEEP" and o.variant == "FULL"
+        }
 
     # Verification --------------------------------------------------------------------------------
     def verify(self, sol: Solution) -> list[tuple[str, list[str]]]:
@@ -75,8 +90,9 @@ class PlanRanker:
             o = chosen.get(crew)
             plans = []
             if o is not None:
-                plans = self.compiler.schedule_for(c.pairings[o.pairing_id], c.variant(o.pairing_id, o.variant),
-                                                   o.deadhead_leg)
+                plans = self.compiler.schedule_for(
+                    c.pairings[o.pairing_id], c.variant(o.pairing_id, o.variant), o.deadhead_leg
+                )
             codes = self.compiler.check_schedule(crew, plans, scope)
             if codes:
                 failures.append((crew, codes))
@@ -104,8 +120,15 @@ class PlanRanker:
                     pair = frozenset({orig, o.crew_id})
                     if pair not in seen_swaps:
                         seen_swaps.add(pair)
-                        out.append({"type": "SWAP", "crew_id": orig, "pairing_id": pid, "other_crew_id": o.crew_id,
-                                    "other_pairing_id": c.own_pairing[o.crew_id]})
+                        out.append(
+                            {
+                                "type": "SWAP",
+                                "crew_id": orig,
+                                "pairing_id": pid,
+                                "other_crew_id": o.crew_id,
+                                "other_pairing_id": c.own_pairing[o.crew_id],
+                            }
+                        )
                 if o.deadhead_leg:
                     out.append({"type": "DEADHEAD", "crew_id": o.crew_id, "leg_id": o.deadhead_leg, "pairing_id": pid})
         return out
@@ -128,8 +151,12 @@ class PlanRanker:
     def binding(self, changes: list[dict[str, Any]]) -> list[str]:
         codes: set[str] = set()
         moved = {(ch.get("crew_id"), ch.get("pairing_id")) for ch in changes if ch["type"] in ("RESERVE", "SWAP")}
-        moved |= {(orig, ch["pairing_id"]) for ch in changes if ch["type"] == "CANCEL"
-                  for orig in self.compiled.pairings[ch["pairing_id"]].original.values()}
+        moved |= {
+            (orig, ch["pairing_id"])
+            for ch in changes
+            if ch["type"] == "CANCEL"
+            for orig in self.compiled.pairings[ch["pairing_id"]].original.values()
+        }
         for crew, pid in moved:
             codes.update(self.compiled.original_codes.get(crew, []))
             keep = self._keep.get((crew, pid))
@@ -143,14 +170,20 @@ class PlanRanker:
         for ch in changes:
             kind = ch["type"]
             if kind == "RESERVE":
-                parts.append(f"Reserve {ch['other_crew_id']} takes pairing {ch['pairing_id']} from {ch['crew_id']}"
-                             f"{self.reason(ch['crew_id'], ch['pairing_id'])}.")
+                parts.append(
+                    f"Reserve {ch['other_crew_id']} takes pairing {ch['pairing_id']} from {ch['crew_id']}"
+                    f"{self.reason(ch['crew_id'], ch['pairing_id'])}."
+                )
             elif kind == "SWAP":
-                parts.append(f"{ch['crew_id']} and {ch['other_crew_id']} swap pairings {ch['pairing_id']} and "
-                             f"{ch['other_pairing_id']}{self.reason(ch['crew_id'], ch['pairing_id'])}.")
+                parts.append(
+                    f"{ch['crew_id']} and {ch['other_crew_id']} swap pairings {ch['pairing_id']} and "
+                    f"{ch['other_pairing_id']}{self.reason(ch['crew_id'], ch['pairing_id'])}."
+                )
             elif kind == "DEADHEAD":
-                parts.append(f"{ch['crew_id']} rides {_flight(ch['leg_id'])} as a passenger to reach the start of "
-                             f"{ch['pairing_id']}.")
+                parts.append(
+                    f"{ch['crew_id']} rides {_flight(ch['leg_id'])} as a passenger to reach the start of "
+                    f"{ch['pairing_id']}."
+                )
             else:
                 cancels.setdefault(ch["pairing_id"], []).append(_flight(ch["leg_id"]))
         for pid, flights in cancels.items():
@@ -171,8 +204,10 @@ class PlanRanker:
             parts.insert(0, "No change: every affected crew stays legal on its pairing at the forecast delays.")
         n = self.compiled.n_paths
         if n:
-            parts.append(f"Robustness {robustness:.2f}: in {robustness:.0%} of {n:,} delay paths no crew in this plan "
-                         "breaks a duty rule or misses a connection.")
+            parts.append(
+                f"Robustness {robustness:.2f}: in {robustness:.0%} of {n:,} delay paths no crew in this plan "
+                "breaks a duty rule or misses a connection."
+            )
         return " ".join(parts)
 
     # Ranking -------------------------------------------------------------------------------------
@@ -207,9 +242,19 @@ class PlanRanker:
                 continue
             changes = self.changes(sol)
             robust = self.robustness(sol)
-            plans.append(Plan(f"{self.scenario_id}-opt{len(plans) + 1}", len(plans) + 1, sol.objective, robust,
-                              len({x for ch in changes for x in (ch.get("crew_id"), ch.get("other_crew_id")) if x}),
-                              changes, self.explain(sol, changes, robust), self.binding(changes), sol))
+            plans.append(
+                Plan(
+                    f"{self.scenario_id}-opt{len(plans) + 1}",
+                    len(plans) + 1,
+                    sol.objective,
+                    robust,
+                    len({x for ch in changes for x in (ch.get("crew_id"), ch.get("other_crew_id")) if x}),
+                    changes,
+                    self.explain(sol, changes, robust),
+                    self.binding(changes),
+                    sol,
+                )
+            )
         elapsed = time.perf_counter() - started
         if plans and first is not None:
             status = "OPTIMAL" if first.status == "OPTIMAL" else "FEASIBLE"

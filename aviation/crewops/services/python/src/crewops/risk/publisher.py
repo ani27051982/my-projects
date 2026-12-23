@@ -6,6 +6,7 @@ A run that missed its time budget publishes nothing: the previous board stays an
 Redis sits behind a circuit breaker: when the board cannot be written (Redis down, or the circuit open) the
 event still goes out on the bus, the previous board stays, and it is reported stale until a write succeeds.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -41,8 +42,15 @@ def jittered(ttl_s: int, rng: random.Random) -> int:
 
 
 class RiskPublisher:
-    def __init__(self, bus: Bus, redis: RedisLike | None = None, metrics: Metrics | None = None,
-                 ttl_s: int = BOARD_TTL_S, budget_s: float = BUDGET_S, seed: int | None = None) -> None:
+    def __init__(
+        self,
+        bus: Bus,
+        redis: RedisLike | None = None,
+        metrics: Metrics | None = None,
+        ttl_s: int = BOARD_TTL_S,
+        budget_s: float = BUDGET_S,
+        seed: int | None = None,
+    ) -> None:
         self.bus = bus
         self.metrics = metrics or Metrics("risk-engine")
         self.redis = guard_redis(redis, self.metrics, name="redis-risk-board")
@@ -57,8 +65,9 @@ class RiskPublisher:
             self.metrics.set("board_stale", 1)
             self.metrics.count(TOPIC, "over_budget")
             return None
-        event = self.bus.publish(TOPIC, run.run_id, {"run_id": run.run_id, "threshold": run.threshold,
-                                                     "items": run.items})
+        event = self.bus.publish(
+            TOPIC, run.run_id, {"run_id": run.run_id, "threshold": run.threshold, "items": run.items}
+        )
         written = self._write_board(run) if self.redis is not None else True
         self.stale = not written
         self.metrics.set("board_stale", 0 if written else 1)

@@ -36,8 +36,11 @@ def test_template_is_always_grounded(facts, audience):
 
 
 def test_template_covers_empty_and_status_only_sheets():
-    sheet = FactSheet.build("S1", options_event={"scenario_id": "s", "status": "NO_LEGAL_PLAN", "options": []},
-                            now=datetime(2026, 12, 23, 6, 0))
+    sheet = FactSheet.build(
+        "S1",
+        options_event={"scenario_id": "s", "status": "NO_LEGAL_PLAN", "options": []},
+        now=datetime(2026, 12, 23, 6, 0),
+    )
     text = render(sheet)
     assert "No crew is above the risk threshold." in text and "NO_LEGAL_PLAN" in text
     assert GroundingCheck().check(text, sheet).grounded
@@ -45,22 +48,27 @@ def test_template_covers_empty_and_status_only_sheets():
         render(sheet, "passengers")
 
 
-@pytest.mark.parametrize("invented", [
-    "Crew CR0042 has a 55% chance of a breach.",      # a number not in the facts
-    "Runway closed until 21:00Z.",                    # a time not in the facts
-    "Flight AA999 is affected.",                      # a flight number not in the facts
-    "Divert to LAX.",                                 # an airport not in the facts
-    "Crew CR9999 replaces CR0042.",                   # a crew id not in the facts
-    "Leg AA123-LAX is late.",                         # a known flight with an invented airport
-])
+@pytest.mark.parametrize(
+    "invented",
+    [
+        "Crew CR0042 has a 55% chance of a breach.",  # a number not in the facts
+        "Runway closed until 21:00Z.",  # a time not in the facts
+        "Flight AA999 is affected.",  # a flight number not in the facts
+        "Divert to LAX.",  # an airport not in the facts
+        "Crew CR9999 replaces CR0042.",  # a crew id not in the facts
+        "Leg AA123-LAX is late.",  # a known flight with an invented airport
+    ],
+)
 def test_invented_facts_fail(facts, invented):
     result = GroundingCheck().check(invented, facts)
     assert not result.grounded and result.ungrounded
 
 
 def test_grounded_free_text_passes(facts):
-    text = ("Dispatch: CR0077 61% missed connection on P-1002; option opt-1 (rank 1) swaps CR0042 with CR0091. "
-            "JFK RWY 04L/22R reduced from 14:00Z to 20:00Z, KJFK wind 22 kt gusting 35 kt. ILS and ATC normal. "
-            "Flight AA123-JFK and B61234 noted.")
+    text = (
+        "Dispatch: CR0077 61% missed connection on P-1002; option opt-1 (rank 1) swaps CR0042 with CR0091. "
+        "JFK RWY 04L/22R reduced from 14:00Z to 20:00Z, KJFK wind 22 kt gusting 35 kt. ILS and ATC normal. "
+        "Flight AA123-JFK and B61234 noted."
+    )
     result = GroundingCheck().check(text, facts)
     assert result.grounded, result.ungrounded

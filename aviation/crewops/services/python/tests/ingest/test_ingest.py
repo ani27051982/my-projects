@@ -1,4 +1,5 @@
 """Tests for the METAR codec, the replay feed and the ingest app."""
+
 # Author: Animesh Kumar Dubey
 import time
 from datetime import UTC, datetime
@@ -23,8 +24,13 @@ def day():
     return sim.actual, ns.observations(sim.weather, seed=1)
 
 
-@given(temp=st.floats(-30, 45), wind=st.floats(0, 60), gust=st.one_of(st.none(), st.floats(10, 80)),
-       vis=st.floats(0.25, 10), precip=st.floats(0, 2))
+@given(
+    temp=st.floats(-30, 45),
+    wind=st.floats(0, 60),
+    gust=st.one_of(st.none(), st.floats(10, 80)),
+    vis=st.floats(0.25, 10),
+    precip=st.floats(0, 2),
+)
 @settings(max_examples=100, deadline=None)
 def test_metar_round_trip(temp, wind, gust, vis, precip):
     at = datetime(2026, 6, 2, 15, 51, tzinfo=UTC)
@@ -159,3 +165,29 @@ def test_replayed_legs_are_the_ones_the_crews_fly():
     flown = {leg for p in world.pairings.values() for leg in p.leg_ids}
     replayed = set(legs["leg_id"])
     assert replayed <= set(world.legs["leg_id"]) and len(replayed & flown) > 0.9 * len(replayed)
+
+
+def test_stop_from_a_subscriber_ends_the_run_before_the_next_event(day):
+    events = timeline(day[0].head(3))
+    bus = MemoryBus()
+    r = Replayer(bus, events, speed=0)
+    bus.subscribe(events[0].topic, lambda event: r.stop())
+    assert r.run() == 1
+    assert r.status()["state"] == "STOPPED" and r.status()["offset"] == 1
+    assert r.run() == 1 and r.offset == 2  # a new run resumes from where it stopped
+
+
+def test_service_stop_without_a_replay_or_a_thread():
+    from crewops.ingest.service import ReplayService
+
+    svc = ReplayService(MemoryBus(), source=lambda req: (pd.DataFrame(), None))
+    assert svc.stop() == {"state": "IDLE", "offset": 0, "total": 0}
+    svc.replayer = Replayer(MemoryBus(), [], speed=0)  # a replayer that was never started on a thread
+    assert svc.stop()["state"] == "IDLE" and svc.replayer._stop.is_set()
+
+
+def test_metar_without_visibility_or_weather_has_neither_group():
+    at = datetime(2026, 6, 2, 15, 51, tzinfo=UTC)
+    raw = metar.encode("KDEN", at, temp_c=20.0, wind_kt=12.0)
+    assert raw == "KDEN 021551Z AUTO 27012KT 20/16 A2992"
+    assert metar.decode(raw)["visibility_mi"] is None and not metar.decode(raw)["thunderstorm"]

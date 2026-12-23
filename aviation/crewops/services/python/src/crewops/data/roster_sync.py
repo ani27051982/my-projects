@@ -9,6 +9,7 @@ Each replica reads roster.changed.v1 in a consumer group of its own from the sta
 replica replays every approved change onto the freshly built world. Changes are applied under the engine's lock
 (risk runs and solves take the same lock), once per option id.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -56,8 +57,9 @@ def apply_change(world: CrewWorld, change: dict[str, Any]) -> set[str]:
         return {str(crew), str(other)}
     if kind == "CANCEL":
         pairing, leg = world.pairings[str(pid)], str(change.get("leg_id"))
-        kept = [(tuple(x for x in duty if x != leg), day) for duty, day in zip(pairing.duties, pairing.dates,
-                                                                               strict=True)]
+        kept = [
+            (tuple(x for x in duty if x != leg), day) for duty, day in zip(pairing.duties, pairing.dates, strict=True)
+        ]
         kept = [(duty, day) for duty, day in kept if duty]
         pairing.duties, pairing.dates = [d for d, _ in kept], [day for _, day in kept]
         return set(world.crew_on(str(pid)).values())
@@ -103,8 +105,9 @@ class RosterSync:
                     specs.clear()
             self.applied.add(option)
             self.roster_version = int(event["roster_version"])
-        log.info("roster version %s applied to the world: option %s, crews %s", self.roster_version, option,
-                 sorted(touched))
+        log.info(
+            "roster version %s applied to the world: option %s, crews %s", self.roster_version, option, sorted(touched)
+        )
         return touched
 
     def status(self) -> dict[str, Any]:

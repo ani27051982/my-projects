@@ -1,4 +1,5 @@
 """DelayGNN, the baselines, conformal calibration and model bundles."""
+
 # Author: Animesh Kumar Dubey
 import numpy as np
 import pandas as pd
@@ -23,8 +24,9 @@ def test_pinball_loss_matches_hand_value():
 def test_gnn_outputs_ordered_quantiles_and_learns(tiny_ds):
     torch.manual_seed(0)
     graph = tiny_ds.graphs("train")[0]
-    model = DelayGNN(GNNConfig(leg_dim=graph["leg"].x.shape[1], ah_dim=graph["airport_hour"].x_seq.shape[2],
-                               hidden=16, heads=2))
+    model = DelayGNN(
+        GNNConfig(leg_dim=graph["leg"].x.shape[1], ah_dim=graph["airport_hour"].x_seq.shape[2], hidden=16, heads=2)
+    )
     out = model(graph)
     assert out.shape == (graph["leg"].num_nodes, 3)
     assert (out[:, 0] <= out[:, 1]).all() and (out[:, 1] <= out[:, 2]).all()

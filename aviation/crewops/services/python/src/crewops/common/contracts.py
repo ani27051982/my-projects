@@ -1,4 +1,5 @@
 """Validates event payloads against the JSON Schemas in contracts/events."""
+
 # Author: Animesh Kumar Dubey
 import json
 from functools import cache

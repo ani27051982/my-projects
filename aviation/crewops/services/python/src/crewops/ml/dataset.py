@@ -1,5 +1,6 @@
 """Builds the time-split dataset: leak-free feature rows for every leg and horizon, the airport-hour table, and
 graphs per service day. Normalisation statistics come from the training months only."""
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -39,9 +40,15 @@ def _months(frame: pd.DataFrame) -> pd.Series:
     return pd.to_datetime(frame["service_date"].astype(str)).dt.month
 
 
-def build_dataset(legs: pd.DataFrame, weather: pd.DataFrame | None, splits: dict[str, list[int]] | None = None,
-                  horizons: tuple[int, ...] = HORIZONS, seq_len: int = 6, train_fraction: float = 1.0,
-                  seed: int = 0) -> Dataset:
+def build_dataset(
+    legs: pd.DataFrame,
+    weather: pd.DataFrame | None,
+    splits: dict[str, list[int]] | None = None,
+    horizons: tuple[int, ...] = HORIZONS,
+    seq_len: int = 6,
+    train_fraction: float = 1.0,
+    seed: int = 0,
+) -> Dataset:
     """Feature rows split by service month; with train_fraction < 1 whole training days are sampled."""
     splits = splits or SPLITS_2013
     missing = [s for s in SPLIT_NAMES if s not in splits]
@@ -59,8 +66,9 @@ def build_dataset(legs: pd.DataFrame, weather: pd.DataFrame | None, splits: dict
         keep_n = max(1, int(round(len(train_days_all) * train_fraction)))
         keep = set(rng.choice(train_days_all, size=keep_n, replace=False))
         frames["train"] = frames["train"][frames["train"]["service_date"].astype(str).isin(keep)].reset_index(drop=True)
-    table = encoder.airport_hours(legs, weather, float(frame["t_min"].min()) - 60 * (seq_len + 1),
-                                  float(frame["t_min"].max()))
+    table = encoder.airport_hours(
+        legs, weather, float(frame["t_min"].min()) - 60 * (seq_len + 1), float(frame["t_min"].max())
+    )
     train = frames["train"]
     encoder.fit(train, table.window(float(train["t_min"].min()), float(train["t_min"].max())))
     meta = {

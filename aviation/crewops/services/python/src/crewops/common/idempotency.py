@@ -12,6 +12,7 @@ Answers live in this process and, when a Redis client is given, in Redis (`idem:
 so another replica replays them too. Redis sits behind its circuit breaker: when it is down the store degrades
 to this process's memory instead of failing the request.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -63,8 +64,15 @@ def fingerprint(body: Any) -> str:
 
 
 class IdempotencyStore:
-    def __init__(self, scope: str, redis: Any = None, ttl_s: int = TTL_S, metrics: Metrics | None = None,
-                 clock: Callable[[], float] = time.time, max_entries: int = 10_000) -> None:
+    def __init__(
+        self,
+        scope: str,
+        redis: Any = None,
+        ttl_s: int = TTL_S,
+        metrics: Metrics | None = None,
+        clock: Callable[[], float] = time.time,
+        max_entries: int = 10_000,
+    ) -> None:
         self.scope = scope
         self.redis = guard_redis(redis, metrics, name=f"redis-idem-{scope}")
         self.ttl_s = ttl_s

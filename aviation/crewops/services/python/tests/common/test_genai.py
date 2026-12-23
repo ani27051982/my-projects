@@ -1,5 +1,6 @@
 # Author: Animesh Kumar Dubey
 """OpenTelemetry GenAI semantic conventions on LLM calls: attribute names, the pinned version, error types."""
+
 from __future__ import annotations
 
 import contextlib
@@ -16,8 +17,11 @@ from crewops.notam.schema import llm_json_schema
 
 
 def answer(content: str = '{"ok": true}', usage: bool = True) -> httpx.Response:
-    body = {"id": "chatcmpl-7", "model": "qwen2.5-7b-instruct",
-            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": content}}]}
+    body = {
+        "id": "chatcmpl-7",
+        "model": "qwen2.5-7b-instruct",
+        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": content}}],
+    }
     if usage:
         body["usage"] = {"prompt_tokens": 321, "completion_tokens": 45}
     return httpx.Response(200, json=body)
@@ -48,14 +52,25 @@ class FakeTracer:
 
 
 def client(handler, tracer=None, **kwargs) -> LlmClient:
-    return LlmClient("http://vllm:8000/v1", "qwen2.5-7b-instruct", transport=httpx.MockTransport(handler),
-                     sleep=lambda s: None, telemetry=genai.GenAiTelemetry("vllm", tracer), **kwargs)
+    return LlmClient(
+        "http://vllm:8000/v1",
+        "qwen2.5-7b-instruct",
+        transport=httpx.MockTransport(handler),
+        sleep=lambda s: None,
+        telemetry=genai.GenAiTelemetry("vllm", tracer),
+        **kwargs,
+    )
 
 
 def test_request_attributes_drop_unknowns_and_pin_the_version():
     attrs = genai.request_attributes("chat", "m", "vllm", temperature=0, max_tokens=None)
-    assert attrs == {"gen_ai.operation.name": "chat", "gen_ai.provider.name": "vllm", "gen_ai.request.model": "m",
-                     "gen_ai.request.temperature": 0, genai.VERSION_ATTRIBUTE: genai.GENAI_SEMCONV_VERSION}
+    assert attrs == {
+        "gen_ai.operation.name": "chat",
+        "gen_ai.provider.name": "vllm",
+        "gen_ai.request.model": "m",
+        "gen_ai.request.temperature": 0,
+        genai.VERSION_ATTRIBUTE: genai.GENAI_SEMCONV_VERSION,
+    }
     assert genai.SCHEMA_URL.endswith(genai.GENAI_SEMCONV_VERSION)
 
 
@@ -79,7 +94,8 @@ def test_successful_call_records_request_response_and_usage_on_the_span():
     assert a["crewops.genai.semconv_version"] == genai.GENAI_SEMCONV_VERSION and a["crewops.llm.attempts"] == 1
     assert "error.type" not in a and span.status is None
     assert llm.telemetry.last.attributes == {k: v for k, v in a.items() if k != "crewops.llm.attempts"} | {
-        "crewops.llm.attempts": 1}
+        "crewops.llm.attempts": 1
+    }
 
 
 def test_text_output_and_missing_usage_are_left_out():

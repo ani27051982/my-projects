@@ -1,6 +1,7 @@
 """DelayGNN: GATv2 message passing over rotations, peers and airport-hours, a GRU over each airport's recent
 hours, and non-crossing quantile heads trained with pinball loss. One model serves every horizon: the horizon
 is an input feature of each leg node."""
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -43,14 +44,20 @@ class DelayGNN(nn.Module):
         self.convs = nn.ModuleList()
         self.norms = nn.ModuleList()
         for _ in range(cfg.layers):
-            self.convs.append(HeteroConv({
-                ROTATION: GATv2Conv(h, h // heads, heads=heads, edge_dim=1, add_self_loops=False),
-                PEER: GATv2Conv(h, h // heads, heads=heads, edge_dim=1, add_self_loops=False),
-                INFORMS: GATv2Conv((h, h), h // heads, heads=heads, edge_dim=1, add_self_loops=False),
-            }, aggr="sum"))
+            self.convs.append(
+                HeteroConv(
+                    {
+                        ROTATION: GATv2Conv(h, h // heads, heads=heads, edge_dim=1, add_self_loops=False),
+                        PEER: GATv2Conv(h, h // heads, heads=heads, edge_dim=1, add_self_loops=False),
+                        INFORMS: GATv2Conv((h, h), h // heads, heads=heads, edge_dim=1, add_self_loops=False),
+                    },
+                    aggr="sum",
+                )
+            )
             self.norms.append(nn.LayerNorm(h))
-        self.head = nn.Sequential(nn.Linear(h + cfg.leg_dim, h), nn.ReLU(), nn.Dropout(cfg.dropout),
-                                  nn.Linear(h, len(QUANTILES)))
+        self.head = nn.Sequential(
+            nn.Linear(h + cfg.leg_dim, h), nn.ReLU(), nn.Dropout(cfg.dropout), nn.Linear(h, len(QUANTILES))
+        )
 
     def forward(self, data: HeteroData) -> torch.Tensor:
         """[legs, 3] of p10, p50, p90 in minutes; p10 <= p50 <= p90 by construction."""

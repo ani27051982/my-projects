@@ -18,6 +18,7 @@ graph snapshot to the lake and announces it on network.snapshot.v1.
     SNAPSHOT_EVERY=15m (30s, 5m, seconds; 0 = off)  HORIZON_HOURS=6  LAKE_URI  ENCODER_PATH
     SIM_SEED=7  SIM_SEED_STATE=1 (default when KAFKA_BOOTSTRAP is unset)
 """
+
 from __future__ import annotations
 
 import json
@@ -80,9 +81,16 @@ def _utc(value: datetime | str | pd.Timestamp) -> pd.Timestamp:
 class GraphBuilder:
     """One snapshot per call to `build`; thread-safe against events arriving while it builds."""
 
-    def __init__(self, bus: Bus, lake_dir: str | Path, horizon_hours: float = 6.0,
-                 encoder: FeatureEncoder | None = None, metrics: Metrics | None = None,
-                 clock: Callable[[], datetime] = lambda: datetime.now(UTC), seq_len: int = SEQ_LEN) -> None:
+    def __init__(
+        self,
+        bus: Bus,
+        lake_dir: str | Path,
+        horizon_hours: float = 6.0,
+        encoder: FeatureEncoder | None = None,
+        metrics: Metrics | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        seq_len: int = SEQ_LEN,
+    ) -> None:
         self.bus = bus
         self.lake_dir = Path(lake_dir)
         self.horizon_hours = horizon_hours
@@ -159,8 +167,9 @@ class GraphBuilder:
             return None
         encoder = self.encoder or FeatureEncoder()
         frame = encoder.leg_features(legs, weather, HORIZONS, targets)
-        table = encoder.airport_hours(legs, weather, float(frame["t_min"].min()) - 60 * (self.seq_len + 1),
-                                      float(frame["t_min"].max()))
+        table = encoder.airport_hours(
+            legs, weather, float(frame["t_min"].min()) - 60 * (self.seq_len + 1), float(frame["t_min"].max())
+        )
         if self.encoder is None:
             encoder.fit(frame, table)
         graph = SnapshotBuilder(encoder, seq_len=self.seq_len).build(frame, table)
@@ -173,8 +182,14 @@ class GraphBuilder:
         self.metrics.observe("snapshot", seconds)
         self.metrics.set("snapshot_legs", event["legs"])
         self.metrics.count(TOPIC)
-        log.info("snapshot %s written: %d legs, %d rows in %.2fs", run_id, event["legs"], len(frame), seconds,
-                 extra={"run_id": run_id, "lake_path": event["lake_path"]})
+        log.info(
+            "snapshot %s written: %d legs, %d rows in %.2fs",
+            run_id,
+            event["legs"],
+            len(frame),
+            seconds,
+            extra={"run_id": run_id, "lake_path": event["lake_path"]},
+        )
         return published
 
     def cycle(self) -> dict[str, Any] | None:
@@ -192,11 +207,19 @@ class GraphBuilder:
     def status(self) -> dict[str, Any]:
         with self._lock:
             legs, stations = len(self.state), len(self.state.weather())
-        return {"legs": legs, "weather_rows": stations, "cycles": self.cycles, "failures": self.failures,
-                "skipped": self.skipped, "last_skip": self.last_skip, "last_error": self.last_error,
-                "last_run_id": self.last_event["run_id"] if self.last_event else None,
-                "event_time": self.event_time.isoformat() if self.event_time is not None else None,
-                "horizon_hours": self.horizon_hours, "fitted_encoder": self.encoder is not None}
+        return {
+            "legs": legs,
+            "weather_rows": stations,
+            "cycles": self.cycles,
+            "failures": self.failures,
+            "skipped": self.skipped,
+            "last_skip": self.last_skip,
+            "last_error": self.last_error,
+            "last_run_id": self.last_event["run_id"] if self.last_event else None,
+            "event_time": self.event_time.isoformat() if self.event_time is not None else None,
+            "horizon_hours": self.horizon_hours,
+            "fitted_encoder": self.encoder is not None,
+        }
 
 
 class SnapshotLoop:
@@ -248,8 +271,12 @@ def create_app(builder: GraphBuilder, every: float = 0.0, consumers: list[Consum
 
     @app.get("/state")
     def state() -> dict[str, Any]:
-        return {**builder.status(), "snapshot_every_s": every, "loop_running": loop.running,
-                "consumers": [r.status() for r in runners]}
+        return {
+            **builder.status(),
+            "snapshot_every_s": every,
+            "loop_running": loop.running,
+            "consumers": [r.status() for r in runners],
+        }
 
     @app.post("/snapshots")
     def snapshot_now(as_of: datetime | None = None) -> dict[str, Any]:
@@ -312,9 +339,12 @@ def build_builder(env: dict[str, str] | None = None, bus: Bus | None = None) -> 
 
     env = dict(os.environ) if env is None else env
     every = parse_duration(env.get("SNAPSHOT_EVERY"), default=15 * 60)
-    builder = GraphBuilder(bus if bus is not None else MemoryBus(), env.get("LAKE_URI") or Settings().lake_uri,
-                           horizon_hours=float(env.get("HORIZON_HOURS", "6")),
-                           encoder=load_encoder(env.get("ENCODER_PATH", "")))
+    builder = GraphBuilder(
+        bus if bus is not None else MemoryBus(),
+        env.get("LAKE_URI") or Settings().lake_uri,
+        horizon_hours=float(env.get("HORIZON_HOURS", "6")),
+        encoder=load_encoder(env.get("ENCODER_PATH", "")),
+    )
     if env.get("SIM_SEED_STATE", "1" if not env.get("KAFKA_BOOTSTRAP") else "0") == "1":
         start = seed_from_sim(builder, int(env.get("SIM_SEED", "7")))
         builder.clock = sim_clock(start)
@@ -323,10 +353,16 @@ def build_builder(env: dict[str, str] | None = None, bus: Bus | None = None) -> 
     return builder, every
 
 
-def build_consumers(builder: GraphBuilder, env: dict[str, str] | None = None,
-                    consume: ConsumeFn | None = None) -> list[ConsumerRunner]:
-    return kafka_consumers("graph-builder", [("feed", group_id("graph-builder", env), list(IN_TOPICS),
-                                              builder.handle, {})], builder.metrics, env, consume)
+def build_consumers(
+    builder: GraphBuilder, env: dict[str, str] | None = None, consume: ConsumeFn | None = None
+) -> list[ConsumerRunner]:
+    return kafka_consumers(
+        "graph-builder",
+        [("feed", group_id("graph-builder", env), list(IN_TOPICS), builder.handle, {})],
+        builder.metrics,
+        env,
+        consume,
+    )
 
 
 def build_default() -> FastAPI:  # pragma: no cover - wiring for `crewops serve graph-builder`

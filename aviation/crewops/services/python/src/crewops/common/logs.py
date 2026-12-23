@@ -12,6 +12,7 @@ extra). Without them every function here still works and nothing is exported.
 
     LOG_LEVEL=INFO  LOG_FORMAT=json|text  OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
 """
+
 from __future__ import annotations
 
 import contextlib
@@ -36,8 +37,12 @@ _trace_header: ContextVar[tuple[str, str] | None] = ContextVar("crewops_tracepar
 _service = {"name": "crewops"}
 
 # Attributes every LogRecord has; anything else on a record came from `extra=` and is logged too.
-_STANDARD = set(vars(logging.LogRecord("", 0, "", 0, "", None, None))) | {"message", "asctime", "taskName",
-                                                                          "color_message"}
+_STANDARD = set(vars(logging.LogRecord("", 0, "", 0, "", None, None))) | {
+    "message",
+    "asctime",
+    "taskName",
+    "color_message",
+}
 _HANDLER_MARK = "_crewops_handler"
 
 
@@ -146,8 +151,9 @@ class TextFormatter(logging.Formatter):
         return f"{line} [cid={cid}]" if cid else line
 
 
-def configure_logging(service: str, level: str | int | None = None, fmt: str | None = None,
-                      stream: TextIO | None = None) -> logging.Handler:
+def configure_logging(
+    service: str, level: str | int | None = None, fmt: str | None = None, stream: TextIO | None = None
+) -> logging.Handler:
     """Send every logger (uvicorn's and Python warnings included) through one handler on the root logger. Safe to
     call again: the handler from an earlier call is replaced, handlers added by others (pytest) are left alone."""
     _service["name"] = service
@@ -203,8 +209,7 @@ class RequestContextMiddleware:
 
 
 @contextlib.contextmanager
-def _server_span(scope: dict[str, Any], headers: Mapping[str, str], cid: str,
-                 status: dict[str, int]) -> Iterator[None]:
+def _server_span(scope: dict[str, Any], headers: Mapping[str, str], cid: str, status: dict[str, int]) -> Iterator[None]:
     trace = _otel_trace()
     if trace is None:  # pragma: no cover - the API is installed in the dev environment
         yield
@@ -216,10 +221,15 @@ def _server_span(scope: dict[str, Any], headers: Mapping[str, str], cid: str,
     try:
         tracer = trace.get_tracer("crewops.http")
         method = scope.get("method", "GET")
-        with tracer.start_as_current_span(f"{method} {scope.get('path', '')}", kind=trace.SpanKind.SERVER,
-                                          attributes={"http.request.method": method,
-                                                      "url.path": scope.get("path", ""),
-                                                      "crewops.correlation_id": cid}) as span:
+        with tracer.start_as_current_span(
+            f"{method} {scope.get('path', '')}",
+            kind=trace.SpanKind.SERVER,
+            attributes={
+                "http.request.method": method,
+                "url.path": scope.get("path", ""),
+                "crewops.correlation_id": cid,
+            },
+        ) as span:
             yield
             if "code" in status:
                 span.set_attribute("http.response.status_code", status["code"])
@@ -244,15 +254,22 @@ class OtlpLogHandler(logging.Handler):
         try:
             from opentelemetry.logs import SeverityNumber
 
-            attributes: dict[str, Any] = {"service": self.service, "code.function.name": record.funcName,
-                                          "code.file.path": record.pathname, "code.line.number": record.lineno}
+            attributes: dict[str, Any] = {
+                "service": self.service,
+                "code.function.name": record.funcName,
+                "code.file.path": record.pathname,
+                "code.line.number": record.lineno,
+            }
             cid = correlation_id()
             if cid:
                 attributes["correlation_id"] = cid
             self.provider.get_logger(record.name).emit(
-                timestamp=int(record.created * 1e9), severity_text=record.levelname,
-                severity_number=SeverityNumber(_SEVERITY.get(record.levelno, 9)), body=record.getMessage(),
-                attributes=attributes)
+                timestamp=int(record.created * 1e9),
+                severity_text=record.levelname,
+                severity_number=SeverityNumber(_SEVERITY.get(record.levelno, 9)),
+                body=record.getMessage(),
+                attributes=attributes,
+            )
         except Exception:  # noqa: BLE001 - logging must never raise into the caller
             self.handleError(record)
 
@@ -295,8 +312,9 @@ def configure_otlp(service: str, env: Mapping[str, str] | None = None, set_globa
         return None
     from crewops import __version__
 
-    resource = Resource.create({"service.name": service, "service.namespace": "crewops",
-                                "service.version": __version__})
+    resource = Resource.create(
+        {"service.name": service, "service.namespace": "crewops", "service.version": __version__}
+    )
     tracer_provider = TracerProvider(resource=resource)
     tracer_provider.add_span_processor(BatchSpanProcessor(span_exporter.OTLPSpanExporter()))
     logger_provider = LoggerProvider(resource=resource)

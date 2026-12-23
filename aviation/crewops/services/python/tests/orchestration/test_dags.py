@@ -1,5 +1,6 @@
 # Author: Animesh Kumar Dubey
 """The Airflow DAG files import without Airflow (through the fallback) and wire the expected tasks."""
+
 import importlib.util
 import json
 import sys
@@ -45,8 +46,11 @@ def test_nightly_retrain_order(dags):
 
 def test_notam_eval_order_and_callables(dags, tmp_path):
     module = dags["crewops_notam_eval_daily"]
-    assert deps(module.dag) == {"ensure_labelled_set": ["evaluate_notam_parser"],
-                                "evaluate_notam_parser": ["check_f1_gate"], "check_f1_gate": []}
+    assert deps(module.dag) == {
+        "ensure_labelled_set": ["evaluate_notam_parser"],
+        "evaluate_notam_parser": ["check_f1_gate"],
+        "check_f1_gate": [],
+    }
     data = module.ensure_labels(str(tmp_path / "labels.jsonl"))
     out = module.run_eval(data=data, out=str(tmp_path / "eval.json"), ds="2026-12-23")
     assert json.loads(Path(out).read_text())["run_date"] == "2026-12-23"
@@ -60,7 +64,10 @@ def test_notam_eval_order_and_callables(dags, tmp_path):
 def test_data_quality_fans_in(dags, tmp_path):
     module = dags["crewops_data_quality"]
     assert sorted(module.dag.get_task("summarise").upstream_task_ids) == [
-        "check_contracts", "check_lake_freshness", "check_notam_labels"]
+        "check_contracts",
+        "check_lake_freshness",
+        "check_notam_labels",
+    ]
     assert module.check_contracts() >= 5
     assert module.check_notam_labels() == 300
     dup = tmp_path / "dup.jsonl"

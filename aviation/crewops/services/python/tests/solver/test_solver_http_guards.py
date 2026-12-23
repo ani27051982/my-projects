@@ -1,5 +1,6 @@
 # Author: Animesh Kumar Dubey
 """recovery-solver HTTP: Idempotency-Key on POST /solve, and load shedding that never sheds a solve request."""
+
 from fastapi.testclient import TestClient
 
 from crewops.common.bus import MemoryBus
@@ -14,8 +15,13 @@ def _worker(scenario, redis=None):
 
 
 def _body(scenario, scenario_id, roster_version=1):
-    return {"scenario_id": scenario_id, "cluster_id": "CL-guard", "crew_ids": scenario.at_risk, "deadline_s": 20,
-            "roster_version": roster_version}
+    return {
+        "scenario_id": scenario_id,
+        "cluster_id": "CL-guard",
+        "crew_ids": scenario.at_risk,
+        "deadline_s": 20,
+        "roster_version": roster_version,
+    }
 
 
 def test_idempotency_key_replays_the_first_answer(scenario, fake_redis):

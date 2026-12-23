@@ -12,6 +12,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 
 import dev.animesh.crewops.common.rules.Rule;
 import dev.animesh.crewops.common.rules.RuleSet;
@@ -155,13 +156,9 @@ public final class LegalityGuard {
         return duties.stream().sorted(Comparator.comparing((DutyPeriod d) -> d.report(rules))).toList();
     }
 
+    /** Position of {@code target} itself (not an equal duty); sorting keeps every reference, so it is always found. */
     private static int indexOfIdentity(List<DutyPeriod> list, DutyPeriod target) {
-        for (int i = 0; i < list.size(); i++) {
-            if (list.get(i) == target) {
-                return i;
-            }
-        }
-        throw new IllegalStateException("proposed duty lost while sorting");
+        return IntStream.range(0, list.size()).filter(i -> list.get(i) == target).findFirst().orElseThrow();
     }
 
     private static boolean exceeds(Duration value, double limitHours) {

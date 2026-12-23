@@ -3,6 +3,7 @@
 The airports and runway designators are real; the NOTAMs themselves are invented. The labelled
 set (ml/data/notams-300.jsonl) is used to evaluate the NOTAM parser.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -32,8 +33,18 @@ RUNWAYS: dict[str, tuple[str, ...]] = {
 
 # FIR that each airport sits in, used in the Q) line.
 FIR: dict[str, str] = {
-    "KJFK": "KZNY", "KLGA": "KZNY", "KEWR": "KZNY", "KORD": "KZAU", "KATL": "KZTL", "KDFW": "KZFW",
-    "KDEN": "KZDV", "KLAX": "KZLA", "KSFO": "KZOA", "KBOS": "KZBW", "KSEA": "KZSE", "KMIA": "KZMA",
+    "KJFK": "KZNY",
+    "KLGA": "KZNY",
+    "KEWR": "KZNY",
+    "KORD": "KZAU",
+    "KATL": "KZTL",
+    "KDFW": "KZFW",
+    "KDEN": "KZDV",
+    "KLAX": "KZLA",
+    "KSFO": "KZOA",
+    "KBOS": "KZBW",
+    "KSEA": "KZSE",
+    "KMIA": "KZMA",
     "KCLT": "KZTL",
 }
 
@@ -42,8 +53,13 @@ TAXIWAYS = ("A", "B", "C", "D", "E", "F", "G", "H", "J", "K", "L", "M", "P", "Q"
 TYPES = ("RWY_CLOSED", "ILS_US", "TWY_CLOSED", "AIRSPACE_RESTRICTION", "OBST_LIGHTS_US", "FUEL_UNAVAILABLE")
 
 QCODE = {
-    "RWY_CLOSED": "QMRLC", "ILS_US": "QICAS", "TWY_CLOSED": "QMXLC", "AIRSPACE_RESTRICTION": "QRTCA",
-    "OBST_LIGHTS_US": "QOLAS", "FUEL_UNAVAILABLE": "QFUAU", "AD_CLOSED": "QFALC",
+    "RWY_CLOSED": "QMRLC",
+    "ILS_US": "QICAS",
+    "TWY_CLOSED": "QMXLC",
+    "AIRSPACE_RESTRICTION": "QRTCA",
+    "OBST_LIGHTS_US": "QOLAS",
+    "FUEL_UNAVAILABLE": "QFUAU",
+    "AD_CLOSED": "QFALC",
 }
 
 # Capacity effect and the reduction used for planning, by NOTAM type.
@@ -99,7 +115,7 @@ def _stamp(t: datetime) -> str:
 def _coords(icao: str) -> str:
     """Q-line position from the airportsdata package, rounded to whole minutes."""
     db = _icao_db()
-    if icao not in db:  # pragma: no cover - every airport above is in the package
+    if icao not in db:  # every airport above is in the package; a stand-in position otherwise
         return "0000N00000W"
     lat, lon = float(db[icao]["lat"]), float(db[icao]["lon"])
 
@@ -138,8 +154,9 @@ class NotamGenerator:
         kind = rng.choices(TYPES, weights=(30, 18, 18, 12, 11, 11))[0]
         if kind == "RWY_CLOSED" and rng.random() < 0.07:
             kind = "AD_CLOSED"
-        start = self.base + timedelta(days=rng.randrange(0, 60), hours=rng.randrange(0, 24),
-                                      minutes=rng.choice((0, 15, 30, 45)))
+        start = self.base + timedelta(
+            days=rng.randrange(0, 60), hours=rng.randrange(0, 24), minutes=rng.choice((0, 15, 30, 45))
+        )
         end = start + timedelta(hours=rng.choice((1, 2, 3, 4, 6, 8, 12, 24, 48, 72)))
         self.serial += rng.randrange(1, 9)
         notam_id = f"{rng.choice('ABC')}{self.serial:04d}/{start:%y}"
@@ -170,9 +187,11 @@ class NotamGenerator:
             scope = "IV/BO/W"
         elif kind == "OBST_LIGHTS_US":
             body = rng.choice(_OBST_PHRASES).format(
-                height=rng.randrange(150, 900, 10), dist=round(rng.uniform(0.3, 4.0), 1),
+                height=rng.randrange(150, 900, 10),
+                dist=round(rng.uniform(0.3, 4.0), 1),
                 dir=rng.choice(("N", "NE", "E", "SE", "S", "SW", "W", "NW")),
-                end=rng.choice(_ends(rng.choice(RUNWAYS[icao]))))
+                end=rng.choice(_ends(rng.choice(RUNWAYS[icao]))),
+            )
             scope = "IV/M/AE"
         else:
             body = rng.choice(_FUEL_PHRASES)
@@ -184,8 +203,11 @@ class NotamGenerator:
             f"A) {icao} B) {_stamp(start)} C) {_stamp(end)}{' EST' if estimated else ''}",
         ]
         if rng.random() < 0.25:
-            lines.append(f"D) DAILY {start:%H%M}-{end:%H%M}" if end - start < timedelta(days=1)
-                         else f"D) {start:%H%M}-{(start + timedelta(hours=2)):%H%M} DAILY")
+            lines.append(
+                f"D) DAILY {start:%H%M}-{end:%H%M}"
+                if end - start < timedelta(days=1)
+                else f"D) {start:%H%M}-{(start + timedelta(hours=2)):%H%M} DAILY"
+            )
         lines.append(f"E) {body}")
         effect, reduction = EFFECT[kind]
         gold = {

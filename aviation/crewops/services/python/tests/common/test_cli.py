@@ -1,5 +1,6 @@
 # Author: Animesh Kumar Dubey
 """The top-level `crewops` command, `crewops serve`, and `crewops ml register` against a temporary MLflow store."""
+
 import json
 import os
 
@@ -93,14 +94,12 @@ def bundle(tmp_path):
 def test_register_sets_alias_in_a_local_file_store(bundle, tmp_path, monkeypatch):
     monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
     store = tmp_path / "mlruns"
-    first = runner.invoke(ml_app, ["register", "--bundle", str(bundle), "--alias", "candidate", "--mlruns",
-                                   str(store)])
+    first = runner.invoke(ml_app, ["register", "--bundle", str(bundle), "--alias", "candidate", "--mlruns", str(store)])
     assert first.exit_code == 0, first.output
     out = json.loads(first.output.strip().splitlines()[-1])
     assert out["version"] == 1 and out["model_uri"] == "models:/delay-gnn@candidate"
     assert out["model_version"] == "delay-gnn-20261223"
-    second = runner.invoke(ml_app, ["register", "--bundle", str(bundle), "--alias", "champion", "--mlruns",
-                                    str(store)])
+    second = runner.invoke(ml_app, ["register", "--bundle", str(bundle), "--alias", "champion", "--mlruns", str(store)])
     assert json.loads(second.output.strip().splitlines()[-1])["version"] == 2
     from mlflow import MlflowClient
 
@@ -148,3 +147,22 @@ def test_import_warnings_are_held_then_shown_or_logged(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING, logger="py.warnings"):
         cli._replay_import_warnings(to_log=True)
     assert "lib.py:7: FutureWarning: old api" in caplog.text and cli.IMPORT_WARNINGS == []
+
+
+def test_register_passes_on_registry_errors_other_than_already_exists(bundle, tmp_path, monkeypatch):
+    from mlflow import MlflowClient
+    from mlflow.exceptions import MlflowException
+
+    from crewops.ml import tracking
+
+    monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
+    calls = []
+
+    def refuse(self, name, *args, **kwargs):
+        calls.append(name)
+        raise MlflowException("not allowed to create models", error_code="PERMISSION_DENIED")
+
+    monkeypatch.setattr(MlflowClient, "create_registered_model", refuse)
+    with pytest.raises(MlflowException, match="not allowed"):
+        tracking.register_bundle(bundle, name="delay-gnn-denied", tracking_dir=tmp_path / "mlruns")
+    assert calls == ["delay-gnn-denied"]  # not a transient error, so not retried

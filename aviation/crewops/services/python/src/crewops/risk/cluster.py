@@ -4,6 +4,7 @@ Crews at the same base whose most delayed leg leaves the same airport in the sam
 form one cluster, and crews at the same base that share a leg (a captain and first officer on one
 pairing, or two crews on one aircraft) always end up in the same cluster.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -42,8 +43,9 @@ def cluster_key(risk: CrewRisk, table: LegTable, window_h: int, day: date) -> st
     return f"CL-{day:%Y%m%d}-{risk.base}-{origin}-{bucket:02d}"
 
 
-def assign_clusters(risks: list[CrewRisk], threshold: float, table: LegTable, window_h: int,
-                    day: date) -> dict[str, str]:
+def assign_clusters(
+    risks: list[CrewRisk], threshold: float, table: LegTable, window_h: int, day: date
+) -> dict[str, str]:
     """Map every at-risk crew to a cluster id (crews below the threshold are left out)."""
     hot = [r for r in risks if max(r.p_breach, r.p_missed) >= threshold]
     uf = _UnionFind()

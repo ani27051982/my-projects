@@ -1,4 +1,5 @@
 """Tests for the quantile sampler and the airport-hour copula."""
+
 # Author: Animesh Kumar Dubey
 import math
 

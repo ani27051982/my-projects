@@ -62,9 +62,11 @@ The forecasts behind this test are a stand-in from the simulator, not the graph 
 
 | Part | Tests | Line coverage |
 |---|---|---|
-| Java (5 modules) | 227, 0 failures | crewops-common 97.5%, roster-service 99.1%, crew-ops-api 98.7%, notification-service 99.1%, api-gateway 98.5% |
-| Python 3.13 | 313 passed, 1 skipped (the real-LLM test, CI only) | 98.9% total, lowest package 97.4% |
+| Java (5 modules) | 262, 0 failures | 100% in every module (crewops-common, roster-service, crew-ops-api, notification-service, api-gateway) |
+| Python 3.13 | 408 passed, plus the real-LLM test that runs in CI only | 100% line coverage in every package; 99.95% with branches |
 | Console | 57 | 99.8%; production build OK |
+
+Every part fails CI below 99% line coverage.
 
 The Toxiproxy failure tests ran for real here: 6 in Java and 5 in Python, with `shopify/toxiproxy:2.1.4`.
 
@@ -198,13 +200,13 @@ cd frontend && npm ci && npm run dev     # starts in demo mode on made-up data
 ## Tests and coverage
 
 ```bash
-# Java: unit, property, ArchUnit and Testcontainers tests, Toxiproxy failure tests, 90% gate per module
+# Java: unit, property, ArchUnit and Testcontainers tests, Toxiproxy failure tests, 99% gate per module
 cd services/java && mvn -B verify
 
 # Python: everything except the real-LLM test; failure tests need Docker
 cd services/python
 python -m pip install -e '.[dev,mlops]' --extra-index-url https://download.pytorch.org/whl/cpu
-pytest -m "not real_llm" --cov=crewops
+pytest -m "not real_llm" --cov=crewops    # fails under 99%
 pytest -m failure
 
 # Console

@@ -9,6 +9,7 @@
 Every published run also stores the forecast it scored under risk:forecast:{runId}, so recovery-solver plans
 against the same delays the risk items came from.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -60,6 +61,8 @@ def read_forecast(redis: Any, run_id: str) -> dict[str, Any] | None:
     if raw is None:
         return None
     return json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+
+
 # Under overload the board reads (cheap, repeatable, cached by clients) go first; a run is NORMAL.
 SHED_RULES = PriorityRules(low=[("GET", r"^/")])
 DEFAULT_MAX_CONCURRENCY = 32
@@ -78,18 +81,25 @@ class RiskService:
         published = self.publisher.publish(run)
         self.publisher.metrics.observe("run", run.elapsed_s)
         if published is not None and self.publisher.redis is not None:
-            self.publisher.redis.safe("set", forecast_key(run.run_id), json.dumps(event),
-                                      ex=jittered(BOARD_TTL_S, self.publisher.rng))
-        return {"run_id": run.run_id, "published": published is not None, "items": len(run.items),
-                "clusters": {k: len(v) for k, v in run.clusters.items()}, "elapsed_s": round(run.elapsed_s, 3)}
+            self.publisher.redis.safe(
+                "set", forecast_key(run.run_id), json.dumps(event), ex=jittered(BOARD_TTL_S, self.publisher.rng)
+            )
+        return {
+            "run_id": run.run_id,
+            "published": published is not None,
+            "items": len(run.items),
+            "clusters": {k: len(v) for k, v in run.clusters.items()},
+            "elapsed_s": round(run.elapsed_s, 3),
+        }
 
 
 class RiskConsumer:
     """Bus side of the risk engine: keeps the actual departure delays from flight.status.v1 and runs the engine on
     the newest delay.forecast.v1 once the forecasts go quiet."""
 
-    def __init__(self, service: RiskService, quiet_s: float = 5.0, max_wait_s: float = 30.0,
-                 max_actuals: int = MAX_ACTUALS) -> None:
+    def __init__(
+        self, service: RiskService, quiet_s: float = 5.0, max_wait_s: float = 30.0, max_actuals: int = MAX_ACTUALS
+    ) -> None:
         self.service = service
         self.debouncer = Debouncer("risk-run", self.run, quiet_s, max_wait_s, metrics=service.publisher.metrics)
         self.actual: OrderedDict[str, float] = OrderedDict()
@@ -134,35 +144,62 @@ class RiskConsumer:
         if not actual:
             return forecast
         rows = [f for f in forecast.get("forecasts", []) if f["leg_id"] not in actual]
-        rows += [{"leg_id": leg, "horizon_min": h, "p10": d, "p50": d, "p90": d}
-                 for leg, d in actual.items() for h in HORIZONS]
+        rows += [
+            {"leg_id": leg, "horizon_min": h, "p10": d, "p50": d, "p90": d}
+            for leg, d in actual.items()
+            for h in HORIZONS
+        ]
         return {**forecast, "forecasts": rows}
 
     def run(self, key: str, forecast: dict[str, Any]) -> dict[str, Any]:
         result = self.service.handle_forecast(self.merged(forecast))
         self.last = result
-        log.info("risk run %s: %d items in %d clusters", result["run_id"], result["items"], len(result["clusters"]),
-                 extra={"run_id": result["run_id"]})
+        log.info(
+            "risk run %s: %d items in %d clusters",
+            result["run_id"],
+            result["items"],
+            len(result["clusters"]),
+            extra={"run_id": result["run_id"]},
+        )
         return result
 
     def status(self) -> dict[str, Any]:
         with self._lock:
             known = len(self.actual)
-        return {"actual_delays": known, "debounce": self.debouncer.status(), "last_run": self.last,
-                "roster": self.sync.status()}
+        return {
+            "actual_delays": known,
+            "debounce": self.debouncer.status(),
+            "last_run": self.last,
+            "roster": self.sync.status(),
+        }
 
 
-def create_app(engine: RiskEngine, publisher: RiskPublisher, metrics: Metrics | None = None,
-               shedder: LoadShedder | None = None, consumer: RiskConsumer | None = None,
-               consumers: list[ConsumerRunner] | None = None) -> FastAPI:
+def create_app(
+    engine: RiskEngine,
+    publisher: RiskPublisher,
+    metrics: Metrics | None = None,
+    shedder: LoadShedder | None = None,
+    consumer: RiskConsumer | None = None,
+    consumers: list[ConsumerRunner] | None = None,
+) -> FastAPI:
     service = consumer.service if consumer is not None else RiskService(engine, publisher)
     metrics = metrics or publisher.metrics
     shedder = shedder or shedder_from_env("risk-engine", DEFAULT_MAX_CONCURRENCY, metrics)
     runners = consumers or []
-    lifespan = consumer_lifespan(runners, on_start=consumer.debouncer.start if consumer else None,
-                                 on_stop=consumer.debouncer.stop if consumer else None)
-    app = base_app("risk-engine", metrics, ready=lambda: runners_ready(runners), breakers=lambda: publisher.breakers,
-                   shedder=shedder, shed_rules=SHED_RULES, lifespan=lifespan)
+    lifespan = consumer_lifespan(
+        runners,
+        on_start=consumer.debouncer.start if consumer else None,
+        on_stop=consumer.debouncer.stop if consumer else None,
+    )
+    app = base_app(
+        "risk-engine",
+        metrics,
+        ready=lambda: runners_ready(runners),
+        breakers=lambda: publisher.breakers,
+        shedder=shedder,
+        shed_rules=SHED_RULES,
+        lifespan=lifespan,
+    )
     app.state.service, app.state.consumer, app.state.consumers = service, consumer, runners
 
     @app.get("/consumer")
@@ -195,14 +232,21 @@ def create_app(engine: RiskEngine, publisher: RiskPublisher, metrics: Metrics | 
     return app
 
 
-def build_consumers(consumer: RiskConsumer, env: dict[str, str] | None = None,
-                    consume: ConsumeFn | None = None) -> list[ConsumerRunner]:
+def build_consumers(
+    consumer: RiskConsumer, env: dict[str, str] | None = None, consume: ConsumeFn | None = None
+) -> list[ConsumerRunner]:
     """The forecast work queue (shared group, scaled by KEDA) and this replica's own state feed: flight status for
     the actual delays and roster changes for the crew world."""
-    return kafka_consumers("risk-engine", [
-        ("forecasts", group_id("risk-engine", env), [FORECAST_TOPIC], consumer.handle, {}),
-        ("state", broadcast_group("risk-engine"), [STATUS_TOPIC, ROSTER_TOPIC], consumer.handle, {"commit": False}),
-    ], consumer.service.publisher.metrics, env, consume)
+    return kafka_consumers(
+        "risk-engine",
+        [
+            ("forecasts", group_id("risk-engine", env), [FORECAST_TOPIC], consumer.handle, {}),
+            ("state", broadcast_group("risk-engine"), [STATUS_TOPIC, ROSTER_TOPIC], consumer.handle, {"commit": False}),
+        ],
+        consumer.service.publisher.metrics,
+        env,
+        consume,
+    )
 
 
 def build_default(env: dict[str, str] | None = None, consume: ConsumeFn | None = None) -> FastAPI:
@@ -210,8 +254,9 @@ def build_default(env: dict[str, str] | None = None, consume: ConsumeFn | None =
     Redis from REDIS_URL behind a circuit breaker, Kafka (consumers and producer) when KAFKA_BOOTSTRAP is set."""
     env = dict(os.environ) if env is None else env
     engine, publisher = build_parts()
-    consumer = RiskConsumer(RiskService(engine, publisher), float(env.get("RISK_DEBOUNCE_S", "5")),
-                            float(env.get("RISK_MAX_WAIT_S", "30")))
+    consumer = RiskConsumer(
+        RiskService(engine, publisher), float(env.get("RISK_DEBOUNCE_S", "5")), float(env.get("RISK_MAX_WAIT_S", "30"))
+    )
     runners = build_consumers(consumer, env, consume)
     return create_app(engine, publisher, consumer=consumer if runners else None, consumers=runners)
 

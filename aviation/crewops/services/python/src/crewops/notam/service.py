@@ -1,4 +1,5 @@
 """notam-service flow: cache lookup, LLM with the JSON schema, validation, save, then publish or queue."""
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -51,15 +52,28 @@ class ParseOutcome:
     event: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {"notam_id": self.notam_id, "station": self.station, "status": self.status,
-                "parsed": self.parsed.to_doc() if self.parsed else None, "issues": self.issues,
-                "cached": self.cached, "event": self.event}
+        return {
+            "notam_id": self.notam_id,
+            "station": self.station,
+            "status": self.status,
+            "parsed": self.parsed.to_doc() if self.parsed else None,
+            "issues": self.issues,
+            "cached": self.cached,
+            "event": self.event,
+        }
 
 
 class NotamService:
-    def __init__(self, backend: ChatBackend, repo: NotamRepository, review: ReviewQueue, bus: Bus | None = None,
-                 cache: NotamCache | None = None, settings: Settings | None = None,
-                 metrics: Metrics | None = None) -> None:
+    def __init__(
+        self,
+        backend: ChatBackend,
+        repo: NotamRepository,
+        review: ReviewQueue,
+        bus: Bus | None = None,
+        cache: NotamCache | None = None,
+        settings: Settings | None = None,
+        metrics: Metrics | None = None,
+    ) -> None:
         self.settings = settings or Settings()
         self.parser = NotamParser(backend, self.settings.prompt_version)
         self.backend = backend
@@ -81,8 +95,9 @@ class NotamService:
         try:
             raw = self.parser.parse(text)
         except LlmError as exc:
-            self.repo.log_call(self.parser.prompt_version, self.backend.model_id, False,
-                               time.perf_counter() - started, str(exc))
+            self.repo.log_call(
+                self.parser.prompt_version, self.backend.model_id, False, time.perf_counter() - started, str(exc)
+            )
             raise
         seconds = time.perf_counter() - started
         self.repo.log_call(self.parser.prompt_version, self.backend.model_id, True, seconds)
@@ -113,8 +128,16 @@ class NotamService:
         self.metrics.count(PARSED_TOPIC, "accepted")
         return ParseOutcome(notam_id, station, "ACCEPTED", result.parsed, [], cached, event)
 
-    def _queue(self, notam_id: str, station: str, text: str, proposal: dict[str, Any] | None, issues: list[str],
-               cached: bool, parsed: ParsedNotam | None = None) -> ParseOutcome:
+    def _queue(
+        self,
+        notam_id: str,
+        station: str,
+        text: str,
+        proposal: dict[str, Any] | None,
+        issues: list[str],
+        cached: bool,
+        parsed: ParsedNotam | None = None,
+    ) -> ParseOutcome:
         self.review.enqueue(notam_id, station, text, proposal, issues)
         self.repo.save(notam_id, station, text, "REVIEW", parsed.to_doc() if parsed else None, issues)
         self.metrics.count(PARSED_TOPIC, "review")
@@ -156,8 +179,9 @@ class NotamService:
         assert result.parsed is not None
         return self._finish(item, result.parsed, reviewer, "correct", "CORRECTED")
 
-    def _finish(self, item: dict[str, Any], parsed: ParsedNotam, reviewer: str, action: str,
-                status: str) -> ParseOutcome:
+    def _finish(
+        self, item: dict[str, Any], parsed: ParsedNotam, reviewer: str, action: str, status: str
+    ) -> ParseOutcome:
         self.review.resolve(item["notam_id"], reviewer, action, parsed.to_doc())
         self.repo.save(item["notam_id"], item["station"], item["text"], status, parsed.to_doc(), [], reviewer)
         event = self._publish(parsed, item["station"], reviewer)

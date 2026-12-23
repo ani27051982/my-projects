@@ -1,5 +1,6 @@
 """Shared FastAPI pieces: health probes, circuit-breaker state, the Prometheus endpoint, and the middleware every
 service gets (correlation id and trace context for the logs; caller rate limit and load shedding when asked)."""
+
 # Author: Animesh Kumar Dubey
 from collections.abc import Callable, Iterable
 from typing import Any
@@ -28,9 +29,16 @@ def breaker_report(breakers: list[CircuitBreaker]) -> dict[str, Any]:
     return {"status": "DEGRADED" if degraded else "UP", "breakers": snaps}
 
 
-def base_app(title: str, metrics: Metrics, ready: Callable[[], bool] = lambda: True,
-             breakers: BreakerSource = None, lifespan: Any = None, rate_limiter: RateLimiter | None = None,
-             shedder: LoadShedder | None = None, shed_rules: PriorityRules | None = None) -> FastAPI:
+def base_app(
+    title: str,
+    metrics: Metrics,
+    ready: Callable[[], bool] = lambda: True,
+    breakers: BreakerSource = None,
+    lifespan: Any = None,
+    rate_limiter: RateLimiter | None = None,
+    shedder: LoadShedder | None = None,
+    shed_rules: PriorityRules | None = None,
+) -> FastAPI:
     """`breakers` is a list of breakers (or objects holding them) or a callable returning one, read on
     every request. An open breaker never fails readiness: each one has a fallback, so the service answers.
 
@@ -69,8 +77,12 @@ def base_app(title: str, metrics: Metrics, ready: Callable[[], bool] = lambda: T
         out: dict[str, Any] = {"shedding": shedder.snapshot() if shedder is not None else None}
         if rate_limiter is not None:
             remaining, _, _ = rate_limiter.status()
-            out["rate_limit"] = {"burst": rate_limiter.burst, "rate": rate_limiter.rate, "remaining": remaining,
-                                 "rejected": rate_limiter.rejected}
+            out["rate_limit"] = {
+                "burst": rate_limiter.burst,
+                "rate": rate_limiter.rate,
+                "remaining": remaining,
+                "rejected": rate_limiter.rejected,
+            }
         return out
 
     @app.get("/metrics")

@@ -5,6 +5,7 @@ never gets an old answer. The cache is never the only copy, and a Redis outage o
 calls go through a circuit breaker, so while Redis is down the cache misses at once instead of waiting
 for a socket timeout on every NOTAM.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -37,8 +38,14 @@ def text_hash(text: str, prompt_version: str, model_id: str) -> str:
 
 
 class NotamCache:
-    def __init__(self, redis: RedisLike | None, prompt_version: str, model_id: str,
-                 rng: random.Random | None = None, metrics: Metrics | None = None) -> None:
+    def __init__(
+        self,
+        redis: RedisLike | None,
+        prompt_version: str,
+        model_id: str,
+        rng: random.Random | None = None,
+        metrics: Metrics | None = None,
+    ) -> None:
         self.redis = guard_redis(redis, metrics, name="redis-notam-cache")
         self.prompt_version = prompt_version
         self.model_id = model_id

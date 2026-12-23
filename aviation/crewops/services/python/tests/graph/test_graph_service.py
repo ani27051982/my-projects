@@ -1,5 +1,6 @@
 # Author: Animesh Kumar Dubey
 """graph-builder service: snapshots from bus state, the SNAPSHOT_EVERY loop, the HTTP API and the wiring."""
+
 from __future__ import annotations
 
 import json
@@ -76,9 +77,18 @@ def test_future_actuals_are_hidden_at_the_snapshot_time(tmp_path, hand_legs):
 
 def test_events_update_the_state_and_cancelled_legs_drop_out(tmp_path, hand_legs):
     b = builder(tmp_path, hand_legs)
-    b.handle("flight.status.v1", {"leg_id": "C1", "tail_no": "N3", "origin": "EWR", "dest": "DCA",
-                                  "sched_dep": "2013-01-02T19:20:00Z", "sched_arr": "2013-01-02T20:30:00Z",
-                                  "status": "CANCELLED"})
+    b.handle(
+        "flight.status.v1",
+        {
+            "leg_id": "C1",
+            "tail_no": "N3",
+            "origin": "EWR",
+            "dest": "DCA",
+            "sched_dep": "2013-01-02T19:20:00Z",
+            "sched_arr": "2013-01-02T20:30:00Z",
+            "status": "CANCELLED",
+        },
+    )
     b.handle("wx.observation.v1", {"station": "KEWR", "observed_at": "2013-01-02T12:51:00Z", "wind_kt": 30.0})
     assert len(b.state) == 4 and len(b.state.weather()) == 1 and b.state.weather()["station"][0] == "EWR"
     assert b.build(AS_OF)["legs"] == 3
@@ -172,9 +182,16 @@ def test_http_api_and_lifespan(tmp_path, hand_legs):
         assert client.get("/state").json()["consumers"][0]["alive"] is True
         assert client.get("/snapshots/latest").status_code == 404
         for leg in hand_legs.to_dict("records"):
-            body = {"leg_id": leg["leg_id"], "tail_no": leg["tail_no"], "flight_no": leg["flight_no"],
-                    "origin": leg["origin"], "dest": leg["dest"], "sched_dep": leg["sched_dep"].isoformat(),
-                    "sched_arr": leg["sched_arr"].isoformat(), "status": "SCHEDULED"}
+            body = {
+                "leg_id": leg["leg_id"],
+                "tail_no": leg["tail_no"],
+                "flight_no": leg["flight_no"],
+                "origin": leg["origin"],
+                "dest": leg["dest"],
+                "sched_dep": leg["sched_dep"].isoformat(),
+                "sched_arr": leg["sched_arr"].isoformat(),
+                "status": "SCHEDULED",
+            }
             assert client.post("/events/flight.status.v1", json=body).json()["accepted"] is True
         wx = {"station": "KEWR", "observed_at": "2013-01-02T12:51:00Z", "visibility_mi": 2.0}
         assert client.post("/events/wx.observation.v1", json=wx).status_code == 200
@@ -200,12 +217,34 @@ def test_ready_without_a_consumer_needs_legs_and_event_clock(tmp_path, hand_legs
     assert gs.build_consumers(b, {}) == []
     before = datetime.now(UTC)
     assert b.event_clock() >= before  # wall clock until the first event
-    b.handle("flight.status.v1", {"leg_id": "L1", "tail_no": "N1", "flight_no": "F1", "origin": "EWR", "dest": "ORD",
-                                  "sched_dep": "2013-01-02T14:00:00Z", "sched_arr": "2013-01-02T16:00:00Z",
-                                  "status": "SCHEDULED", "occurred_at": "2013-01-02T12:00:00Z"})
-    b.handle("flight.status.v1", {"leg_id": "L1", "tail_no": "N1", "flight_no": "F1", "origin": "EWR", "dest": "ORD",
-                                  "sched_dep": "2013-01-02T14:00:00Z", "sched_arr": "2013-01-02T16:00:00Z",
-                                  "status": "SCHEDULED", "occurred_at": "2013-01-02T11:00:00Z"})
+    b.handle(
+        "flight.status.v1",
+        {
+            "leg_id": "L1",
+            "tail_no": "N1",
+            "flight_no": "F1",
+            "origin": "EWR",
+            "dest": "ORD",
+            "sched_dep": "2013-01-02T14:00:00Z",
+            "sched_arr": "2013-01-02T16:00:00Z",
+            "status": "SCHEDULED",
+            "occurred_at": "2013-01-02T12:00:00Z",
+        },
+    )
+    b.handle(
+        "flight.status.v1",
+        {
+            "leg_id": "L1",
+            "tail_no": "N1",
+            "flight_no": "F1",
+            "origin": "EWR",
+            "dest": "ORD",
+            "sched_dep": "2013-01-02T14:00:00Z",
+            "sched_arr": "2013-01-02T16:00:00Z",
+            "status": "SCHEDULED",
+            "occurred_at": "2013-01-02T11:00:00Z",
+        },
+    )
     assert b.event_clock() == datetime(2013, 1, 2, 12, tzinfo=UTC)
     assert b.status()["event_time"].startswith("2013-01-02T12:00")
 
@@ -218,8 +257,9 @@ def test_wiring_from_the_environment(tmp_path, monkeypatch):
         return datetime(2026, 6, 2, 15, tzinfo=UTC)
 
     monkeypatch.setattr(gs, "seed_from_sim", fake_seed)
-    b, every = gs.build_builder({"LAKE_URI": str(tmp_path), "SNAPSHOT_EVERY": "5m", "HORIZON_HOURS": "4",
-                                 "SIM_SEED": "11"})
+    b, every = gs.build_builder(
+        {"LAKE_URI": str(tmp_path), "SNAPSHOT_EVERY": "5m", "HORIZON_HOURS": "4", "SIM_SEED": "11"}
+    )
     assert every == 300 and b.horizon_hours == 4 and calls["seed"] == 11 and b.lake_dir == tmp_path
     assert abs((b.clock() - datetime(2026, 6, 2, 15, tzinfo=UTC)).total_seconds()) < 5
     calls.clear()

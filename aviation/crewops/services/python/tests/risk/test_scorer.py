@@ -1,4 +1,5 @@
 """The vectorised breach arithmetic must agree with RuleSet.check."""
+
 # Author: Animesh Kumar Dubey
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -47,8 +48,10 @@ def test_cumulative_rest_and_connection_cases_match_ruleset():
     hist = []
     for d in range(5, 0, -1):
         rep = base - timedelta(days=d)
-        legs = [Leg(rep + timedelta(hours=1), rep + timedelta(hours=4), False, f"h{d}a"),
-                Leg(rep + timedelta(hours=5), rep + timedelta(hours=9, minutes=50), False, f"h{d}b")]
+        legs = [
+            Leg(rep + timedelta(hours=1), rep + timedelta(hours=4), False, f"h{d}a"),
+            Leg(rep + timedelta(hours=5), rep + timedelta(hours=9, minutes=50), False, f"h{d}b"),
+        ]
         hist.append(rules.duty(legs))
     assert 45 < sum(d.fdp_hours for d in hist) < 54
     rows, legs = [], []
@@ -56,8 +59,16 @@ def test_cumulative_rest_and_connection_cases_match_ruleset():
     for i, (a, b, tail) in enumerate(starts):
         dep, arr = base + timedelta(hours=a), base + timedelta(hours=b)
         legs.append(Leg(dep, arr, False, f"L{i}"))
-        rows.append((f"L{i}", tail, "ATL", "BOS" if i == 0 else "ATL", pd.Timestamp(dep).tz_convert("UTC"),
-                     pd.Timestamp(arr).tz_convert("UTC")))
+        rows.append(
+            (
+                f"L{i}",
+                tail,
+                "ATL",
+                "BOS" if i == 0 else "ATL",
+                pd.Timestamp(dep).tz_convert("UTC"),
+                pd.Timestamp(arr).tz_convert("UTC"),
+            )
+        )
     table = _table(rows)
     nxt = rules.duty([Leg(base + timedelta(hours=16, minutes=30), base + timedelta(hours=18), False, "N0")])
     spec = make_spec(rules, table, "C1", "P1", legs, hist, nxt)
@@ -80,8 +91,9 @@ def test_rest_before_today_is_fixed():
     t = datetime(2026, 3, 9, 8, 0, tzinfo=ny)
     prev = rules.duty([Leg(t - timedelta(hours=10), t - timedelta(hours=2), False, "p")])
     leg = Leg(t, t + timedelta(hours=2), False, "L0")
-    table = _table([("L0", "T", "ATL", "BOS", pd.Timestamp(leg.dep).tz_convert("UTC"),
-                     pd.Timestamp(leg.arr).tz_convert("UTC"))])
+    table = _table(
+        [("L0", "T", "ATL", "BOS", pd.Timestamp(leg.dep).tz_convert("UTC"), pd.Timestamp(leg.arr).tz_convert("UTC"))]
+    )
     spec = make_spec(rules, table, "C", "P", [leg], [prev], None)
     assert spec.rest_before_violation
     res = BreachScorer(rules, table).evaluate(spec, np.zeros((3, 1)), np.zeros((3, 1)))
@@ -96,3 +108,28 @@ def test_delayed_duty_keeps_scheduled_report():
     duty = delayed_duty(rules, [Leg(t, t + timedelta(hours=2))], [45.0], [50.0])
     assert duty.report == t - timedelta(hours=1)
     assert duty.fdp_hours == pytest.approx(3 + 50 / 60)
+
+
+def test_rest_before_today_needs_both_a_rest_rule_and_an_earlier_duty():
+    import json
+
+    from crewops.common.paths import rules_dir
+
+    rules = RuleSet.load()
+    ny = ZoneInfo("America/New_York")
+    t = datetime(2026, 3, 9, 8, 0, tzinfo=ny)
+    prev = rules.duty([Leg(t - timedelta(hours=10), t - timedelta(hours=2), False, "p")])
+    later = rules.duty([Leg(t + timedelta(days=2), t + timedelta(days=2, hours=1), False, "q")])
+    leg = Leg(t, t + timedelta(hours=2), False, "L0")
+    table = _table(
+        [("L0", "T", "ATL", "BOS", pd.Timestamp(leg.dep).tz_convert("UTC"), pd.Timestamp(leg.arr).tz_convert("UTC"))]
+    )
+    # Only a duty after today in the history: nothing to rest from.
+    assert not make_spec(rules, table, "C", "P", [leg], [later], None).rest_before_violation
+    body = json.loads((rules_dir() / "part117.json").read_text())
+    body["rules"] = [r for r in body["rules"] if r["type"] != "min_rest"]
+    no_rest = RuleSet.from_dict(body)
+    spec = make_spec(no_rest, table, "C", "P", [leg], [prev], None)
+    assert not spec.rest_before_violation  # the same short rest, but no rule asks for rest
+    res = BreachScorer(no_rest, table).evaluate(spec, np.zeros((2, 1)), np.zeros((2, 1)))
+    assert "MIN_REST" not in res.codes or not res.codes["MIN_REST"].any()

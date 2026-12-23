@@ -1,5 +1,6 @@
 """Trains the graph model and both baselines on the same training months, then fits the conformal adjustment for
 each on the calibration month. Early stopping and tuning use the validation month only."""
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -38,8 +39,14 @@ class TrainConfig:
     hgb_max_iter: int = 300
 
     def gnn_config(self, leg_dim: int) -> GNNConfig:
-        return GNNConfig(leg_dim=leg_dim, ah_dim=len(AIRPORT_NUMERIC), hidden=self.hidden, heads=self.heads,
-                         layers=self.layers, dropout=self.dropout)
+        return GNNConfig(
+            leg_dim=leg_dim,
+            ah_dim=len(AIRPORT_NUMERIC),
+            hidden=self.hidden,
+            heads=self.heads,
+            layers=self.layers,
+            dropout=self.dropout,
+        )
 
 
 @torch.no_grad()
@@ -65,8 +72,9 @@ def train_gnn(ds: Dataset, cfg: TrainConfig) -> tuple[DelayGNN, dict]:
     model = DelayGNN(cfg.gnn_config(len(ds.encoder.feature_names())))
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, mode="min", factor=0.5, patience=1)
-    loader = DataLoader(train_graphs, batch_size=cfg.batch_days, shuffle=True,
-                        generator=torch.Generator().manual_seed(cfg.seed))
+    loader = DataLoader(
+        train_graphs, batch_size=cfg.batch_days, shuffle=True, generator=torch.Generator().manual_seed(cfg.seed)
+    )
     best_state, best_val, best_epoch, bad = copy.deepcopy(model.state_dict()), float("inf"), 0, 0
     history: list[dict] = []
     started = time.perf_counter()
@@ -88,8 +96,15 @@ def train_gnn(ds: Dataset, cfg: TrainConfig) -> tuple[DelayGNN, dict]:
             seen += int(mask.sum())
         val = graph_loss(model, val_graphs) if val_graphs else running / max(seen, 1)
         sched.step(val)
-        history.append({"epoch": epoch, "train_pinball": running / max(seen, 1), "val_pinball": val,
-                        "lr": opt.param_groups[0]["lr"], "elapsed_s": time.perf_counter() - started})
+        history.append(
+            {
+                "epoch": epoch,
+                "train_pinball": running / max(seen, 1),
+                "val_pinball": val,
+                "lr": opt.param_groups[0]["lr"],
+                "elapsed_s": time.perf_counter() - started,
+            }
+        )
         if val < best_val - 1e-4:
             best_val, best_epoch, bad = val, epoch, 0
             best_state = copy.deepcopy(model.state_dict())
@@ -103,8 +118,14 @@ def train_gnn(ds: Dataset, cfg: TrainConfig) -> tuple[DelayGNN, dict]:
             break
     model.load_state_dict(best_state)
     model.eval()
-    return model, {"history": history, "best_val_pinball": best_val, "best_epoch": best_epoch,
-                   "epochs_run": len(history), "stopped": stopped, "seconds": time.perf_counter() - started}
+    return model, {
+        "history": history,
+        "best_val_pinball": best_val,
+        "best_epoch": best_epoch,
+        "epochs_run": len(history),
+        "stopped": stopped,
+        "seconds": time.perf_counter() - started,
+    }
 
 
 def train_all(ds: Dataset, cfg: TrainConfig, version: str | None = None) -> tuple[ModelBundle, dict]:

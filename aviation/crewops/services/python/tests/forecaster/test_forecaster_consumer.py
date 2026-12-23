@@ -1,5 +1,6 @@
 # Author: Animesh Kumar Dubey
 """delay-forecaster's consumer: network.snapshot.v1 in, delay.forecast.v1 out, with the baseline and the model."""
+
 from __future__ import annotations
 
 import time
@@ -74,8 +75,9 @@ def test_consumer_wiring_and_readiness(snapshot):
     bus = MemoryBus()
     forecaster = fs.Forecaster()
     assert fs.build_consumers(forecaster, bus, {}) == []
-    runners = fs.build_consumers(forecaster, bus, {"KAFKA_BOOTSTRAP": "k:9092", "CONSUMER_GROUP": "df"},
-                                 consume=consume)
+    runners = fs.build_consumers(
+        forecaster, bus, {"KAFKA_BOOTSTRAP": "k:9092", "CONSUMER_GROUP": "df"}, consume=consume
+    )
     app = fs.create_app(Settings(), bus, forecaster, runners)
     with TestClient(app) as client:
         deadline = time.monotonic() + 10
@@ -89,3 +91,19 @@ def test_consumer_wiring_and_readiness(snapshot):
     assert not runners[0].alive
     with TestClient(fs.create_app(Settings(), bus, forecaster, runners[:0])) as client:
         assert "consumers" not in client.get("/model").json()
+
+
+def test_graph_scores_are_calibrated_only_when_the_bundle_has_a_graph_calibration(snapshot, bundle_dir):
+    import copy
+
+    import numpy as np
+
+    bundle = fs.Forecaster(str(bundle_dir)).bundle
+    frame, graph_path = fs.read_snapshot(snapshot["lake_path"])
+    calibrated = fs.predict_from_graph(bundle, frame, graph_path)
+    uncalibrated = copy.copy(bundle)
+    uncalibrated.conformal = {k: v for k, v in bundle.conformal.items() if k != "gnn"}
+    raw = fs.predict_from_graph(uncalibrated, frame, graph_path)
+    assert raw.shape == calibrated.shape == (len(frame), 3)
+    expected = bundle.conformal["gnn"].apply(raw, frame["horizon_min"].to_numpy())
+    np.testing.assert_allclose(calibrated, expected, rtol=1e-6)

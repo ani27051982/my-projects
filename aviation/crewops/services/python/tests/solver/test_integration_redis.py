@@ -1,4 +1,5 @@
 """Integration tests against a real Redis in a container: the risk board and the solve lock."""
+
 # Author: Animesh Kumar Dubey
 import pytest
 
@@ -36,8 +37,15 @@ def test_solve_lock_and_idempotency_on_real_redis(scenario, redis_client):
     provider = InMemoryProvider(scenario.engine, scenario.forecast, scenario.sim.service_date, "it")
     worker = SolveWorker(provider, MemoryBus(), redis_client, paths=200)
     redis_client.set(lock_key("CL-it"), "other", nx=True, ex=90)
-    req = envelope({"scenario_id": "it-1", "cluster_id": "CL-it", "crew_ids": scenario.at_risk, "deadline_s": 30,
-                    "roster_version": 3})
+    req = envelope(
+        {
+            "scenario_id": "it-1",
+            "cluster_id": "CL-it",
+            "crew_ids": scenario.at_risk,
+            "deadline_s": 30,
+            "roster_version": 3,
+        }
+    )
     assert worker.handle(req) is None
     assert redis_client.get(lock_key("CL-it")) == "other"
     redis_client.delete(lock_key("CL-it"))

@@ -1,12 +1,13 @@
 """The `crewops` command: the ml, risk and notam tools as sub-commands, and `crewops serve <service>`.
 
-    crewops ml train --data synthetic
-    crewops risk risk-eval --days 5
-    crewops notam eval
-    crewops serve forecaster --port 8000
-    crewops serve graph-builder
-    crewops roster seed            # the simulated roster into roster-service's schema (local runs and the e2e)
+crewops ml train --data synthetic
+crewops risk risk-eval --days 5
+crewops notam eval
+crewops serve forecaster --port 8000
+crewops serve graph-builder
+crewops roster seed            # the simulated roster into roster-service's schema (local runs and the e2e)
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -60,18 +61,27 @@ class ServiceSpec:
     title: str  # the service name in logs, traces and metrics
 
 
-SERVICES: dict[str, ServiceSpec] = {spec.name: spec for spec in (
-    ServiceSpec("ingest", "crewops.ingest.service:build_default", 8001, "ingest-service"),
-    ServiceSpec("notam", "crewops.notam.app:build_default", 8002, "notam-service"),
-    ServiceSpec("graph-builder", "crewops.graph.service:build_default", 8003, "graph-builder"),
-    ServiceSpec("forecaster", "crewops.forecaster.service:build_default", 8004, "delay-forecaster"),
-    ServiceSpec("risk", "crewops.risk.service:build_default", 8005, "risk-engine"),
-    ServiceSpec("solver", "crewops.solver.service:build_default", 8006, "recovery-solver"),
-    ServiceSpec("briefing", "crewops.briefing.app:build_default", 8007, "briefing-service"),
-)}
-ALIASES = {"ingest-service": "ingest", "notam-service": "notam", "graph": "graph-builder",
-           "delay-forecaster": "forecaster", "risk-engine": "risk", "recovery-solver": "solver",
-           "briefing-service": "briefing"}
+SERVICES: dict[str, ServiceSpec] = {
+    spec.name: spec
+    for spec in (
+        ServiceSpec("ingest", "crewops.ingest.service:build_default", 8001, "ingest-service"),
+        ServiceSpec("notam", "crewops.notam.app:build_default", 8002, "notam-service"),
+        ServiceSpec("graph-builder", "crewops.graph.service:build_default", 8003, "graph-builder"),
+        ServiceSpec("forecaster", "crewops.forecaster.service:build_default", 8004, "delay-forecaster"),
+        ServiceSpec("risk", "crewops.risk.service:build_default", 8005, "risk-engine"),
+        ServiceSpec("solver", "crewops.solver.service:build_default", 8006, "recovery-solver"),
+        ServiceSpec("briefing", "crewops.briefing.app:build_default", 8007, "briefing-service"),
+    )
+}
+ALIASES = {
+    "ingest-service": "ingest",
+    "notam-service": "notam",
+    "graph": "graph-builder",
+    "delay-forecaster": "forecaster",
+    "risk-engine": "risk",
+    "recovery-solver": "solver",
+    "briefing-service": "briefing",
+}
 SERVICE_ENV = "CREWOPS_SERVICE"
 APP_TARGET = "crewops.cli:service_app"
 
@@ -99,11 +109,13 @@ def service_app() -> Any:
 
 
 @app.command()
-def serve(service: str = typer.Argument(..., help="ingest, notam, graph-builder, forecaster, risk, solver or briefing"),
-          host: str = typer.Option("0.0.0.0", envvar="HOST", help="bind address"),
-          port: int = typer.Option(0, envvar="PORT", help="port (0 = the service's default)"),
-          workers: int = typer.Option(1, envvar="WEB_CONCURRENCY", help="uvicorn worker processes"),
-          log_level: str = typer.Option("info", envvar="LOG_LEVEL")) -> None:
+def serve(
+    service: str = typer.Argument(..., help="ingest, notam, graph-builder, forecaster, risk, solver or briefing"),
+    host: str = typer.Option("0.0.0.0", envvar="HOST", help="bind address"),
+    port: int = typer.Option(0, envvar="PORT", help="port (0 = the service's default)"),
+    workers: int = typer.Option(1, envvar="WEB_CONCURRENCY", help="uvicorn worker processes"),
+    log_level: str = typer.Option("info", envvar="LOG_LEVEL"),
+) -> None:
     """Run one FastAPI service with uvicorn, logging one JSON object per line to stdout."""
     import uvicorn
 
@@ -114,8 +126,17 @@ def serve(service: str = typer.Argument(..., help="ingest, notam, graph-builder,
     os.environ["LOG_LEVEL"] = log_level.upper()
     configure_logging(spec.title, log_level)
     _replay_import_warnings(to_log=True)
-    uvicorn.run(APP_TARGET, factory=True, host=host, port=port or spec.port, workers=workers,
-                log_level=log_level.lower(), log_config=None, proxy_headers=True, forwarded_allow_ips="*")
+    uvicorn.run(
+        APP_TARGET,
+        factory=True,
+        host=host,
+        port=port or spec.port,
+        workers=workers,
+        log_level=log_level.lower(),
+        log_config=None,
+        proxy_headers=True,
+        forwarded_allow_ips="*",
+    )
 
 
 @app.command("services")
@@ -126,10 +147,12 @@ def list_services() -> None:
 
 
 @roster_app.command("seed")
-def roster_seed(dsn: str = typer.Option("", envvar="POSTGRES_DSN", help="PostgreSQL DSN (default from Settings)"),
-                seed: int = typer.Option(7, envvar="SIM_SEED", help="simulated airline seed"),
-                version: int = typer.Option(1, help="roster version to start at"),
-                reset: bool = typer.Option(False, help="replace a roster that is already there")) -> None:
+def roster_seed(
+    dsn: str = typer.Option("", envvar="POSTGRES_DSN", help="PostgreSQL DSN (default from Settings)"),
+    seed: int = typer.Option(7, envvar="SIM_SEED", help="simulated airline seed"),
+    version: int = typer.Option(1, help="roster version to start at"),
+    reset: bool = typer.Option(False, help="replace a roster that is already there"),
+) -> None:
     """Write the simulated crews, pairings and assignments (and their legs) for roster-service."""
     import json
 

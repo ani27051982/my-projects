@@ -6,6 +6,7 @@ exponential tail whose scale matches the p50-to-p90 spread, because delays have 
 Legs that depart from the same airport in the same hour share a standard-normal shock through a
 Gaussian copula, so a thunderstorm moves all of them together.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -73,6 +74,5 @@ class PathSampler:
         latent = math.sqrt(self.rho) * shared[:, groups] + math.sqrt(1.0 - self.rho) * own
         return norm_cdf(latent)
 
-    def sample(self, p10: np.ndarray, p50: np.ndarray, p90: np.ndarray, groups: np.ndarray,
-               n_paths: int) -> np.ndarray:
+    def sample(self, p10: np.ndarray, p50: np.ndarray, p90: np.ndarray, groups: np.ndarray, n_paths: int) -> np.ndarray:
         return quantile(self.uniforms(groups, n_paths), p10, p50, p90)

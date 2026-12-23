@@ -1,6 +1,7 @@
 # Author: Animesh Kumar Dubey
 """Failure tests: cut or slow the link to Redis, MongoDB and the LLM with Toxiproxy, check that each service
 degrades the way its design says, and that it recovers once the link is back."""
+
 from __future__ import annotations
 
 import sys
@@ -62,8 +63,9 @@ def redis_client(toxiproxy):
 
     host, port = toxiproxy.address("redis")
     # what production sets (socket timeouts), with the client's own retries off so the breaker is what is tested
-    return redis.Redis(host=host, port=port, socket_timeout=0.5, socket_connect_timeout=0.5,
-                       retry=Retry(NoBackoff(), 0))
+    return redis.Redis(
+        host=host, port=port, socket_timeout=0.5, socket_connect_timeout=0.5, retry=Retry(NoBackoff(), 0)
+    )
 
 
 def guarded(client, name: str) -> GuardedClient:
@@ -80,8 +82,12 @@ class TinyRun:
     items: list[dict[str, Any]] = field(default_factory=list)
 
     def board(self) -> dict[str, Any]:
-        return {"run_id": self.run_id, "generated_at": NOW.isoformat(), "threshold": self.threshold,
-                "items": self.items}
+        return {
+            "run_id": self.run_id,
+            "generated_at": NOW.isoformat(),
+            "threshold": self.threshold,
+            "items": self.items,
+        }
 
 
 def test_redis_cut_off_cache_misses_fast_board_goes_stale_and_both_recover(toxiproxy):
@@ -118,8 +124,9 @@ def test_redis_cut_off_cache_misses_fast_board_goes_stale_and_both_recover(toxip
     toxiproxy.remove_toxic("redis", "blackhole")
     assert wait_until(lambda: cache.get(RWY) is not None, timeout=5 + RESET_S)
     assert cache_redis.breaker.state is BreakerState.CLOSED
-    assert wait_until(lambda: publisher.publish(TinyRun("after")) is not None and not publisher.stale,
-                      timeout=5 + RESET_S)
+    assert wait_until(
+        lambda: publisher.publish(TinyRun("after")) is not None and not publisher.stale, timeout=5 + RESET_S
+    )
     assert read_latest(publisher.redis)["run_id"] == "after"
     assert board_api.get("/board/latest").json()["stale"] is False
 
@@ -148,8 +155,13 @@ def test_mongo_cut_off_notam_api_answers_503_fast_then_recovers(toxiproxy):
     from pymongo import MongoClient
 
     host, port = toxiproxy.address("mongo")
-    client: MongoClient = MongoClient(f"mongodb://{host}:{port}/?directConnection=true", tz_aware=True,
-                                      serverSelectionTimeoutMS=800, connectTimeoutMS=800, socketTimeoutMS=1500)
+    client: MongoClient = MongoClient(
+        f"mongodb://{host}:{port}/?directConnection=true",
+        tz_aware=True,
+        serverSelectionTimeoutMS=800,
+        connectTimeoutMS=800,
+        socketTimeoutMS=1500,
+    )
     db = client[f"failure_{uuid.uuid4().hex[:8]}"]
     repo, review = guard_stores(NotamRepository(db), ReviewQueue(db), failure_threshold=2, reset_timeout=RESET_S)
     settings = Settings(prompt_version="notam-v1", confidence_min=0.8)

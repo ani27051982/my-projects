@@ -30,10 +30,8 @@ public final class CanonicalJson {
         return write(MAPPER.readTree(json));
     }
 
+    /** Jackson 3 maps a Java null to a NullNode, so {@code node} is never null here. */
     private static JsonNode sorted(JsonNode node) {
-        if (node == null) {
-            return JsonNodeFactory.instance.nullNode();
-        }
         if (node.isObject()) {
             List<Map.Entry<String, JsonNode>> entries = new ArrayList<>(node.properties());
             entries.sort(Map.Entry.comparingByKey());

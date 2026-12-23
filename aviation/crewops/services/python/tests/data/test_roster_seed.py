@@ -1,5 +1,6 @@
 # Author: Animesh Kumar Dubey
 """`crewops roster seed`: the simulated roster as rows for roster-service, written once (or replaced)."""
+
 from __future__ import annotations
 
 import json
@@ -82,7 +83,8 @@ def test_write_once_then_only_with_reset(world):
     out = rsd.write(conn, rows, version=1)
     assert out["seeded"] is True and out["crews"] == len(world.crews) and conn.committed
     assert [s for s, _ in conn.statements if s.startswith("DELETE")] == [
-        f"DELETE FROM {t}" for t in rsd.TABLES_IN_DELETE_ORDER]
+        f"DELETE FROM {t}" for t in rsd.TABLES_IN_DELETE_ORDER
+    ]
     assert conn.many["INSERT INTO roster.assignment"] == rows.assignments
     assert conn.statements[-1][1] == (1,)
     busy = FakeConnection(existing=10)

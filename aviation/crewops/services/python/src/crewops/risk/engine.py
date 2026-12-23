@@ -5,6 +5,7 @@ airport-hour; Rotations pushes them along each tail through turn slack; BreachSc
 crew's duty on every path. The deterministic baseline does the same with p50 only (one path, so
 probabilities are 0 or 1), which is the propagation baseline the design compares against.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -65,8 +66,12 @@ class RiskRun:
     quantiles: tuple[np.ndarray, np.ndarray, np.ndarray] = field(default=(np.zeros(0),) * 3)
 
     def board(self) -> dict[str, Any]:
-        return {"run_id": self.run_id, "generated_at": self.generated_at, "threshold": self.threshold,
-                "items": self.items}
+        return {
+            "run_id": self.run_id,
+            "generated_at": self.generated_at,
+            "threshold": self.threshold,
+            "items": self.items,
+        }
 
 
 def quantile_frame(forecast: dict[str, Any] | pd.DataFrame) -> pd.DataFrame:
@@ -102,8 +107,16 @@ def airport_hour_groups(table: LegTable) -> np.ndarray:
 
 
 class RiskEngine:
-    def __init__(self, world: CrewWorld, paths: int = 2000, rho: float = 0.5, threshold: float = 0.3,
-                 block_sd: float = 5.0, min_connect: float = MIN_CREW_CONNECT, cluster_window_h: int = 3) -> None:
+    def __init__(
+        self,
+        world: CrewWorld,
+        paths: int = 2000,
+        rho: float = 0.5,
+        threshold: float = 0.3,
+        block_sd: float = 5.0,
+        min_connect: float = MIN_CREW_CONNECT,
+        cluster_window_h: int = 3,
+    ) -> None:
         self.world = world
         self.rules = world.rules
         self.n_paths = paths
@@ -137,8 +150,9 @@ class RiskEngine:
     def scorer(self, day: date) -> BreachScorer:
         return BreachScorer(self.rules, self.table(day), self.min_connect)
 
-    def crew_context(self, crew_id: str, before_leg: str, after_leg: str | None = None) -> tuple[list[Duty],
-                                                                                                Duty | None]:
+    def crew_context(
+        self, crew_id: str, before_leg: str, after_leg: str | None = None
+    ) -> tuple[list[Duty], Duty | None]:
         """Planned history up to a duty starting with before_leg, and the next planned duty after it."""
         world = self.world
         start = world.leg_objs[before_leg].dep
@@ -163,8 +177,11 @@ class RiskEngine:
                 pairing = world.pairings[ref.pairing_id]
                 legs = [world.leg(x, x in pairing.deadhead) for x in ref.leg_ids]
                 hist, nxt = self.crew_context(ref.crew_id, ref.leg_ids[0], ref.leg_ids[-1])
-                out.append(make_spec(self.rules, table, ref.crew_id, ref.pairing_id, legs, hist, nxt,
-                                     world.crews[ref.crew_id].base))
+                out.append(
+                    make_spec(
+                        self.rules, table, ref.crew_id, ref.pairing_id, legs, hist, nxt, world.crews[ref.crew_id].base
+                    )
+                )
             self._specs[day] = out
         return self._specs[day]
 
@@ -177,8 +194,15 @@ class RiskEngine:
         return legs.loc[known, "service_date"].mode().iloc[0]
 
     # Paths ---------------------------------------------------------------------------------------
-    def sample(self, day: date, forecast: dict[str, Any] | pd.DataFrame, run_id: str,
-               run_time_s: float | None = None, n_paths: int | None = None, rho: float | None = None) -> DelayPaths:
+    def sample(
+        self,
+        day: date,
+        forecast: dict[str, Any] | pd.DataFrame,
+        run_id: str,
+        run_time_s: float | None = None,
+        n_paths: int | None = None,
+        rho: float | None = None,
+    ) -> DelayPaths:
         table = self.table(day)
         p10, p50, p90 = pick_quantiles(quantile_frame(forecast), table, run_time_s)
         sampler = PathSampler(self.rho if rho is None else rho, seed=run_id)
@@ -188,8 +212,9 @@ class RiskEngine:
         dep, arr = self.rotations(day).propagate(own, block)
         return DelayPaths(table, dep, arr)
 
-    def deterministic(self, day: date, forecast: dict[str, Any] | pd.DataFrame,
-                      run_time_s: float | None = None) -> DelayPaths:
+    def deterministic(
+        self, day: date, forecast: dict[str, Any] | pd.DataFrame, run_time_s: float | None = None
+    ) -> DelayPaths:
         table = self.table(day)
         _, p50, _ = pick_quantiles(quantile_frame(forecast), table, run_time_s)
         own = p50[None, :]
@@ -212,27 +237,49 @@ class RiskEngine:
         for spec in self.specs(day):
             res = scorer.evaluate(spec, paths.dep, paths.arr)
             crit = spec.leg_ids[int(np.argmax(mean_dep[spec.idx]))]
-            out.append(CrewRisk(spec.crew_id, spec.pairing_id, spec.base, spec.leg_ids, float(res.breach.mean()),
-                                float(res.missed.mean()), {k: float(v.mean()) for k, v in res.codes.items()}, crit))
+            out.append(
+                CrewRisk(
+                    spec.crew_id,
+                    spec.pairing_id,
+                    spec.base,
+                    spec.leg_ids,
+                    float(res.breach.mean()),
+                    float(res.missed.mean()),
+                    {k: float(v.mean()) for k, v in res.codes.items()},
+                    crit,
+                )
+            )
         return out
 
-    def items(self, run_id: str, day: date, risks: list[CrewRisk]) -> tuple[list[dict[str, Any]],
-                                                                           dict[str, list[str]]]:
+    def items(self, run_id: str, day: date, risks: list[CrewRisk]) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
         cluster_of = assign_clusters(risks, self.threshold, self.table(day), self.cluster_window_h, day)
         items = []
         for r in sorted(risks, key=lambda x: x.crew_id):
             for kind, p in ((DUTY_BREACH, r.p_breach), (MISSED_CONNECTION, r.p_missed)):
                 if p >= self.threshold and r.crew_id in cluster_of:
-                    items.append({"risk_id": f"{run_id}:{r.crew_id}:{kind}", "crew_id": r.crew_id, "type": kind,
-                                  "probability": round(min(max(p, 0.0), 1.0), 4), "pairing_id": r.pairing_id,
-                                  "leg_ids": list(r.leg_ids), "cluster_id": cluster_of[r.crew_id]})
+                    items.append(
+                        {
+                            "risk_id": f"{run_id}:{r.crew_id}:{kind}",
+                            "crew_id": r.crew_id,
+                            "type": kind,
+                            "probability": round(min(max(p, 0.0), 1.0), 4),
+                            "pairing_id": r.pairing_id,
+                            "leg_ids": list(r.leg_ids),
+                            "cluster_id": cluster_of[r.crew_id],
+                        }
+                    )
         clusters: dict[str, list[str]] = {}
         for crew_id, cid in sorted(cluster_of.items()):
             clusters.setdefault(cid, []).append(crew_id)
         return items, clusters
 
-    def run(self, forecast: dict[str, Any], run_id: str | None = None, day: date | None = None,
-            run_time_s: float | None = None) -> RiskRun:
+    def run(
+        self,
+        forecast: dict[str, Any],
+        run_id: str | None = None,
+        day: date | None = None,
+        run_time_s: float | None = None,
+    ) -> RiskRun:
         started = time.perf_counter()
         run_id = run_id or str(forecast.get("run_id", "run"))
         day = day or self.day_of(forecast)
@@ -240,5 +287,15 @@ class RiskEngine:
         risks = self.score(day, paths)
         items, clusters = self.items(run_id, day, risks)
         q = pick_quantiles(quantile_frame(forecast), self.table(day), run_time_s)
-        return RiskRun(run_id, datetime.now(UTC).isoformat(), day, self.threshold, risks, items, clusters, paths,
-                       time.perf_counter() - started, q)
+        return RiskRun(
+            run_id,
+            datetime.now(UTC).isoformat(),
+            day,
+            self.threshold,
+            risks,
+            items,
+            clusters,
+            paths,
+            time.perf_counter() - started,
+            q,
+        )

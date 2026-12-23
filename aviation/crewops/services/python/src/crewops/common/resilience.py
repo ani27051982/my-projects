@@ -7,6 +7,7 @@ Recommended order when several are combined (what `Policy` does): retry, then ci
 bulkhead, then timeout, then the call. A retry therefore stops at once when the breaker opens, and
 every attempt is counted by the breaker.
 """
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -76,6 +77,7 @@ def _is_async(fn: Callable[..., Any]) -> bool:
 def _decorate(guard: Any, fn: Callable[..., Any]) -> Callable[..., Any]:
     """Wrap fn so that each call goes through guard.call (sync) or guard.acall (async)."""
     if _is_async(fn):
+
         @functools.wraps(fn)
         async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
             return await guard.acall(fn, *args, **kwargs)
@@ -106,10 +108,21 @@ class CircuitBreaker:
     through and counts as a success for the state machine, because the remote side did answer.
     """
 
-    def __init__(self, name: str, failure_threshold: int = 5, failure_rate: float = 0.5, window: int = 20,
-                 min_calls: int = 10, reset_timeout: float = 30.0, half_open_max_calls: int = 1,
-                 success_threshold: int = 1, failure_on: ExcTypes = (Exception,), ignore: ExcTypes = (),
-                 metrics: Metrics | None = None, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        name: str,
+        failure_threshold: int = 5,
+        failure_rate: float = 0.5,
+        window: int = 20,
+        min_calls: int = 10,
+        reset_timeout: float = 30.0,
+        half_open_max_calls: int = 1,
+        success_threshold: int = 1,
+        failure_on: ExcTypes = (Exception,),
+        ignore: ExcTypes = (),
+        metrics: Metrics | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         if failure_threshold < 1 or window < 1 or half_open_max_calls < 1 or success_threshold < 1:
             raise ValueError("thresholds, window and trial calls must be at least 1")
         if not 0.0 < failure_rate <= 1.0:
@@ -177,7 +190,8 @@ class CircuitBreaker:
         with self._lock:
             self._maybe_half_open()
             if self._state is BreakerState.OPEN or (
-                    self._state is BreakerState.HALF_OPEN and self._trials >= self.half_open_max_calls):
+                self._state is BreakerState.HALF_OPEN and self._trials >= self.half_open_max_calls
+            ):
                 self.rejected += 1
                 if self.metrics is not None:
                     self.metrics.rejected("breaker", self.name)
@@ -250,12 +264,20 @@ class CircuitBreaker:
         with self._lock:
             state = self.state
             failures = sum(self._outcomes)
-            retry_in = (max(self.reset_timeout - (self.clock() - self._opened_at), 0.0)
-                        if state is BreakerState.OPEN else 0.0)
-            return {"name": self.name, "state": state.name, "consecutive_failures": self._consecutive,
-                    "window_calls": len(self._outcomes), "window_failures": failures,
-                    "rejected": self.rejected, "opened": self.opened_count, "retry_in_s": round(retry_in, 2),
-                    "last_error": self.last_error}
+            retry_in = (
+                max(self.reset_timeout - (self.clock() - self._opened_at), 0.0) if state is BreakerState.OPEN else 0.0
+            )
+            return {
+                "name": self.name,
+                "state": state.name,
+                "consecutive_failures": self._consecutive,
+                "window_calls": len(self._outcomes),
+                "window_failures": failures,
+                "rejected": self.rejected,
+                "opened": self.opened_count,
+                "retry_in_s": round(retry_in, 2),
+                "last_error": self.last_error,
+            }
 
 
 # Bulkhead -----------------------------------------------------------------------------------------------------
@@ -263,8 +285,9 @@ class Bulkhead:
     """At most `max_concurrent` calls in flight, shared by threads and coroutines. A caller waits up to
     `max_wait` seconds for a free slot, then gets BulkheadFullError (0 means reject at once)."""
 
-    def __init__(self, name: str, max_concurrent: int = 10, max_wait: float = 0.0,
-                 metrics: Metrics | None = None) -> None:
+    def __init__(
+        self, name: str, max_concurrent: int = 10, max_wait: float = 0.0, metrics: Metrics | None = None
+    ) -> None:
         if max_concurrent < 1:
             raise ValueError("max_concurrent must be at least 1")
         self.name = name
@@ -330,8 +353,12 @@ class Bulkhead:
         return _decorate(self, fn)
 
     def snapshot(self) -> dict[str, Any]:
-        return {"name": self.name, "in_flight": self.in_flight, "max_concurrent": self.max_concurrent,
-                "rejected": self.rejected}
+        return {
+            "name": self.name,
+            "in_flight": self.in_flight,
+            "max_concurrent": self.max_concurrent,
+            "rejected": self.rejected,
+        }
 
 
 # Retry --------------------------------------------------------------------------------------------------------
@@ -446,9 +473,16 @@ class RateLimiter:
     """Token bucket: `rate` permits a second, bursts up to `burst`. A caller waits up to `max_wait` seconds
     for a permit, then gets RateLimitedError. Keeps a client inside a provider's published quota."""
 
-    def __init__(self, name: str, rate: float, burst: int = 1, max_wait: float = 0.0,
-                 metrics: Metrics | None = None, clock: Callable[[], float] = time.monotonic,
-                 sleep: Callable[[float], None] = time.sleep) -> None:
+    def __init__(
+        self,
+        name: str,
+        rate: float,
+        burst: int = 1,
+        max_wait: float = 0.0,
+        metrics: Metrics | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
         if rate <= 0 or burst < 1:
             raise ValueError("rate must be positive and burst at least 1")
         self.name, self.rate, self.burst, self.max_wait = name, rate, burst, max_wait
@@ -490,8 +524,10 @@ class RateLimiter:
         window of w seconds) and the current state (r permits remaining, t seconds until the quota is full)."""
         remaining, _, full_in = self.status()
         window = max(math.ceil(self.burst / self.rate), 1)
-        return {"RateLimit-Policy": f'"{policy}";q={self.burst};w={window}',
-                "RateLimit": f'"{policy}";r={remaining};t={math.ceil(full_in)}'}
+        return {
+            "RateLimit-Policy": f'"{policy}";q={self.burst};w={window}',
+            "RateLimit": f'"{policy}";r={remaining};t={math.ceil(full_in)}',
+        }
 
     def retry_after(self) -> int:
         """Whole seconds until a permit is free (at least 1), for a Retry-After header."""
@@ -595,13 +631,19 @@ class GuardedClient:
             return default
 
 
-def guard_redis(client: Any, metrics: Metrics | None = None, name: str = "redis", reset_timeout: float = 15.0,
-                failure_threshold: int = 3) -> GuardedClient | None:
+def guard_redis(
+    client: Any,
+    metrics: Metrics | None = None,
+    name: str = "redis",
+    reset_timeout: float = 15.0,
+    failure_threshold: int = 3,
+) -> GuardedClient | None:
     """Wrap a Redis client once (None stays None; an already guarded client is returned as it is)."""
     if client is None or isinstance(client, GuardedClient):
         return client
-    return GuardedClient(client, CircuitBreaker(name, failure_threshold=failure_threshold,
-                                                reset_timeout=reset_timeout, metrics=metrics))
+    return GuardedClient(
+        client, CircuitBreaker(name, failure_threshold=failure_threshold, reset_timeout=reset_timeout, metrics=metrics)
+    )
 
 
 def breakers_of(*sources: Any) -> list[CircuitBreaker]:

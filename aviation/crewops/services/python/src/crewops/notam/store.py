@@ -3,6 +3,7 @@ and the LLM call log (`llm_calls`, kept 30 days by a TTL index). Classes take a 
 
 `guard_stores` puts both behind one circuit breaker: while MongoDB is unreachable every store call fails at once
 with CircuitOpenError instead of waiting for server selection, and notam-service answers 503 with Retry-After."""
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -46,17 +47,32 @@ class NotamRepository:
         self.notams.create_index([("status", ASCENDING)], name="status")
         self.calls.create_index([("at", ASCENDING)], expireAfterSeconds=CALL_TTL_SECONDS, name="ttl_30_days")
 
-    def save(self, notam_id: str, station: str, text: str, status: str, parsed: dict[str, Any] | None,
-             issues: list[str], confirmed_by: str | None = None) -> None:
+    def save(
+        self,
+        notam_id: str,
+        station: str,
+        text: str,
+        status: str,
+        parsed: dict[str, Any] | None,
+        issues: list[str],
+        confirmed_by: str | None = None,
+    ) -> None:
         if status not in STATUSES:
             raise ValueError(f"unknown status {status}")
         fields: dict[str, Any] = {
-            "station": station, "text": text, "status": status, "parsed": parsed, "issues": issues,
-            "confirmed_by": confirmed_by, "updated_at": _now(),
-            "airport": parsed["airport"] if parsed else None, "valid_from": parsed["start"] if parsed else None,
+            "station": station,
+            "text": text,
+            "status": status,
+            "parsed": parsed,
+            "issues": issues,
+            "confirmed_by": confirmed_by,
+            "updated_at": _now(),
+            "airport": parsed["airport"] if parsed else None,
+            "valid_from": parsed["start"] if parsed else None,
         }
-        self.notams.update_one({"notam_id": notam_id}, {"$set": fields, "$setOnInsert": {"created_at": _now()}},
-                               upsert=True)
+        self.notams.update_one(
+            {"notam_id": notam_id}, {"$set": fields, "$setOnInsert": {"created_at": _now()}}, upsert=True
+        )
 
     def get(self, notam_id: str) -> dict[str, Any] | None:
         return _clean(self.notams.find_one({"notam_id": notam_id}))
@@ -71,8 +87,16 @@ class NotamRepository:
         return [d for d in map(_clean, cursor) if d is not None]
 
     def log_call(self, prompt_version: str, model: str, ok: bool, seconds: float, error: str | None = None) -> None:
-        self.calls.insert_one({"at": _now(), "prompt_version": prompt_version, "model": model, "ok": ok,
-                               "seconds": round(seconds, 4), "error": error})
+        self.calls.insert_one(
+            {
+                "at": _now(),
+                "prompt_version": prompt_version,
+                "model": model,
+                "ok": ok,
+                "seconds": round(seconds, 4),
+                "error": error,
+            }
+        )
 
 
 class ReviewQueue:
@@ -85,14 +109,25 @@ class ReviewQueue:
         self.items.create_index([("notam_id", ASCENDING)], unique=True, name="notam_id_unique")
         self.items.create_index([("status", ASCENDING), ("created_at", DESCENDING)], name="status_created")
 
-    def enqueue(self, notam_id: str, station: str, text: str, proposal: dict[str, Any] | None,
-                reasons: list[str]) -> None:
+    def enqueue(
+        self, notam_id: str, station: str, text: str, proposal: dict[str, Any] | None, reasons: list[str]
+    ) -> None:
         self.items.update_one(
             {"notam_id": notam_id},
-            {"$set": {"station": station, "text": text, "proposal": proposal, "reasons": reasons, "status": "OPEN",
-                      "resolution": None, "updated_at": _now()},
-             "$setOnInsert": {"created_at": _now()}},
-            upsert=True)
+            {
+                "$set": {
+                    "station": station,
+                    "text": text,
+                    "proposal": proposal,
+                    "reasons": reasons,
+                    "status": "OPEN",
+                    "resolution": None,
+                    "updated_at": _now(),
+                },
+                "$setOnInsert": {"created_at": _now()},
+            },
+            upsert=True,
+        )
 
     def get(self, notam_id: str) -> dict[str, Any] | None:
         return _clean(self.items.find_one({"notam_id": notam_id}))
@@ -102,14 +137,31 @@ class ReviewQueue:
         return [d for d in map(_clean, cursor) if d is not None]
 
     def resolve(self, notam_id: str, reviewer: str, action: str, final: dict[str, Any]) -> None:
-        self.items.update_one({"notam_id": notam_id}, {"$set": {
-            "status": "RESOLVED", "updated_at": _now(),
-            "resolution": {"by": reviewer, "action": action, "final": final, "at": _now()}}})
+        self.items.update_one(
+            {"notam_id": notam_id},
+            {
+                "$set": {
+                    "status": "RESOLVED",
+                    "updated_at": _now(),
+                    "resolution": {"by": reviewer, "action": action, "final": final, "at": _now()},
+                }
+            },
+        )
 
 
-def guard_stores(repo: NotamRepository, review: ReviewQueue, metrics: Metrics | None = None,
-                 failure_threshold: int = 3, reset_timeout: float = 10.0) -> tuple[Any, Any]:
+def guard_stores(
+    repo: NotamRepository,
+    review: ReviewQueue,
+    metrics: Metrics | None = None,
+    failure_threshold: int = 3,
+    reset_timeout: float = 10.0,
+) -> tuple[Any, Any]:
     """Both stores behind one breaker that counts only connection failures (not duplicate keys or bad queries)."""
-    breaker = CircuitBreaker("mongo-notam", failure_threshold=failure_threshold, reset_timeout=reset_timeout,
-                             failure_on=(ConnectionFailure,), metrics=metrics)
+    breaker = CircuitBreaker(
+        "mongo-notam",
+        failure_threshold=failure_threshold,
+        reset_timeout=reset_timeout,
+        failure_on=(ConnectionFailure,),
+        metrics=metrics,
+    )
     return GuardedClient(repo, breaker), GuardedClient(review, breaker)

@@ -1,4 +1,5 @@
 """Shared fixtures for the risk-engine tests."""
+
 # Author: Animesh Kumar Dubey
 import fnmatch
 

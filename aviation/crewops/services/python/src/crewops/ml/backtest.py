@@ -1,5 +1,6 @@
 """Backtest: scores every model on months it never saw, after the calibration month's conformal adjustment
 (and before it, for reference)."""
+
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -39,9 +40,16 @@ def backtest(bundle: ModelBundle, ds: Dataset, splits: tuple[str, ...] = ("test"
                     comparisons[f"{candidate}-{name}"] = paired_bootstrap(mine, pinball_rows(pred, y), days)
         by_split[split] = {"months": ds.meta.get("splits", {}).get(split), "rows": int(len(frame)), "models": models}
     first = by_split[splits[0]]
-    return {"generated_at": datetime.now(UTC).isoformat(), "model_version": bundle.version, "split": splits[0],
-            "months": first["months"], "models": first["models"], "winners": winners(first["models"]),
-            "comparisons": comparisons, "splits": by_split}
+    return {
+        "generated_at": datetime.now(UTC).isoformat(),
+        "model_version": bundle.version,
+        "split": splits[0],
+        "months": first["months"],
+        "models": first["models"],
+        "winners": winners(first["models"]),
+        "comparisons": comparisons,
+        "splits": by_split,
+    }
 
 
 def winners(models: dict) -> dict[str, str]:

@@ -1,5 +1,6 @@
 # Author: Animesh Kumar Dubey
 """Redis down: the solver still answers, with a lock held in this process instead of Redis."""
+
 from fastapi.testclient import TestClient
 
 from crewops.common.bus import MemoryBus, envelope
@@ -20,8 +21,15 @@ class DownRedis:
 
 
 def _request(scenario, scenario_id):
-    return envelope({"scenario_id": scenario_id, "cluster_id": "CL-down", "crew_ids": scenario.at_risk,
-                     "deadline_s": 20, "roster_version": 1})
+    return envelope(
+        {
+            "scenario_id": scenario_id,
+            "cluster_id": "CL-down",
+            "crew_ids": scenario.at_risk,
+            "deadline_s": 20,
+            "roster_version": 1,
+        }
+    )
 
 
 def test_redis_down_solves_with_a_local_lock(scenario):
@@ -35,8 +43,9 @@ def test_redis_down_solves_with_a_local_lock(scenario):
     worker._local_locks.add("CL-down")  # another solve of the cluster runs in this process
     assert worker.handle(_request(scenario, "sc-down-2")) is None
     degraded = worker.metrics.registry.get_sample_value(
-        "crewops_events_total", {"service": "recovery-solver", "topic": "recovery.requested.v1",
-                                 "outcome": "lock_degraded"})
+        "crewops_events_total",
+        {"service": "recovery-solver", "topic": "recovery.requested.v1", "outcome": "lock_degraded"},
+    )
     assert degraded == 2
     assert worker.breakers == [worker.redis.breaker]
 

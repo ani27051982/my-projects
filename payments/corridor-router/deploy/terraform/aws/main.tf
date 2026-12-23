@@ -5,7 +5,7 @@
 locals {
   prefix = "${var.name}-${var.environment}"
   azs    = slice(data.aws_availability_zones.available.names, 0, 3)
-  images = ["corridor-payout-api", "corridor-route-policy", "corridor-feature-server", "corridor-trainer"]
+  images = ["corridor-gateway", "corridor-payout-api", "corridor-route-policy", "corridor-feature-server", "corridor-trainer"]
 
   tags = {
     project     = var.name
@@ -214,7 +214,7 @@ resource "aws_msk_cluster" "kafka" {
 # ---------------------------------------------------------------- secrets and identity
 resource "aws_secretsmanager_secret" "app" {
   name        = "${local.prefix}/app"
-  description = "Merchant API keys, admin token, webhook secret and the Redis connection string"
+  description = "Partner keys, service client secret, webhook secret and the Redis connection string"
 }
 
 resource "aws_s3_bucket" "mlflow" {

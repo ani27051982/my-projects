@@ -36,6 +36,6 @@ It learns, from logged outcomes, which allowed route gives the best expected res
 
 ## Out of scope
 
-Real partner connections, real FX rates and real customer data. The simulator stands in for partners, and its hidden success curves let the tests measure how close a policy gets to the best possible routing.
+Real banks and real customer data. Simulated banks stand in for the partners behind the same connector that a real bank would use (mutual TLS, signed ISO 20022 messages, status requests), and their hidden success curves let the tests measure how close a policy gets to the best possible routing.
 
 [Back to the project](../README.md)

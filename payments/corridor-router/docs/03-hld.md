@@ -8,14 +8,19 @@
 
 | Service | Language | Responsibility |
 |---|---|---|
-| payout-api | Java | Merchant API, API keys, idempotency, compliance, orchestration, partner adapter, webhooks, review queue, operator API (Keycloak), Kafka events |
+| gateway | Java | The only way in: routes, caller check, limits per merchant and address, bulkhead, breakers, time limits |
+| payout-api | Java | Idempotency, compliance, the payout saga, partner connector, outbox, held payouts, review queue, operator API |
 | route-policy | Python | Route choice with propensities on ONNX Runtime, FX forecasts, rollout, reason normalisation, kill switch |
 | outcome-worker | Python | Consumes attempt outcomes from Kafka and pushes route health to Feast |
+| fx-worker | Python | Compares the partners' quotes with the published middle rate every minute |
+| analytics | Python | Writes every event to ClickHouse |
+| weekly-report, dataset-export (`reports` profile, CronJobs in Kubernetes) | Python | The Monday report and the Parquet training set |
 | feature-server | Python | Feast online features (route health) backed by Redis |
+| partner-simulator | Python | Five banks with mutual TLS, signature checks and a ledger, for tests and local use |
 | trainer and mlflow (`ml` profile) | Python | Training, tuning and the model registry |
-| postgres, redis, kafka, keycloak | | Payout data, the online store, events and operator identities |
-| otel-collector, jaeger, prometheus, grafana | | Traces, metrics and dashboards |
-| vllm (`gpu` profile) | | LLM for reason normalisation |
+| postgres, redis, kafka, clickhouse, keycloak | | Payouts, shared limits and features, events, analytics, identities |
+| otel-collector, jaeger, prometheus, loki, alertmanager, grafana | | Traces, metrics, logs, alerts and dashboards |
+| vllm (`gpu` profile) | | LLM for reason normalisation and the weekly summary |
 
 ## Split of responsibilities
 
@@ -23,24 +28,26 @@ Java owns money movement: it decides which routes are allowed, persists every de
 
 ## Failure handling
 
-- **Policy service down or slow (800 ms timeout):** the Java service falls back to the cheapest-quote rule and records the decision as `rules-fallback`.
-- **No model file:** the policy service routes by the rule and reports mode `rules-no-model`.
-- **Kill switch on:** the policy service routes by the rule until it is turned off.
-- **Partner soft failure:** the orchestrator asks for a new route, excluding the routes already tried.
-- **Route marked down by the health monitor:** the policy excludes it while another route is available.
-- **vLLM or Hugging Face model error:** the rules normaliser answers; a low-confidence answer goes to the review queue.
-- **Feature server down:** each route policy replica uses its own health monitor.
-- **Kafka down:** the payout result is already in PostgreSQL; the event is logged as unsent.
-- **Merchant webhook down:** the delivery is retried with exponential backoff up to six times, then marked failed.
+| What breaks | What happens | What an operator sees |
+|---|---|---|
+| Route policy down or slow (800 ms limit) | Its breaker opens and the payout takes the cheapest route whose partner is healthy, recorded as `rules-fallback` | Alert: routing model unavailable |
+| A partner refuses | The saga asks for a new route, without the ones already tried | Partner success on the dashboard |
+| A partner does not answer | The saga asks for the status seven times over about 20 minutes. If it stays unclear, the payout is held; it is never sent elsewhere on a guess | Alert: payout held |
+| A partner keeps failing | Its breaker opens and its health turns to down. A small share of low-value payouts keeps testing it, and the first success brings it back | Alert: partner breaker open |
+| The payout API stops in the middle of a payment | Another start continues the saga from the last finished step, with the same message id | Nothing to do |
+| PostgreSQL away | New payouts get a clear 503 with `Retry-After`; nothing is accepted that can't be saved | Alert: payout API errors |
+| Redis away | The gateway lets calls through without limits, and each route policy uses its own health view | Alert: rate limits off |
+| Kafka away | Payouts go on; events wait in the outbox and go out in order later | Alert: outbox waiting |
+| A merchant's webhook receiver down | A breaker per host pauses only that receiver, with six tries over time | Failed webhooks on the dashboard |
+| vLLM or Hugging Face model error | The rules normaliser answers; an uncertain answer goes to the review queue | Reason source on the dashboard |
+| Too much load | The gateway answers 429 per merchant and 503 when its bulkhead is full, before the payout API suffers | Rate-limited calls on the dashboard |
+
+The [failure tests](../infra/faults/run_faults.py) break these connections on the running platform and pass only when the payouts end correctly and the alert arrives.
 
 ## Deployment
 
 ![Cloud deployment](architecture/cloud-deployment.png)
 
-The same Helm chart runs on EKS, AKS and GKE, with managed PostgreSQL, Redis and Kafka from the Terraform. See the [deployment guide](07-deploy-to-the-cloud.md) and the [services table](06-cloud-services.md).
-
-## Target design
-
-The [original target architecture](architecture/target-hld.png) is now mostly built. What remains is listed in the README under "Implemented now and still planned".
+The same Helm chart runs on EKS, AKS and GKE, with managed PostgreSQL, Redis and Kafka from the Terraform. The Kubernetes Gateway API carries public traffic to the gateway service, and network policies allow only the connections in the picture. See the [deployment guide](07-deploy-to-the-cloud.md) and the [services table](06-cloud-services.md).
 
 [Back to the project](../README.md)

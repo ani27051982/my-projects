@@ -2,7 +2,7 @@
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
-addopts = "--cov=app --cov-report=term-missing --cov-fail-under=99"
+addopts = "--cov=app --cov=feature_repo --cov-report=term-missing --cov-fail-under=99"
 filterwarnings = ["ignore::DeprecationWarning"]
 
 [tool.coverage.run]

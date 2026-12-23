@@ -16,3 +16,4 @@ feature_repo/data/
 .terraform/
 *.tfstate*
 terraform.tfvars
+scan-results/

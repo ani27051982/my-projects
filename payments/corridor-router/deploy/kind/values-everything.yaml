@@ -1,0 +1,23 @@
+# Author: Animesh Kumar Dubey
+# Turns on every optional part of the chart, only to check that all templates render.
+config:
+  clickhouse: {url: "https://clickhouse.example.com:8443"}
+  partners:
+    mode: http
+    urls: {atlas: "https://atlas.example.com", harbor: "https://harbor.example.com"}
+    tlsSecret: partner-tls
+    signing: {secret: partner-signing}
+  fx: {partnerBaseUrl: "https://partners.example.com"}
+  mlflow: {trackingUri: "http://mlflow:5000"}
+  otel: {enabled: true}
+  redis: {fromSecret: true}
+  kafka: {saslFromSecret: true}
+analytics: {enabled: true}
+fxWorker: {enabled: true}
+training: {enabled: true, useTrainingData: true}
+trainingData: {enabled: true}
+rayCluster: {enabled: true}
+weeklyReport: {enabled: true, to: ops@example.com, smtp: {host: mail.example.com}}
+vllm: {enabled: true}
+publicRoute: {enabled: true, gatewayClassName: eg}
+monitoring: {enabled: true}

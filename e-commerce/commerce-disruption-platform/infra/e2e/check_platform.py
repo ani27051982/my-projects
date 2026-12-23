@@ -266,8 +266,16 @@ def operations() -> None:
     drawn = [t["expr"] for p in panels if p["type"] == "timeseries" for t in p["targets"]]
     # Quality, drift and take-overs have no data on a new platform; the rest has some by now.
     later = ("commerce_evaluation", "commerce_event_drift", "commerce_model_input_drift")
-    empty = [x for x in drawn if not metric(x) and not any(name in x for name in later)]
-    check(not empty, f"the dashboard draws every panel ({len(drawn)} queries) {empty or ''}")
+    empty = [x for x in drawn if not any(name in x for name in later)]
+
+    # A rate needs two values of a series, and the first one is only a few seconds old.
+    def all_drawn() -> bool:
+        empty[:] = [x for x in empty if not metric(x)]
+        if empty:
+            print(f"   still empty: {empty}", flush=True)
+        return not empty
+
+    wait_for(all_drawn, f"the dashboard draws every panel ({len(drawn)} queries)", 150, 15)
 
 
 def main() -> None:

@@ -34,15 +34,15 @@ infrastructure code is in [`deploy/terraform/`](../deploy/terraform/) and the He
 | Layer | Created by Terraform | Installed in the cluster by you |
 |---|---|---|
 | Network | VPC/VNet, private subnets, NAT, private DNS | |
-| Kubernetes | EKS / AKS / GKE Standard, system/app node pool, optional GPU pool (0 nodes unless `enable_gpu_pool = true`, tainted `nvidia.com/gpu`) | Ingress controller (AWS only), External Secrets Operator, NVIDIA device plugin (AWS, Azure), cert-manager (Azure) |
+| Kubernetes | EKS / AKS / GKE Standard, system/app node pool, optional GPU pool (0 nodes unless `enable_gpu_pool = true`, tainted `nvidia.com/gpu`) | Gateway API controller (AWS and Azure; GKE has its own), External Secrets Operator, Envoy AI Gateway, NVIDIA device plugin (AWS, Azure), cert-manager (Azure) |
 | Workload identity | IAM roles + EKS Pod Identity / managed identities + federated credentials / Google service accounts + Workload Identity bindings | Annotated service accounts (rendered by the chart) |
 | PostgreSQL 17 | RDS / Flexible Server / Cloud SQL, private only | Databases `mlflow` and `keycloak` on AWS (Terraform creates them on Azure and GCP) |
 | Redis-compatible cache | ElastiCache Serverless for Valkey / Azure Managed Redis / Memorystore for Valkey | |
-| Kafka | MSK Serverless (IAM auth) / Event Hubs Kafka endpoint / Managed Service for Apache Kafka | Topics on AWS (Terraform creates them on Azure and GCP) |
-| Secrets | Secrets Manager / Key Vault / Secret Manager with generated DB password, service token, Keycloak admin password and an empty OpenAI key slot | `ExternalSecret` + `ClusterSecretStore` (rendered by the chart) |
+| Kafka | MSK Serverless (IAM auth) / Event Hubs Kafka endpoint / Managed Service for Apache Kafka | Topics on AWS: the API creates them when it starts (Terraform creates them on Azure and GCP) |
+| Secrets | Secrets Manager / Key Vault / Secret Manager with generated DB password, the API's client secret for Keycloak, Keycloak admin password and an empty OpenAI key slot | `ExternalSecret` + `ClusterSecretStore` (rendered by the chart) |
 | Registry | ECR repositories / ACR / Artifact Registry | Your images |
 | Object storage | S3 / Blob container / GCS bucket for MLflow artifacts | |
-| Applications | | `api-java`, `agent-service`, `frontend`, MLflow, optional vLLM (this chart); Keycloak (operator); Qdrant (its chart) |
+| Applications | | gateway, API, agents, investigation worker, drift monitor, console, MLflow, optional vLLM (this chart); Keycloak (operator); Qdrant (its chart) |
 
 How the pieces fit:
 
@@ -50,13 +50,15 @@ How the pieces fit:
   cloud secret store; External Secrets Operator copies them into the Kubernetes Secret
   `commerce-secrets`, which the pods read.
 - Pods get cloud permissions only through their Kubernetes service account (workload identity):
-  `commerce-api` (Kafka), `commerce-agent` (read model artifacts, optional managed LLM),
+  `commerce-api` (Kafka), `commerce-agent` (Kafka, model artifacts, optional managed LLM),
   `commerce-mlflow` (artifact bucket), `external-secrets` (secret store), and on AWS/Azure the
   load-balancer controller. No access keys exist.
-- The agent service, vLLM and MLflow are private: NetworkPolicies let only the API reach the agent
-  service, and only the agent service reach vLLM and MLflow.
-- The Ingress serves `/` (console) and `/api` (API) on one host, for example
-  `commerce.example.com`. Keycloak gets its own host, for example `sso.example.com`.
+- Only the gateway can be reached from outside. NetworkPolicies let each other service be reached
+  only by the ones that call it.
+- One public host, for example `commerce.example.com`, leads through the Kubernetes Gateway API to
+  the gateway, which serves the console and the API. Keycloak gets its own host, for example
+  `sso.example.com`.
+- The model key is read by the AI gateway only; the agents never see it.
 
 ## Before you start (all clouds)
 
@@ -78,8 +80,8 @@ Decide up front:
   the values files assume the defaults; change both sides together.
 - **Two DNS names** you control: one for the console and API (`commerce.example.com` below) and
   one for Keycloak (`sso.example.com`). Replace them everywhere.
-- **Model provider.** The cloud values files use the OpenAI API for the LLM (key stored in the
-  secret store) and open sentence-transformers embeddings inside the pod. Self-hosting the LLM
+- **Model provider.** The cloud values files use the OpenAI API for the LLM through the AI gateway
+  (key stored in the secret store) and open sentence-transformers embeddings inside the pod. Self-hosting the LLM
   with vLLM needs a GPU node and GPU quota; see [Enable vLLM](#enable-vllm-on-the-gpu-node).
 - **Production hardening.** The defaults build a small development environment. For anything you
   care about set `deletion_protection = true`, use multi-AZ / zone-redundant databases, restrict
@@ -166,12 +168,29 @@ helm upgrade --install external-secrets external-secrets/external-secrets \
   -n external-secrets --create-namespace --wait
 ```
 
+The public address uses the Kubernetes Gateway API. Install its definitions and turn it on in the
+controller, then create the class `aws-alb` that `values-aws.yaml` names:
+
+```bash
+kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.0/standard-install.yaml
+helm upgrade aws-load-balancer-controller eks/aws-load-balancer-controller -n kube-system --reuse-values \
+  --set controllerConfig.featureGates.ALBGatewayAPI=true
+kubectl apply -f - <<'EOF'
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata: {name: aws-alb}
+spec: {controllerName: gateway.k8s.aws/alb}
+EOF
+```
+
+Then install the [AI gateway](#ai-gateway).
+
 `metrics-server` is installed by Terraform as an EKS add-on. The NVIDIA device plugin is needed
 only with the GPU node group, see [Enable vLLM](#enable-vllm-on-the-gpu-node).
 
 ### 6. Set the secret values you own
 
-Terraform generated the database password, service token and Keycloak admin password. Only the
+Terraform generated the database password, the client secret `service-client-secret` and the Keycloak admin password. Only the
 OpenAI key is yours to set (read it without echoing it into your shell history):
 
 ```bash
@@ -190,7 +209,7 @@ because the ExternalSecret expects every key to exist.
 REGISTRY=$($TF registry_url)          # <account>.dkr.ecr.<region>.amazonaws.com
 aws ecr get-login-password --region "$($TF region)" \
   | docker login --username AWS --password-stdin "$REGISTRY"
-export IMAGE_PREFIX="$REGISTRY/commerce" TAG=0.1.0
+export IMAGE_PREFIX="$REGISTRY/commerce" TAG=0.2.0
 ```
 
 Then run [Build and push the images](#build-and-push-the-images). ECR tags are immutable: use a new
@@ -202,45 +221,14 @@ RDS creates only the `commerce` database. Create `mlflow` and `keycloak` as in
 [Create the extra databases](#create-the-extra-databases), with `DB_HOST=$($TF db_endpoint)` and
 `DB_PASSWORD` from [Read the database password](#read-the-database-password).
 
-MSK Serverless has no topic API for Terraform, so create the two topics from a pod that uses the
-API's service account (its Pod Identity role may create topics):
-
-```bash
-kubectl create namespace commerce --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n commerce create serviceaccount commerce-api --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n commerce run kafka-admin --rm -it --restart=Never \
-  --image=apache/kafka:4.1.0 \
-  --overrides='{"spec":{"serviceAccountName":"commerce-api"}}' \
-  --env BOOTSTRAP="$($TF kafka_bootstrap_servers)" --command -- bash
-# inside the pod (pin the current aws-msk-iam-auth release from its GitHub page):
-curl -sSLo /tmp/msk-iam.jar \
-  https://github.com/aws/aws-msk-iam-auth/releases/download/v<version>/aws-msk-iam-auth-<version>-all.jar
-export CLASSPATH=/tmp/msk-iam.jar
-cat > /tmp/iam.properties <<'EOF'
-security.protocol=SASL_SSL
-sasl.mechanism=AWS_MSK_IAM
-sasl.jaas.config=software.amazon.msk.auth.iam.IAMLoginModule required;
-sasl.client.callback.handler.class=software.amazon.msk.auth.iam.IAMClientCallbackHandler
-EOF
-/opt/kafka/bin/kafka-topics.sh --bootstrap-server "$BOOTSTRAP" --command-config /tmp/iam.properties \
-  --create --topic commerce.operational-events --partitions 4
-/opt/kafka/bin/kafka-topics.sh --bootstrap-server "$BOOTSTRAP" --command-config /tmp/iam.properties \
-  --create --topic commerce.operational-events.dlt --partitions 1
-exit
-```
-
-Helm later adopts the `commerce-api` service account only if it was created by Helm, so delete
-the temporary one before installing: `kubectl -n commerce delete serviceaccount commerce-api`.
-
-**Event intake on MSK.** MSK Serverless accepts only IAM authentication. The API already ships
-`software.amazon.msk:aws-msk-iam-auth` 2.4.1, and `values-aws.yaml` sets the Spring Kafka properties
-(`SASL_SSL`, `AWS_MSK_IAM`) with `apiJava.eventsEnabled: true`, so nothing in the code needs to change.
+MSK Serverless accepts only IAM authentication. The API and the investigation worker sign in with
+their Pod Identity roles, and `values-aws.yaml` has the settings. The API creates the topics when it
+starts, so there is nothing to do for Kafka.
 
 ### 9. Keycloak and Qdrant
 
-Follow [Keycloak](#keycloak-with-the-keycloak-operator) and [Qdrant](#qdrant). For the Keycloak
-Ingress on EKS use `ingressClassName: alb` with the same `alb.ingress.kubernetes.io/*`
-annotations as `values-aws.yaml`.
+Follow [Keycloak](#keycloak-with-the-keycloak-operator) and [Qdrant](#qdrant). Give Keycloak an
+HTTPRoute of its own on the same class (`aws-alb`).
 
 ### 10. Install the platform
 
@@ -260,18 +248,18 @@ kubectl -n commerce rollout status deploy/commerce-platform-api-java --timeout=5
 1. Request a public certificate in ACM for both names, with DNS validation:
    `aws acm request-certificate --domain-name commerce.example.com --subject-alternative-names sso.example.com --validation-method DNS`.
    Add the CNAME records ACM shows (Route 53 can add them for you in the console), and wait for
-   the status `ISSUED`. The AWS Load Balancer Controller finds the certificate from the Ingress TLS host.
-2. Get the ALB host name: `kubectl -n commerce get ingress commerce-platform`.
+   the status `ISSUED`. Name the certificate in a `LoadBalancerConfiguration` that the Gateway refers to.
+2. Get the ALB host name: `kubectl -n commerce get gateway commerce-platform`.
 3. In Route 53 (or your DNS provider) create an alias/CNAME `commerce.example.com` to that ALB,
-   and the same for the Keycloak Ingress. ExternalDNS can automate this later.
-4. Optional: attach an AWS WAF web ACL with the `alb.ingress.kubernetes.io/wafv2-acl-arn` annotation.
+   and the same for Keycloak. ExternalDNS can automate this later.
+4. Optional: attach an AWS WAF web ACL in the same `LoadBalancerConfiguration`.
 
 ### 12. Verify, observe, then tear down
 
 - Run [Verify the deployment](#verify-the-deployment).
 - Observability: see [Observability](#observability) (ADOT collector to X-Ray / CloudWatch and
   Amazon Managed Service for Prometheus).
-- Tear down: [Tear down](#tear-down). On AWS, also delete the Ingress first so the controller
+- Tear down: [Tear down](#tear-down). On AWS, also delete the Gateway first so the controller
   removes the ALB, which Terraform does not own.
 
 ---
@@ -375,7 +363,7 @@ with the Kubernetes Secret cert-manager writes):
 
 ```bash
 helm upgrade --install cert-manager jetstack/cert-manager \
-  -n cert-manager --create-namespace --set crds.enabled=true --wait
+  -n cert-manager --create-namespace --set crds.enabled=true --set config.enableGatewayAPI=true --wait
 kubectl apply -f - <<'EOF'
 apiVersion: cert-manager.io/v1
 kind: ClusterIssuer
@@ -389,12 +377,13 @@ spec:
       name: letsencrypt-account
     solvers:
       - http01:
-          ingress:
-            ingressClassName: azure-alb-external
+          gatewayHTTPRoute:
+            parentRefs:
+              - {name: commerce-platform, namespace: commerce, kind: Gateway}
 EOF
 ```
 
-AKS already runs metrics-server. The NVIDIA device plugin is needed only with the GPU pool.
+Then install the [AI gateway](#ai-gateway). AKS already runs metrics-server. The NVIDIA device plugin is needed only with the GPU pool.
 
 ### 6. Set the secret values you own
 
@@ -408,14 +397,14 @@ unset OPENAI_API_KEY
 ```
 
 You need *Key Vault Secrets Officer* on the vault, which Terraform granted to whoever ran it.
-`redis-url` (Managed Redis key) and `kafka-sasl-jaas-config` (Event Hubs connection string) were
+`redis-url` (Managed Redis key) and the `kafka-sasl-…` secrets (Event Hubs connection string) were
 written by Terraform.
 
 ### 7. Build and push the images
 
 ```bash
 az acr login --name "$($TF registry_name)"
-export IMAGE_PREFIX="$($TF registry_url)/commerce" TAG=0.1.0
+export IMAGE_PREFIX="$($TF registry_url)/commerce" TAG=0.2.0
 ```
 
 Then run [Build and push the images](#build-and-push-the-images). AKS pulls with its kubelet
@@ -423,14 +412,14 @@ identity (AcrPull); no pull secret is needed.
 
 ### 8. Databases and Kafka topics
 
-Terraform created the `commerce`, `mlflow` and `keycloak` databases and the two event hubs
-`commerce.operational-events` (4 partitions) and `commerce.operational-events.dlt`. Nothing to do.
+Terraform created the `commerce`, `mlflow` and `keycloak` databases and an event hub for each of the
+five topics and their dead-letter topics. Nothing to do.
 
 ### 9. Keycloak and Qdrant
 
-Follow [Keycloak](#keycloak-with-the-keycloak-operator) and [Qdrant](#qdrant). For the Keycloak
-Ingress use `ingressClassName: azure-alb-external` with the `alb.networking.azure.io/alb-name`,
-`alb-namespace` and `cert-manager.io/cluster-issuer` annotations from `values-azure.yaml`.
+Follow [Keycloak](#keycloak-with-the-keycloak-operator) and [Qdrant](#qdrant). Give Keycloak an
+HTTPRoute and a Gateway of its own, with the `alb.networking.azure.io/alb-name`, `alb-namespace` and
+`cert-manager.io/cluster-issuer` annotations from `values-azure.yaml`.
 The Keycloak resource's `db.host` is `$($TF db_endpoint)`.
 
 ### 10. Install the platform
@@ -447,27 +436,28 @@ kubectl -n commerce get externalsecret commerce-secrets
 kubectl -n commerce rollout status deploy/commerce-platform-api-java --timeout=5m
 ```
 
-Make Application Gateway for Containers probe the API's readiness endpoint, so the gateway does
-not mark the API unhealthy when its default probe path answers 401:
+Application Gateway for Containers checks its targets at `/`, which is the console behind our
+gateway, so it needs no health policy. To check the gateway's own readiness instead:
 
 ```bash
 kubectl apply -f - <<'EOF'
 apiVersion: alb.networking.azure.io/v1
 kind: HealthCheckPolicy
 metadata:
-  name: api-java
+  name: gateway
   namespace: commerce
 spec:
   targetRef:
     group: ""
     kind: Service
-    name: commerce-platform-api-java
+    name: commerce-platform-gateway
     namespace: commerce
   default:
     interval: 10s
     timeout: 3s
     healthyThreshold: 1
     unhealthyThreshold: 3
+    port: 9080
     http:
       path: /actuator/health/readiness
       match:
@@ -479,7 +469,7 @@ EOF
 
 ### 11. DNS and TLS
 
-1. `kubectl -n commerce get ingress commerce-platform` shows the gateway's FQDN
+1. `kubectl -n commerce get gateway commerce-platform` shows the public FQDN
    (`*.alb.azure.com`).
 2. In Azure DNS (or your provider) create a CNAME `commerce.example.com` to that FQDN, and the
    same for `sso.example.com`.
@@ -545,9 +535,9 @@ kubectl get nodes -L commerce.io/pool
 
 ### 5. Install cluster add-ons
 
-GKE already provides the Ingress controller (external Application Load Balancer),
+GKE already provides the Gateway API controller (external Application Load Balancer),
 metrics-server, Managed Service for Prometheus collection and, on GPU nodes, the NVIDIA driver
-and device plugin. Only External Secrets Operator is missing:
+and device plugin. External Secrets Operator and the [AI gateway](#ai-gateway) are missing:
 
 ```bash
 ESO_SA=$(terraform -chdir=deploy/terraform/gcp output -json workload_service_accounts | jq -r '."external-secrets"')
@@ -572,23 +562,23 @@ unset OPENAI_API_KEY
 
 ```bash
 gcloud auth configure-docker "$($TF region)-docker.pkg.dev"
-export IMAGE_PREFIX="$($TF registry_url)" TAG=0.1.0
+export IMAGE_PREFIX="$($TF registry_url)" TAG=0.2.0
 ```
 
 Then run [Build and push the images](#build-and-push-the-images). Note that on GCP the images
-live directly under the repository (`.../commerce/api-java`), which `IMAGE_PREFIX` already
+live directly under the repository (`.../commerce/api`), which `IMAGE_PREFIX` already
 includes. Tags are immutable.
 
 ### 8. Databases and Kafka topics
 
-Terraform created the `commerce`, `mlflow` and `keycloak` databases and both Kafka topics.
+Terraform created the `commerce`, `mlflow` and `keycloak` databases and all Kafka topics.
 Nothing to do.
 
 **Event intake on Managed Kafka.** Managed Kafka authenticates with Google credentials. Through
 Workload Identity the API uses SASL/OAUTHBEARER with Google's login handler,
 `com.google.cloud.hosted.kafka:managed-kafka-auth-login-handler` 1.0.7, which the API already ships.
 `values-gcp.yaml` sets `SASL_SSL`, `OAUTHBEARER` and the callback handler with
-`apiJava.eventsEnabled: true`. Google's Managed Kafka documentation asks for the Kubernetes service account annotation
+`apiJava.eventsEnabled: true`; the investigation worker uses the same identity with `GCP_IAM`. Google's Managed Kafka documentation asks for the Kubernetes service account annotation
 `iam.gke.io/return-principal-id-as-email: "true"` with Workload Identity (GKE 1.31.1 or later);
 `values-gcp.yaml` sets it on `commerce-api`.
 
@@ -596,9 +586,7 @@ Workload Identity the API uses SASL/OAUTHBEARER with Google's login handler,
 
 Follow [Keycloak](#keycloak-with-the-keycloak-operator) and [Qdrant](#qdrant). For Keycloak on
 GKE reserve a second global static IP (`gcloud compute addresses create commerce-sso --global`),
-and give its Ingress the `kubernetes.io/ingress.class: gce` and
-`kubernetes.io/ingress.global-static-ip-name: commerce-sso` annotations plus its own
-`ManagedCertificate` for `sso.example.com`.
+and give it a Gateway of its own with that address and a certificate for `sso.example.com`.
 
 ### 10. Install the platform
 
@@ -616,12 +604,13 @@ kubectl -n commerce rollout status deploy/commerce-platform-api-java --timeout=5
 
 ### 11. DNS and TLS
 
-1. `terraform output ingress_static_ip` is the address to publish. Create an A record
+1. `terraform output public_static_ip` is the address to publish. Create an A record
    `commerce.example.com` pointing to it in Cloud DNS (or your provider), and one for
    `sso.example.com` pointing to the second static IP.
-2. The `ManagedCertificate` becomes `Active` once DNS resolves to the load balancer; this can take
-   15-60 minutes: `kubectl -n commerce describe managedcertificate commerce-platform`.
-3. Optional: a Cloud Armor security policy attached through a `BackendConfig`.
+2. TLS: create a certificate map in Certificate Manager for both names and set the annotation
+   `networking.gke.io/certmap` in `publicRoute.annotations`, with `publicRoute.tls.enabled: false`.
+   Or keep the Kubernetes Secret `commerce-tls` and fill it with cert-manager.
+3. Optional: a Cloud Armor security policy attached through a `GCPBackendPolicy`.
 
 ### 12. Verify, observe, then tear down
 
@@ -641,25 +630,18 @@ Run from the repository root after the cloud-specific `docker login` that sets `
 and `TAG`. Clusters run `linux/amd64` nodes, so build for that platform:
 
 ```bash
-docker buildx build --platform linux/amd64 --push \
-  -t "$IMAGE_PREFIX/api-java:$TAG" services/api-java
-
+build() { docker buildx build --platform linux/amd64 --push "$@"; }
+build -t "$IMAGE_PREFIX/gateway:$TAG" services/gateway-java
+build -t "$IMAGE_PREFIX/api:$TAG" services/api-java
 # INSTALL_ML=true adds sentence-transformers, the zero-shot triage model runtime and MLflow.
-docker buildx build --platform linux/amd64 --push --build-arg INSTALL_ML=true \
-  -t "$IMAGE_PREFIX/agent-service:$TAG" services/agents
-
-# The console's URLs are baked in at build time.
-docker buildx build --platform linux/amd64 --push \
-  --build-arg VITE_API_URL=https://commerce.example.com \
-  --build-arg VITE_OIDC_URL=https://sso.example.com \
-  --build-arg VITE_OIDC_REALM=commerce \
-  --build-arg VITE_OIDC_CLIENT_ID=commerce-console \
-  -t "$IMAGE_PREFIX/frontend:$TAG" frontend
-
+build --build-arg INSTALL_ML=true -t "$IMAGE_PREFIX/agents:$TAG" services/agents
+build -t "$IMAGE_PREFIX/console:$TAG" frontend
 # MLflow server with the PostgreSQL driver and cloud storage SDKs.
-docker buildx build --platform linux/amd64 --push \
-  -t "$IMAGE_PREFIX/mlflow:3.18.0" deploy/mlflow
+build -t "$IMAGE_PREFIX/mlflow:3.19.0" deploy/mlflow
 ```
+
+The console reads its sign-in address when it starts (`frontend.oidcUrl`), so one image fits every
+environment.
 
 Use the same tags in your values file. In CI, push from GitHub Actions with OIDC federation
 instead of long-lived keys (see the table at the end).
@@ -743,14 +725,15 @@ provider are [below](#keycloak-or-a-managed-identity-provider).)
      proxy:
        headers: xforwarded
      ingress:
-       enabled: false   # create your own Ingress for sso.example.com with the cloud's class
+       enabled: false   # sso.example.com gets an HTTPRoute, see below
    ```
 
-   Create an Ingress for `sso.example.com` that routes to `keycloak-service` port 8080 with the
-   same class and annotations as the platform's Ingress on that cloud.
+   Create a Gateway and an HTTPRoute for `sso.example.com` that lead to `keycloak-service` port 8080,
+   with the same class and annotations as the platform's on that cloud.
 
 4. Import the realm. Start from [`infra/keycloak/commerce-realm.json`](../infra/keycloak/commerce-realm.json)
-   and change it first: **remove the `users` block** (it holds local demo passwords), set the
+   and change it first: **remove the `users` block** (it holds local demo passwords), replace the
+   secret of the `commerce-api` client with the one in the secret store (`service-client-secret`), set the
    `commerce-console` client's `redirectUris` to `https://commerce.example.com/*` and
    `webOrigins` to `https://commerce.example.com`, and set `sslRequired` to `external`. Then wrap
    it in a `KeycloakRealmImport` resource (`spec.keycloakCRName: keycloak`, `spec.realm:` the
@@ -782,9 +765,32 @@ Two options:
   default storage class (gp3 / managed-csi / standard-rwo). Production: 3 replicas and snapshots
   to object storage.
 
-The collection is created on first start. Its vector size must match `embeddingDimension` (384
-for the sentence-transformers model in the values files); if you switch embedding provider,
-delete the collection so it is recreated.
+The collection is created on first start. Its vector size must match `ai.embedding.dimension` (384
+for the sentence-transformers model in the values files). When you switch the embedding model, set
+a new `ai.collection` too, because vectors of different models must not mix.
+
+### AI gateway
+
+All model calls go through Envoy AI Gateway, which holds the keys and counts tokens. The cloud values
+use its controller (`aiGateway.mode: controller`), which needs Envoy Gateway:
+
+```bash
+helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm --version v1.10.1 \
+  -n envoy-gateway-system --create-namespace --wait \
+  -f https://raw.githubusercontent.com/envoyproxy/ai-gateway/v1.3.0/manifests/envoy-gateway-values.yaml
+helm upgrade --install aieg-crd oci://docker.io/envoyproxy/ai-gateway-crds-helm --version v1.3.0 \
+  -n envoy-ai-gateway-system --create-namespace
+helm upgrade --install aieg oci://docker.io/envoyproxy/ai-gateway-helm --version v1.3.0 \
+  -n envoy-ai-gateway-system --create-namespace --wait
+kubectl apply -f - <<'EOF'
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata: {name: envoy-ai-gateway}
+spec: {controllerName: gateway.envoyproxy.io/gatewayclass-controller}
+EOF
+```
+
+For a small cluster, `aiGateway.mode: standalone` runs everything in one pod of the chart instead.
 
 ### Enable vLLM on the GPU node
 
@@ -808,15 +814,16 @@ delete the collection so it is recreated.
    ```yaml
    vllm:
      enabled: true          # runs vllm/vllm-openai:v0.35.0 with one GPU
-   agentService:
-     llmModel: Qwen/Qwen2.5-7B-Instruct   # must equal vllm.servedModelName (or vllm.model)
-     ai:
-       llmProvider: vllm    # VLLM_BASE_URL defaults to the in-release service
+   ai:
+     llm:
+       provider: vllm       # the address defaults to the in-release service
+       model: Qwen/Qwen2.5-7B-Instruct    # must equal vllm.servedModelName (or vllm.model)
+       backupModel: ""      # or keep agent-backup, which still needs a key
    ```
 
    On Azure the T4 has 16 GB and no bfloat16, so `values-azure.yaml` loads the 4-bit AWQ build
-   under the same served name. With vLLM plus Hugging Face embeddings no OpenAI key is needed;
-   `agentService.openaiApiKeyOptional: true` lets the pod start without one.
+   under the same served name. With vLLM, no backup model and Hugging Face embeddings, no OpenAI key is
+   needed.
 4. The first start downloads about 15 GB of weights; the startup probe allows 20 minutes.
    Follow with `kubectl -n commerce logs deploy/commerce-platform-vllm -f`.
 5. Scale the GPU pool back to 0 when you are not using it (set `vllm.enabled: false`, then the
@@ -824,8 +831,8 @@ delete the collection so it is recreated.
    `aws eks update-nodegroup-config`).
 
 Managed alternative: Amazon Bedrock, Azure OpenAI models in Microsoft Foundry, or Gemini models
-in Gemini Enterprise Agent Platform (formerly Vertex AI). The agent service talks to OpenAI-compatible
-endpoints; a cloud adapter or an OpenAI-compatible gateway is needed for these, and the Terraform
+in Gemini Enterprise Agent Platform (formerly Vertex AI). The AI gateway can translate to them with a
+backend of that provider's kind; the chart renders only OpenAI-compatible ones today. The Terraform
 variables `enable_bedrock_access` (AWS) and `enable_vertex_ai_access` (GCP) grant the agent's
 identity the permission.
 
@@ -833,24 +840,15 @@ identity the permission.
 
 The chart's MLflow server (`mlflow.enabled: true`) keeps runs and the model registry in the
 `mlflow` database and proxies artifacts to the bucket/container with its workload identity
-(`--serve-artifacts`), so clients only need `MLFLOW_TRACKING_URI`, which the chart sets on the
-agent service.
+(`--serve-artifacts`), so clients only need `MLFLOW_TRACKING_URI`, which the chart sets.
 
-Register the risk model so `RISK_MODEL_URI=models:/commerce-risk-model/1` resolves:
+The weekly learning job (`jobs.learning`) trains the risk model and the forecaster on closed cases. It
+marks a version as `champion` only when it beats the one in use. Once a champion exists, set
+`ai.riskModelUri: models:/commerce-risk-model@champion` and
+`ai.forecastModelUri: models:/commerce-forecast-model@champion`. Until then the built-in models serve.
 
-```bash
-kubectl -n commerce port-forward svc/commerce-platform-mlflow 5000:5000
-# In another terminal, from services/agents with requirements.txt and requirements-ml.txt installed:
-python -m app.training.train_risk --tracking-uri http://localhost:5000 --register
-```
-
-The NetworkPolicy admits only the agent service to MLflow; `kubectl port-forward` goes through
-the kubelet and still works for the UI and for logging models from your machine.
-
-Until version 1 of `commerce-risk-model` exists, leave `agentService.ai.riskModelUri` empty so
-the service uses its built-in model. If MLflow rejects requests with an invalid `Host` header,
-add `--allowed-hosts=commerce-platform-mlflow,commerce-platform-mlflow:5000,localhost:5000` to
-`mlflow.extraArgs`.
+Network policies admit only the agents and the jobs to MLflow; `kubectl port-forward` goes through
+the kubelet and still works for its pages.
 
 Managed alternatives: Amazon SageMaker AI with MLflow (serverless MLflow Apps), Azure Machine
 Learning (MLflow-compatible tracking and registry), and Gemini Enterprise Agent Platform
@@ -863,7 +861,7 @@ Experiments and Model Registry; see the table below.
 kubectl -n commerce get pods,externalsecret
 # 2. Health through the cluster network
 kubectl -n commerce run hc --rm -i --restart=Never --image=curlimages/curl:8.11.1 -- \
-  curl -fsS http://commerce-platform-api-java:8080/actuator/health/readiness
+  curl -fsS -o /dev/null -w '%{http_code}\n' http://commerce-platform-gateway:8088/
 kubectl -n commerce exec deploy/commerce-platform-agent-service -- \
   python -c "import urllib.request;print(urllib.request.urlopen('http://localhost:8000/health/ready').read())"
 # 3. Through the load balancer
@@ -873,9 +871,7 @@ curl -sS  https://commerce.example.com/api/v1/cases -o /dev/null -w '%{http_code
 
 4. **Sign in.** Open `https://commerce.example.com`, sign in as a user with `OPS_ANALYST`,
    create a case and run an investigation; sign in as a second user with `APPROVER` and record a
-   decision. The end-to-end script also works against the cloud:
-   `python3 infra/e2e/check_platform.py --keycloak https://sso.example.com --api https://commerce.example.com`
-   (it expects the demo users, so create users with those names in a test realm only).
+   decision. [`deploy/kind/check_cluster.py`](../deploy/kind/check_cluster.py) shows the same steps as a script.
 5. **Post a test event** with a Kafka client pod on the cloud's
    auth settings from [Kafka authentication by cloud](#kafka-authentication-by-cloud):
 
@@ -886,8 +882,8 @@ curl -sS  https://commerce.example.com/api/v1/cases -o /dev/null -w '%{http_code
    ```
 
    A new case appears in the console and its **Timeline** shows the event.
-6. **Traces.** Open the cloud's trace viewer and look for `commerce-api` and
-   `commerce-agent-service`.
+6. **Traces.** Open the cloud's trace viewer and look for a trace that goes from `commerce-gateway`
+   through `commerce-api` to `commerce-investigation-worker`.
 
 ### Tear down
 
@@ -916,7 +912,9 @@ window needs them restored or purged.
 ## Kafka authentication by cloud
 
 The API reads `KAFKA_BOOTSTRAP_SERVERS` and Spring Boot maps `SPRING_KAFKA_*` environment
-variables onto `spring.kafka.*`; the values files set them through `apiJava.extraEnv`.
+variables onto `spring.kafka.*`; the values files set them through `apiJava.extraEnv`. The
+investigation worker takes `config.kafka.securityProtocol` and `config.kafka.saslMechanism`, with
+`AWS_MSK_IAM` and `GCP_IAM` for the cloud identities.
 
 | | AWS: MSK Serverless | Azure: Event Hubs | Google Cloud: Managed Kafka |
 |---|---|---|---|
@@ -924,10 +922,10 @@ variables onto `spring.kafka.*`; the values files set them through `apiJava.extr
 | Protocol | `SASL_SSL`, mechanism `AWS_MSK_IAM` | `SASL_SSL`, mechanism `PLAIN` | `SASL_SSL`, mechanism `OAUTHBEARER` (or `PLAIN`) |
 | Credentials | Pod Identity role (`kafka-cluster:*` actions) | user `$ConnectionString`, password = connection string of the `commerce-app` rule (Key Vault `kafka-sasl-jaas-config`) | Workload Identity, role `managedkafka.client` |
 | Library in the API (already included) | `software.amazon.msk:aws-msk-iam-auth` | none needed | `com.google.cloud.hosted.kafka:managed-kafka-auth-login-handler` |
-| Topics | create with the Kafka CLI | event hubs created by Terraform | topics created by Terraform |
+| Topics | created by the API at its start | event hubs created by Terraform | topics created by Terraform |
 | Environment variables | `SPRING_KAFKA_SECURITY_PROTOCOL=SASL_SSL`, `SPRING_KAFKA_PROPERTIES_SASL_MECHANISM=AWS_MSK_IAM`, `..._SASL_JAAS_CONFIG=software.amazon.msk.auth.iam.IAMLoginModule required;`, `..._SASL_CLIENT_CALLBACK_HANDLER_CLASS=software.amazon.msk.auth.iam.IAMClientCallbackHandler` | `SPRING_KAFKA_SECURITY_PROTOCOL=SASL_SSL`, `SPRING_KAFKA_PROPERTIES_SASL_MECHANISM=PLAIN`, `..._SASL_JAAS_CONFIG` from the Secret | `SPRING_KAFKA_SECURITY_PROTOCOL=SASL_SSL`, `SPRING_KAFKA_PROPERTIES_SASL_MECHANISM=OAUTHBEARER`, `..._SASL_LOGIN_CALLBACK_HANDLER_CLASS=com.google.cloud.hosted.kafka.auth.GcpLoginCallbackHandler`, `..._SASL_JAAS_CONFIG=org.apache.kafka.common.security.oauthbearer.OAuthBearerLoginModule required;` |
 
-The Python agent service does not use Kafka. Event Hubs also supports Entra ID (OAUTHBEARER);
+Event Hubs also supports Entra ID (OAUTHBEARER);
 Terraform already gives the API's identity the *Azure Event Hubs Data Sender/Receiver* roles if
 you move off the connection string later.
 
@@ -947,7 +945,7 @@ console's sign-in code (`keycloak-js`). Keycloak avoids all three, which is why 
 
 ## Observability
 
-Both services send OTLP over HTTP to `config.otelExporterOtlpEndpoint`. Run an OpenTelemetry
+All services send traces, metrics and logs with OTLP over HTTP to `config.otelExporterOtlpEndpoint`. Run an OpenTelemetry
 Collector in the cluster (the `open-telemetry/opentelemetry-collector` Helm chart, or the cloud's
 distribution) and change only its exporters per cloud:
 
@@ -1006,7 +1004,7 @@ Product names checked in December 2026; they change, so confirm in the provider'
 | Vector database | Qdrant Cloud (AWS Marketplace) or self-hosted Qdrant | Qdrant Cloud (Azure Marketplace) or self-hosted Qdrant | Qdrant Cloud (Google Cloud Marketplace) or self-hosted Qdrant | Native alternatives (OpenSearch, Azure AI Search, AlloyDB/Vector Search) would need a new retrieval adapter |
 | Identity / OIDC | Keycloak on EKS, or Amazon Cognito | Keycloak on AKS, or Microsoft Entra ID | Keycloak on GKE, or Identity Platform | Managed IdPs need claim-mapping and console changes |
 | Secrets | AWS Secrets Manager | Azure Key Vault | Secret Manager | Synced by External Secrets Operator |
-| LLM: managed API | Amazon Bedrock | Azure OpenAI models in Microsoft Foundry (formerly Azure AI Foundry) | Gemini Enterprise Agent Platform (formerly Vertex AI) | Needs a provider adapter or OpenAI-compatible gateway |
+| LLM: managed API | Amazon Bedrock | Azure OpenAI models in Microsoft Foundry (formerly Azure AI Foundry) | Gemini Enterprise Agent Platform (formerly Vertex AI) | Through the AI gateway |
 | LLM: self-hosted | vLLM on EKS GPU nodes (g6 / L4) | vLLM on AKS GPU nodes (NC T4 / A10 / A100) | vLLM on GKE GPU nodes (G2 / L4) | This chart's `vllm` component |
 | Embeddings | sentence-transformers in the agent pod; or Amazon Titan / Cohere on Bedrock | sentence-transformers in the pod; or Azure OpenAI embeddings | sentence-transformers in the pod; or Gemini embeddings | Changing the model changes the vector size; recreate the collection |
 | ML tracking / registry | Amazon SageMaker AI with MLflow, or self-hosted MLflow | Azure Machine Learning (MLflow-compatible), or self-hosted MLflow | Gemini Enterprise Agent Platform Experiments and Model Registry, or self-hosted MLflow | The chart ships a self-hosted MLflow |
@@ -1016,9 +1014,9 @@ Product names checked in December 2026; they change, so confirm in the provider'
 | Dashboards | Amazon Managed Grafana | Azure Managed Grafana | Cloud Monitoring (or Grafana) | |
 | DNS | Amazon Route 53 | Azure DNS | Cloud DNS | ExternalDNS can manage records from Kubernetes |
 | TLS certificates | AWS Certificate Manager | cert-manager + Let's Encrypt (or Key Vault certificates) | Google-managed certificates (Certificate Manager) | |
-| Ingress / load balancer | Application Load Balancer via AWS Load Balancer Controller | Application Gateway for Containers | GKE Ingress / Gateway (external Application Load Balancer) | Azure's NGINX-based app-routing add-on stopped getting fixes in November 2026 |
+| Gateway API / load balancer | Application Load Balancer via AWS Load Balancer Controller | Application Gateway for Containers | GKE Gateway (external Application Load Balancer) | Ingress NGINX and Azure's add-on based on it get no more fixes |
 | WAF | AWS WAF | Azure Web Application Firewall (on Application Gateway for Containers or Front Door) | Google Cloud Armor | |
-| Frontend static hosting + CDN | Amazon S3 + Amazon CloudFront | Azure Static Web Apps, or Blob Storage + Azure Front Door | Cloud Storage + Cloud CDN, or Firebase Hosting | Optional: today the console is an nginx pod behind the same Ingress |
+| Frontend static hosting + CDN | Amazon S3 + Amazon CloudFront | Azure Static Web Apps, or Blob Storage + Azure Front Door | Cloud Storage + Cloud CDN, or Firebase Hosting | Optional: today the console is an nginx pod behind the gateway |
 | CI/CD from GitHub Actions | GitHub OIDC provider + IAM role (`aws-actions/configure-aws-credentials`) | Entra ID workload identity federation (`azure/login`) | Workload Identity Federation (`google-github-actions/auth`) | No long-lived cloud keys in GitHub secrets |
 
 ## Which cloud to pick

@@ -13,6 +13,9 @@ COPY notification-service/pom.xml notification-service/
 COPY api-gateway/pom.xml api-gateway/
 # Resolve dependencies in their own layer so code changes do not re-download them.
 RUN mvn -B -q -pl api-gateway -am dependency:go-offline -Djacoco.skip=true || true
+# The gateway's tests compile against crewops-common's test-jar (FailureLab), so -am builds that module
+# from its sources too; -DskipTests still compiles the tests, it only does not run them.
+COPY crewops-common/src crewops-common/src
 COPY api-gateway/src api-gateway/src
 RUN mvn -B -q -pl api-gateway -am package -DskipTests -Djacoco.skip=true \
  && cp api-gateway/target/api-gateway-*.jar /src/app.jar \
@@ -20,7 +23,12 @@ RUN mvn -B -q -pl api-gateway -am package -DskipTests -Djacoco.skip=true \
 
 # ---- runtime stage --------------------------------------------------------------------------
 FROM eclipse-temurin:25-jre
-RUN groupadd --system --gid 10001 crewops \
+# Ubuntu's security updates published since the base image was built, and no /usr/bin/pebble: Ubuntu's service
+# manager ships in the base image outside any package (so apt never updates its Go runtime), and nothing here runs it.
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/* /usr/bin/pebble \
+ && groupadd --system --gid 10001 crewops \
  && useradd --system --uid 10001 --gid crewops --home-dir /app --shell /usr/sbin/nologin crewops
 WORKDIR /app
 # Spring Boot layers, least to most frequently changed.

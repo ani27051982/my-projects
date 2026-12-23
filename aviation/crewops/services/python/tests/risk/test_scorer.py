@@ -1,0 +1,98 @@
+"""The vectorised breach arithmetic must agree with RuleSet.check."""
+# Author: Animesh Kumar Dubey
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from crewops.common.rules import Leg, RuleSet
+from crewops.risk.scorer import BreachScorer, LegTable, check_codes, delayed_duty, make_spec
+
+
+def test_vectorised_codes_match_ruleset_check_on_sampled_paths(engine, storm_day, forecast):
+    day = storm_day.service_date
+    paths = engine.sample(day, forecast, "agree", n_paths=60)
+    scorer = engine.scorer(day)
+    world = engine.world
+    table = engine.table(day)
+    compared = hits = 0
+    for spec in engine.specs(day):
+        pairing = world.pairings[spec.pairing_id]
+        legs = [world.leg(x, x in pairing.deadhead) for x in spec.leg_ids]
+        hist, nxt = engine.crew_context(spec.crew_id, spec.leg_ids[0], spec.leg_ids[-1])
+        res = scorer.evaluate(spec, paths.dep, paths.arr)
+        for k in range(0, paths.n, 6):
+            idx = [table.index[x] for x in spec.leg_ids]
+            duty = delayed_duty(world.rules, legs, list(paths.dep[k, idx]), list(paths.arr[k, idx]))
+            expect = check_codes(world.rules, hist, duty, nxt)
+            got = {code for code, arr in res.codes.items() if arr[k]}
+            assert got == expect, (spec.crew_id, k)
+            assert bool(res.breach[k]) == bool(expect)
+            compared += 1
+            hits += bool(expect)
+    assert compared > 500 and hits > 5
+
+
+def _table(rows):
+    frame = pd.DataFrame(rows, columns=["leg_id", "tail_no", "origin", "dest", "sched_dep", "sched_arr"])
+    return LegTable.from_frame(frame)
+
+
+def test_cumulative_rest_and_connection_cases_match_ruleset():
+    rules = RuleSet.load()
+    ny = ZoneInfo("America/New_York")
+    base = datetime(2026, 3, 9, 8, 0, tzinfo=ny)
+    hist = []
+    for d in range(5, 0, -1):
+        rep = base - timedelta(days=d)
+        legs = [Leg(rep + timedelta(hours=1), rep + timedelta(hours=4), False, f"h{d}a"),
+                Leg(rep + timedelta(hours=5), rep + timedelta(hours=9, minutes=50), False, f"h{d}b")]
+        hist.append(rules.duty(legs))
+    assert 45 < sum(d.fdp_hours for d in hist) < 54
+    rows, legs = [], []
+    starts = [(0, 2, "T1"), (3, 5, "T2")]
+    for i, (a, b, tail) in enumerate(starts):
+        dep, arr = base + timedelta(hours=a), base + timedelta(hours=b)
+        legs.append(Leg(dep, arr, False, f"L{i}"))
+        rows.append((f"L{i}", tail, "ATL", "BOS" if i == 0 else "ATL", pd.Timestamp(dep).tz_convert("UTC"),
+                     pd.Timestamp(arr).tz_convert("UTC")))
+    table = _table(rows)
+    nxt = rules.duty([Leg(base + timedelta(hours=16, minutes=30), base + timedelta(hours=18), False, "N0")])
+    spec = make_spec(rules, table, "C1", "P1", legs, hist, nxt)
+    assert spec.connections == [(0, 1)]
+    dep = np.array([[0.0, 0.0], [0.0, 0.0], [0.0, 300.0], [150.0, 30.0]])
+    arr = np.array([[0.0, 0.0], [0.0, 70.0], [0.0, 300.0], [150.0, 30.0]])
+    res = BreachScorer(rules, table).evaluate(spec, dep, arr)
+    for k in range(4):
+        duty = delayed_duty(rules, legs, list(dep[k]), list(arr[k]))
+        expect = check_codes(rules, hist, duty, nxt)
+        assert {c for c, v in res.codes.items() if v[k]} == expect
+    assert res.breach.tolist() == [False, True, True, True]
+    assert res.codes["MIN_REST"][1] and not res.codes["FDP_168H"][1] and res.codes["FDP_168H"][2]
+    assert res.missed.tolist() == [False, False, False, True]
+
+
+def test_rest_before_today_is_fixed():
+    rules = RuleSet.load()
+    ny = ZoneInfo("America/New_York")
+    t = datetime(2026, 3, 9, 8, 0, tzinfo=ny)
+    prev = rules.duty([Leg(t - timedelta(hours=10), t - timedelta(hours=2), False, "p")])
+    leg = Leg(t, t + timedelta(hours=2), False, "L0")
+    table = _table([("L0", "T", "ATL", "BOS", pd.Timestamp(leg.dep).tz_convert("UTC"),
+                     pd.Timestamp(leg.arr).tz_convert("UTC"))])
+    spec = make_spec(rules, table, "C", "P", [leg], [prev], None)
+    assert spec.rest_before_violation
+    res = BreachScorer(rules, table).evaluate(spec, np.zeros((3, 1)), np.zeros((3, 1)))
+    assert res.codes["MIN_REST"].all()
+    assert check_codes(rules, [prev], delayed_duty(rules, [leg], [0.0], [0.0]), None) == {"MIN_REST"}
+    assert len(table) == 1
+
+
+def test_delayed_duty_keeps_scheduled_report():
+    rules = RuleSet.load()
+    t = datetime(2026, 3, 9, 8, 0, tzinfo=ZoneInfo("America/Chicago"))
+    duty = delayed_duty(rules, [Leg(t, t + timedelta(hours=2))], [45.0], [50.0])
+    assert duty.report == t - timedelta(hours=1)
+    assert duty.fdp_hours == pytest.approx(3 + 50 / 60)

@@ -66,7 +66,7 @@ class KafkaBus:  # pragma: no cover - exercised against a real broker in the int
 
 
 def consume_forever(bootstrap: str, group: str, topics: list[str], handle: Callable[[str, dict[str, Any]], None],
-                    dlq: Bus | None = None, stop: Callable[[], bool] = lambda: False) -> None:  # pragma: no cover
+                    dlq: KafkaBus | None = None, stop: Callable[[], bool] = lambda: False) -> None:  # pragma: no cover
     """Consume with manual commits; a message that fails goes to <topic>.dlq with the error."""
     from confluent_kafka import Consumer
 
@@ -83,7 +83,7 @@ def consume_forever(bootstrap: str, group: str, topics: list[str], handle: Calla
             except Exception as exc:  # noqa: BLE001 - a poison message must not stop the consumer
                 if dlq is not None:
                     dlq_payload = {"error": str(exc), "topic": msg.topic(), "value": msg.value().decode()}
-                    getattr(dlq, "producer").produce(f"{msg.topic()}.dlq", value=json.dumps(dlq_payload).encode())
+                    dlq.producer.produce(f"{msg.topic()}.dlq", value=json.dumps(dlq_payload).encode())
             consumer.commit(msg)
     finally:
         consumer.close()

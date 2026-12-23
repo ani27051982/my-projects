@@ -1,0 +1,66 @@
+# Author: Animesh Kumar Dubey
+from datetime import datetime
+
+import pytest
+
+from crewops.briefing.facts import FactSheet, airport_twin, flight_of, fmt_num, fmt_pct, fmt_time, is_airport_code
+from crewops.briefing.grounding import GroundingCheck
+from crewops.briefing.template import render
+
+
+def test_fact_sheet_is_built_from_events_and_sorted(facts):
+    assert [r.crew_id for r in facts.risks] == ["CR0077", "CR0042"]  # highest risk first
+    assert [o.rank for o in facts.options] == [1, 2]
+    assert facts.risks[1].flights == ["AA123", "AA456"]
+    assert facts.notams[0].start.tzinfo is not None and facts.plan_status == "OPTIMAL"
+    assert {"JFK", "KJFK", "ORD", "BOS", "KBOS"} <= facts.airports()
+    empty = FactSheet.build("S1", now=datetime(2026, 12, 23, 6, 0))
+    assert empty.risks == [] and empty.generated_at.tzinfo is not None
+
+
+def test_formatters():
+    assert fmt_time(datetime(2026, 12, 3, 4, 5)) == "3 Dec 04:05Z"
+    assert fmt_pct(0.426) == "43%" and fmt_num(1250.0) == "1,250" and fmt_num(2.5) == "2.5"
+    assert flight_of("B61234-BOS-20261223T2100") == "B61234"
+    assert is_airport_code("JFK") and is_airport_code("KJFK") and not is_airport_code("RWYX")
+    assert airport_twin("JFK") == "KJFK" and airport_twin("KJFK") == "JFK" and airport_twin("ZZ") is None
+
+
+@pytest.mark.parametrize("audience", ["dispatcher", "crew"])
+def test_template_is_always_grounded(facts, audience):
+    text = render(facts, audience)
+    result = GroundingCheck().check(text, facts)
+    assert result.grounded, result.ungrounded
+    assert "CR0042" in text and "A1234/26" in text
+    assert ("cost 1,250" in text) == (audience == "dispatcher")
+
+
+def test_template_covers_empty_and_status_only_sheets():
+    sheet = FactSheet.build("S1", options_event={"scenario_id": "s", "status": "NO_LEGAL_PLAN", "options": []},
+                            now=datetime(2026, 12, 23, 6, 0))
+    text = render(sheet)
+    assert "No crew is above the risk threshold." in text and "NO_LEGAL_PLAN" in text
+    assert GroundingCheck().check(text, sheet).grounded
+    with pytest.raises(ValueError):
+        render(sheet, "passengers")
+
+
+@pytest.mark.parametrize("invented", [
+    "Crew CR0042 has a 55% chance of a breach.",      # a number not in the facts
+    "Runway closed until 21:00Z.",                    # a time not in the facts
+    "Flight AA999 is affected.",                      # a flight number not in the facts
+    "Divert to LAX.",                                 # an airport not in the facts
+    "Crew CR9999 replaces CR0042.",                   # a crew id not in the facts
+    "Leg AA123-LAX is late.",                         # a known flight with an invented airport
+])
+def test_invented_facts_fail(facts, invented):
+    result = GroundingCheck().check(invented, facts)
+    assert not result.grounded and result.ungrounded
+
+
+def test_grounded_free_text_passes(facts):
+    text = ("Dispatch: CR0077 61% missed connection on P-1002; option opt-1 (rank 1) swaps CR0042 with CR0091. "
+            "JFK RWY 04L/22R reduced from 14:00Z to 20:00Z, KJFK wind 22 kt gusting 35 kt. ILS and ATC normal. "
+            "Flight AA123-JFK and B61234 noted.")
+    result = GroundingCheck().check(text, facts)
+    assert result.grounded, result.ungrounded

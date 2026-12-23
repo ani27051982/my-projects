@@ -1,6 +1,7 @@
 // Author: Animesh Kumar Dubey
 package com.animesh.commerce.events;
 
+import com.animesh.commerce.casework.CaseService;
 import com.animesh.commerce.casework.DisruptionCase;
 import com.animesh.commerce.casework.DisruptionCaseRepository;
 import jakarta.validation.ConstraintViolation;
@@ -24,16 +25,18 @@ public class EventIntakeService {
     public static final String EVENT_MAKER = "event-intake";
 
     private final DisruptionCaseRepository cases;
+    private final CaseService service;
     private final CaseEventRepository events;
     private final Validator validator;
     private final ObjectMapper mapper;
     private final Duration maxAge;
     private final Clock clock;
 
-    public EventIntakeService(DisruptionCaseRepository cases, CaseEventRepository events, Validator validator,
+    public EventIntakeService(DisruptionCaseRepository cases, CaseService service, CaseEventRepository events, Validator validator,
                               ObjectMapper mapper, @Value("${commerce.events.max-age:P7D}") Duration maxAge,
                               Clock clock) {
         this.cases = cases;
+        this.service = service;
         this.events = events;
         this.validator = validator;
         this.mapper = mapper;
@@ -62,23 +65,23 @@ public class EventIntakeService {
         return event;
     }
 
-    /** Records the event once. Returns false when the same tenant and event id was already processed. */
-    @Transactional
-    public boolean process(OperationalEvent event) {
-        return process(event, null);
-    }
-
-    /** Same as {@link #process(OperationalEvent)}, also storing an advisory ML assessment when there is one. */
+    /**
+     * Records the event once, with its advisory ML assessment when there is one. Returns false when the
+     * same tenant and event id was already processed.
+     */
     @Transactional
     public boolean process(OperationalEvent event, EventAssessment assessment) {
         if (events.existsByTenantIdAndEventId(event.tenantId(), event.eventId())) return false;
-        DisruptionCase target = event.correlationKey() == null || event.correlationKey().isBlank()
-                ? null
-                : cases.findFirstByTenantIdAndCorrelationKeyAndStatusOrderByCreatedAtDesc(
-                        event.tenantId(), event.correlationKey(), "OPEN").orElse(null);
+        DisruptionCase target = null;
+        if (blankToNull(event.correlationKey()) != null) {
+            cases.lockCorrelation(event.tenantId(), event.correlationKey());
+            target = cases.findFirstByTenantIdAndCorrelationKeyAndStatusOrderByCreatedAtDesc(
+                    event.tenantId(), event.correlationKey(), DisruptionCase.Status.OPEN).orElse(null);
+        }
         if (target == null) {
-            target = cases.save(new DisruptionCase("case-" + UUID.randomUUID(), event.tenantId(),
-                    event.disruptionType(), event.summary(), EVENT_MAKER, null, blankToNull(event.correlationKey())));
+            target = service.open(new DisruptionCase("case-" + UUID.randomUUID(), event.tenantId(),
+                    event.disruptionType(), event.summary(), EVENT_MAKER, null, blankToNull(event.correlationKey()),
+                    clock.instant()));
         }
         try {
             CaseEvent entry = new CaseEvent("event-" + UUID.randomUUID(), target.getId(), event.tenantId(),

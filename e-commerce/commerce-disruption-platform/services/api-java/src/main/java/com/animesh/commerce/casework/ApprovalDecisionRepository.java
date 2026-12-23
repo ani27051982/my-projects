@@ -1,9 +1,10 @@
 // Author: Animesh Kumar Dubey
 package com.animesh.commerce.casework;
 
+import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 
-/** Ensures one immutable decision per case in the starter approval flow. */
+/** One decision per case, which the database enforces. */
 public interface ApprovalDecisionRepository extends JpaRepository<ApprovalDecision, String> {
-    boolean existsByCaseIdAndTenantId(String caseId, String tenantId);
+    Optional<ApprovalDecision> findByCaseIdAndTenantId(String caseId, String tenantId);
 }

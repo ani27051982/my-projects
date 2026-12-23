@@ -1,7 +1,7 @@
 // Author: Animesh Kumar Dubey
 package com.animesh.commerce.events;
 
-import com.animesh.commerce.agent.AgentAnalysisClient;
+import com.animesh.commerce.agent.TriageClient;
 import java.util.Map;
 import java.util.Optional;
 import org.slf4j.Logger;
@@ -13,10 +13,10 @@ import org.springframework.stereotype.Component;
 @Component
 public class EventAssessor {
     private static final Logger LOG = LoggerFactory.getLogger(EventAssessor.class);
-    private final AgentAnalysisClient agent;
+    private final TriageClient agent;
     private final boolean enabled;
 
-    public EventAssessor(AgentAnalysisClient agent,
+    public EventAssessor(TriageClient agent,
                          @Value("${commerce.events.assessment-enabled:true}") boolean enabled) {
         this.agent = agent;
         this.enabled = enabled;

@@ -10,12 +10,21 @@
   </parent>
   <groupId>com.animesh.commerce</groupId>
   <artifactId>commerce-api</artifactId>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
   <name>Commerce Disruption API</name>
   <properties>
     <java.version>21</java.version>
+    <resilience4j.version>2.4.0</resilience4j.version>
+    <otel-logback.version>2.34.0-alpha</otel-logback.version>
     <embedded-postgres.version>2.2.3</embedded-postgres.version>
   </properties>
+  <!-- Libraries of kafka-clients with fixes for known weaknesses that its own pom does not name yet. -->
+  <dependencyManagement>
+    <dependencies>
+      <dependency><groupId>org.xerial.snappy</groupId><artifactId>snappy-java</artifactId><version>1.1.10.13</version></dependency>
+      <dependency><groupId>at.yawk.lz4</groupId><artifactId>lz4-java</artifactId><version>1.11.4</version></dependency>
+    </dependencies>
+  </dependencyManagement>
   <dependencies>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-webmvc</artifactId></dependency>
     <!-- Spring Boot 4 ships RestClient and Flyway auto-configuration in their own starters. -->
@@ -23,6 +32,14 @@
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-flyway</artifactId></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-security</artifactId></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-oauth2-resource-server</artifactId></dependency>
+    <!-- Signs the service in at Keycloak (client credentials) before it calls the agent service. -->
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-oauth2-client</artifactId></dependency>
+    <!-- Circuit breakers and bulkheads around the calls to the agent service. -->
+    <dependency><groupId>io.github.resilience4j</groupId><artifactId>resilience4j-circuitbreaker</artifactId><version>${resilience4j.version}</version></dependency>
+    <dependency><groupId>io.github.resilience4j</groupId><artifactId>resilience4j-bulkhead</artifactId><version>${resilience4j.version}</version></dependency>
+    <dependency><groupId>io.github.resilience4j</groupId><artifactId>resilience4j-micrometer</artifactId><version>${resilience4j.version}</version></dependency>
+    <!-- Sends log lines over OTLP; marked alpha upstream, so the console log stays on as well. -->
+    <dependency><groupId>io.opentelemetry.instrumentation</groupId><artifactId>opentelemetry-logback-appender-1.0</artifactId><version>${otel-logback.version}</version></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-validation</artifactId></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-data-jpa</artifactId></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-data-redis</artifactId></dependency>
@@ -55,10 +72,6 @@
         <groupId>org.jacoco</groupId>
         <artifactId>jacoco-maven-plugin</artifactId>
         <version>0.8.16</version>
-        <configuration>
-          <!-- Only the entry point that just starts Spring Boot is left out. -->
-          <excludes><exclude>com/animesh/commerce/CommerceApiApplication.class</exclude></excludes>
-        </configuration>
         <executions>
           <execution><goals><goal>prepare-agent</goal></goals></execution>
           <execution>
@@ -66,7 +79,10 @@
             <phase>verify</phase>
             <goals><goal>report</goal><goal>check</goal></goals>
             <configuration>
-              <rules><rule><element>BUNDLE</element><limits><limit><counter>LINE</counter><value>COVEREDRATIO</value><minimum>0.90</minimum></limit></limits></rule></rules>
+              <rules><rule><element>BUNDLE</element><limits>
+                <limit><counter>LINE</counter><value>COVEREDRATIO</value><minimum>0.99</minimum></limit>
+                <limit><counter>BRANCH</counter><value>COVEREDRATIO</value><minimum>0.99</minimum></limit>
+              </limits></rule></rules>
             </configuration>
           </execution>
         </executions>

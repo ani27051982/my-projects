@@ -1,16 +1,16 @@
 // Author: Animesh Kumar Dubey
 package com.animesh.commerce.knowledge;
 
-import com.animesh.commerce.agent.AgentAnalysisClient;
-import com.animesh.commerce.agent.AgentUnavailableException;
+import com.animesh.commerce.security.Caller;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -23,48 +23,42 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Lets knowledge editors add policy and playbook text for their own tenant. The tenant always comes
- * from the signed token, so a document can never be indexed into another tenant's evidence.
+ * Lets knowledge editors add or replace policy and playbook text for their own tenant. The tenant
+ * always comes from the signed token, so a document can never reach another tenant's evidence.
+ * {@link KnowledgeSaga} brings an accepted document into use.
  */
 @RestController
 @RequestMapping("/api/v1/knowledge/documents")
 public class KnowledgeController {
-    private final AgentAnalysisClient agent;
     private final KnowledgeDocumentRepository documents;
+    private final Clock clock;
 
-    public KnowledgeController(AgentAnalysisClient agent, KnowledgeDocumentRepository documents) {
-        this.agent = agent;
+    public KnowledgeController(KnowledgeDocumentRepository documents, Clock clock) {
         this.documents = documents;
+        this.clock = clock;
     }
 
+    /** Saves a new version and answers at once. Its status shows when it is in use. */
     @PostMapping
-    @ResponseStatus(HttpStatus.CREATED)
+    @ResponseStatus(HttpStatus.ACCEPTED)
     @PreAuthorize("hasAnyRole('KNOWLEDGE_EDITOR','INCIDENT_COMMANDER')")
     public DocumentView upload(@Valid @RequestBody UploadRequest request, @AuthenticationPrincipal Jwt jwt) {
-        String tenant = tenant(jwt);
-        Map<String, Object> indexed = agent.ingest(Map.of(
-                "tenant_id", tenant,
-                "source_id", request.sourceId(),
-                "title", request.title(),
-                "category", request.category(),
-                "text", request.text()));
-        if (!(indexed.get("chunk_id") instanceof String chunkId) || chunkId.isBlank()) {
-            throw new AgentUnavailableException();
+        String tenant = Caller.tenant(jwt);
+        int version = documents.newestVersion(tenant, request.sourceId()) + 1;
+        try {
+            return DocumentView.from(documents.saveAndFlush(new KnowledgeDocument("doc-" + UUID.randomUUID(), tenant,
+                    request.sourceId(), version, request.title(), request.category(), request.text(),
+                    jwt.getSubject(), clock.instant())));
+        } catch (DataIntegrityViolationException race) {
+            throw new VersionConflictException();
         }
-        return DocumentView.from(documents.save(new KnowledgeDocument("doc-" + UUID.randomUUID(), tenant,
-                request.sourceId(), request.title(), request.category(), chunkId, jwt.getSubject())));
     }
 
     @GetMapping
     @PreAuthorize("hasAnyRole('KNOWLEDGE_EDITOR','INCIDENT_COMMANDER','OPS_ANALYST')")
     public List<DocumentView> list(@AuthenticationPrincipal Jwt jwt) {
-        return documents.findAllByTenantIdOrderByUploadedAtDesc(tenant(jwt)).stream().map(DocumentView::from).toList();
-    }
-
-    private static String tenant(Jwt jwt) {
-        String value = jwt.getClaimAsString("tenant_id");
-        if (value == null || value.isBlank()) throw new KnowledgeTenantMissingException();
-        return value;
+        return documents.findAllByTenantIdOrderByUploadedAtDesc(Caller.tenant(jwt)).stream()
+                .map(DocumentView::from).toList();
     }
 
     public record UploadRequest(
@@ -75,14 +69,16 @@ public class KnowledgeController {
             String category,
             @NotBlank @Size(max = 12000) String text) { }
 
-    public record DocumentView(String id, String sourceId, String title, String category, String chunkId,
-                               String uploadedBy, Instant uploadedAt) {
+    /** {@code problem} says why a version is waiting for another try or has failed. */
+    public record DocumentView(String id, String sourceId, int version, String title, String category, String status,
+                               String chunkId, String problem, String uploadedBy, Instant uploadedAt) {
         static DocumentView from(KnowledgeDocument item) {
-            return new DocumentView(item.getId(), item.getSourceId(), item.getTitle(), item.getCategory(),
-                    item.getChunkId(), item.getUploadedBy(), item.getUploadedAt());
+            return new DocumentView(item.getId(), item.getSourceId(), item.getVersion(), item.getTitle(),
+                    item.getCategory(), item.getStatus().name(), item.getChunkId(), item.getLastError(),
+                    item.getUploadedBy(), item.getUploadedAt());
         }
     }
 
-    /** Thrown when the token carries no tenant; mapped to 403 TENANT_SCOPE_REQUIRED. */
-    public static class KnowledgeTenantMissingException extends RuntimeException { }
+    /** Two uploads of the same document arrived together; mapped to 409. */
+    public static class VersionConflictException extends RuntimeException { }
 }

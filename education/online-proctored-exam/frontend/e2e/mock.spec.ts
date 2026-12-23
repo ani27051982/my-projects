@@ -93,10 +93,11 @@ test('submitting sends text typed a moment before', async ({ page, request }) =>
   await page.getByLabel('Your answer').fill('Last words');
   await page.getByRole('button', { name: 'Submit exam' }).click();
   await page.getByRole('button', { name: 'Submit now' }).click();
+  // The words are on the page before the submit as well, so what the server has is what counts.
+  await expect.poll(async () => (await mock(request, 'state')).attempts[0].submit_reason).toBe('student');
   await expect(page.getByText('Last words')).toBeVisible();
   const { attempts } = await mock(request, 'state');
   expect(attempts[0].answers['q-2']).toBe('Last words');
-  expect(attempts[0].submit_reason).toBe('student');
 });
 
 test('at zero the attempt is saved and submitted without a click', async ({ page, request }) => {

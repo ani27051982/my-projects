@@ -2,7 +2,7 @@
 
 # Agent Collaboration
 
-This document describes how the agents in [`services/agents/app/graph.py`](../services/agents/app/graph.py) talk to each other. Unlike the other design documents, it describes code that exists today.
+This document describes how the agents in [`services/agents/app/graph.py`](../services/agents/app/graph.py) talk to each other.
 
 ## Participants
 
@@ -17,7 +17,7 @@ This document describes how the agents in [`services/agents/app/graph.py`](../se
 
 ## The shared board
 
-Every agent posts `AgentMessage` entries to one board, which is part of the graph state and is returned by the API as `conversation`:
+Every agent posts `AgentMessage` entries to one board, which is part of the graph state and is stored with the investigation as `conversation`:
 
 | Field | Meaning |
 |---|---|
@@ -51,6 +51,7 @@ Specialists can request tools in their reply. The service runs them and calls th
 
 - `search_evidence(query)`: another tenant-scoped search in the specialist's own categories.
 - `risk_score(features)`: the scikit-learn risk model. Invalid features return an error message instead of a score.
+- `forecast(...)`: hours until stockout and expected delay, for the inventory and fulfillment specialists.
 
 There are no tools that write anything.
 
@@ -61,6 +62,8 @@ There are no tools that write anything.
 | `max_question_rounds` | 2 | After two rounds of answers, the case moves to review |
 | `max_revision_rounds` | 1 | The reviewer can send findings back once |
 | `max_model_calls` (`MAX_AGENT_CALLS`) | 24 | A round starts only if it fits; two calls are always kept for review and synthesis |
+| `AGENT_STEP_SECONDS` | 60 | A step that takes longer, or fails, is posted as a gap, and the others go on |
+| `TOKENS_PER_TENANT_HOUR` | 200,000 | The company's next model call is refused until the hour is over |
 
 ## Safety rules
 

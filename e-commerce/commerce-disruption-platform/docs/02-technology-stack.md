@@ -2,25 +2,28 @@
 
 # Technology Choices and Rationale
 
-> Everything in this design is built and tested. The cloud setup for AWS, Azure and GCP is written and checked in CI but has never been applied to a real cloud account; see the [cloud deployment guide](07-cloud-deployment.md). See [What is built](../README.md#what-is-built) and [Planned work](../README.md#planned-work) in the README.
+> Everything in this design is built and tested. The cloud setup for AWS, Azure and GCP is written and checked in CI but has never been applied to a real cloud account; see the [cloud deployment guide](07-cloud-deployment.md). See [What is built](../README.md#what-is-built) in the README.
 
 | Concern | Choice | Why it fits |
 |---|---|---|
 | Business API and identity enforcement | Java 21, Spring Boot, Spring Security OAuth2 Resource Server | Strong typing and mature API/security ecosystem; owns tenant checks, business invariants, approval records, and action boundaries. |
+| API gateway | Spring Cloud Gateway (WebFlux) with Redis rate limits | One address for console and API; checks tokens, limits and body sizes before anything reaches the services. |
+| Failure handling | Resilience4j breakers and bulkheads, transactional outbox, a saga for documents | A slow or missing part never blocks the others, and nothing is lost between the database and Kafka. |
+| AI gateway | Envoy AI Gateway | Holds the model keys, routes to the first or second model and counts tokens per request. |
 | AI and data science | Python 3.12, FastAPI, scikit-learn, Hugging Face (transformers, sentence-transformers), PyTorch on CPU | scikit-learn covers the risk model, quantile forecaster and IsolationForest anomaly detector; Hugging Face supplies open embeddings and a zero-shot classifier for event triage without a paid API. |
 | Model operations | MLflow, own evaluation suite | MLflow records metrics, signatures and registered model versions; the evaluation suite scores agent runs on fixed cases and gates CI. |
 | Open LLM serving | vLLM (OpenAI-compatible) on a GPU node | Lets the agents run on an open model such as Qwen2.5-7B-Instruct with schema-guided JSON, instead of a hosted API. |
 | Cloud infrastructure | Terraform per cloud, Helm values per cloud, External Secrets Operator | One root module each for AWS, Azure and GCP; CI checks them without credentials and never applies them. |
 | Agent workflow | LangGraph with PostgreSQL-backed checkpointing | Models explicit graph state, specialist routing, resumable runs, and human-in-the-loop pauses without making free-form agents the system of record. In-memory checkpoints are for tests only; durable persistence is required for deployed workflows. |
-| LLM | Provider adapter; OpenAI-compatible API for local development, with cloud adapters | Keeps prompts and structured output contracts separate from provider credentials; allows model selection per deployment and avoids hardwiring business logic to one vendor. |
+| LLM | Any provider with an OpenAI-compatible API behind the AI gateway, or vLLM | Keeps prompts and structured output contracts separate from provider credentials; allows model selection per deployment and avoids hardwiring business logic to one vendor. |
 | Vector retrieval | Qdrant | Dedicated vector search, payload metadata filters, and a simple local container for development. Tenant and document-scope filters are mandatory on every query. |
 | Transactional data | PostgreSQL | Stores normalized order snapshots, cases, approvals, workflow references, and append-only decision records. |
 | Cache and idempotency | Redis | Suitable for short-lived deduplication keys, rate limits, and cached read models; never the only durable record of a business decision. |
 | Event backbone | Kafka-compatible event stream | Decouples order, inventory, fulfillment, and risk producers from consumers; supports replay and dead-letter handling. |
 | UI | React and TypeScript | Operations console for event timelines, evidence, risk scores, simulation comparisons, and approval decisions. |
 | Packaging and runtime | Docker, Kubernetes, Helm | Reproducible local services and a portable deployment model across EKS, GKE, and AKS. |
-| CI and quality | GitHub Actions, pytest, JUnit, frontend tests, coverage reporting | Enforces lint, unit/integration checks, image builds, and measured coverage. Coverage is generated from reports rather than represented by a hand-written README percentage. |
-| Observability | OpenTelemetry traces/metrics/logs with Prometheus and Grafana in the local profile | Captures API, event, agent-step, retrieval, model, and approval latency with correlation IDs. Avoid logging raw customer data or secrets. |
+| CI and quality | GitHub Actions, pytest, JUnit, Vitest, Testcontainers, k6, Toxiproxy, Syft and Grype | Unit, integration, end-to-end, load and failure tests, security scans, and a 99% coverage gate. Coverage is generated from reports rather than represented by a hand-written README percentage. |
+| Observability | OpenTelemetry with Jaeger, Prometheus, Loki, Alertmanager and Grafana | Captures API, event, agent-step, retrieval, model, and approval latency with correlation IDs. Avoid logging raw customer data or secrets. |
 
 ## AI/ML separation of responsibilities
 

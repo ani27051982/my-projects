@@ -8,7 +8,7 @@
 [![crewops](https://github.com/ani27051982/my-projects/actions/workflows/crewops.yml/badge.svg?branch=main)](https://github.com/ani27051982/my-projects/actions/workflows/crewops.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Production-style projects grouped by industry domain. Each project lives in its own folder with its own README, tests, CI workflow, coverage gate (90 to 99%) and live coverage badges.
+Production-style projects grouped by industry domain. Each project lives in its own folder with its own README, tests, CI workflow, coverage gate and live coverage badges.
 
 ## Domains
 

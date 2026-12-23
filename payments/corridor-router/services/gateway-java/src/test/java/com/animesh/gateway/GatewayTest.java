@@ -51,7 +51,7 @@ import reactor.core.publisher.Mono;
 /** The gateway as it runs: real HTTP on both sides, a real Redis and tokens signed by a stub issuer. */
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = {
         "spring.cloud.gateway.server.webflux.httpclient.response-timeout=700ms", "gateway.limiter-check=PT0.2S",
-        "management.server.port=0", "management.logging.export.otlp.enabled=true",
+        "management.server.port=0", "MAX_CONCURRENT_CALLS=60", "management.logging.export.otlp.enabled=true",
         "management.tracing.export.enabled=true",
         "management.opentelemetry.logging.export.schedule-delay=PT0.2S",
         "resilience4j.circuitbreaker.instances.payout-api.wait-duration-in-open-state=60s"})
@@ -271,6 +271,19 @@ class GatewayTest {
         assertThat(call("GET", "/api/v1/payouts/1", null, "X-Api-Key", uniqueKey()).body()).contains("Try again");
         assertThat((System.nanoTime() - started) / 1_000_000).as("answers at once").isLessThan(500);
         assertThat(SEEN).hasSize(asked);
+    }
+
+    @Test
+    void manyAtOnceAreServedAndTooManyDoNotOpenTheBreaker() throws Exception {
+        delay = 400;
+        var answers = Stream.generate(() -> http.sendAsync(HttpRequest.newBuilder(
+                        URI.create("http://127.0.0.1:" + port + "/api/v1/payouts")).header("X-Api-Key", uniqueKey())
+                        .POST(BodyPublishers.ofString("{}")).build(), BodyHandlers.ofString()))
+                .limit(80).toList();
+        var codes = answers.stream().map(answer -> answer.join().statusCode()).toList();
+        assertThat(codes).as("60 fit, the rest is told to come back").contains(200, 503);
+        assertThat(codes.stream().filter(code -> code == 200).count()).isGreaterThanOrEqualTo(60);
+        assertThat(breakers.circuitBreaker("payout-api").getState().name()).isEqualTo("CLOSED");
     }
 
     @Test

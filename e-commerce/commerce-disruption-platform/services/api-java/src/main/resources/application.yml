@@ -1,6 +1,7 @@
 # Author: Animesh Kumar Dubey
 server:
   port: ${SERVER_PORT:8080}
+  shutdown: graceful
 spring:
   application:
     name: commerce-api
@@ -8,6 +9,9 @@ spring:
     url: ${JDBC_DATABASE_URL:jdbc:postgresql://localhost:5433/commerce}
     username: ${DATABASE_USER:commerce}
     password: ${DATABASE_PASSWORD:commerce-local-only}
+    hikari:
+      maximum-pool-size: ${DATABASE_POOL_SIZE:20}
+      connection-timeout: 5000
   jpa:
     hibernate:
       ddl-auto: validate
@@ -30,10 +34,31 @@ spring:
     consumer:
       auto-offset-reset: earliest
       enable-auto-commit: false
+    producer:
+      acks: all
+      properties:
+        enable.idempotence: true
+        request.timeout.ms: 10000
+        delivery.timeout.ms: 30000
+        max.block.ms: 10000
     admin:
       fail-fast: false
+  threads:
+    virtual:
+      enabled: true   # a progress stream then costs no pool thread
   security:
     oauth2:
+      client:
+        registration:
+          # This service's own identity for the agent service, in place of a shared token.
+          agent-service:
+            provider: keycloak
+            client-id: ${SERVICE_CLIENT_ID:commerce-api}
+            client-secret: ${SERVICE_CLIENT_SECRET:local-service-secret}
+            authorization-grant-type: client_credentials
+        provider:
+          keycloak:
+            token-uri: ${OIDC_TOKEN_URI:${OIDC_ISSUER_URI:http://localhost:8081/realms/commerce}/protocol/openid-connect/token}
       resourceserver:
         jwt:
           # The token's "iss" must equal the issuer browsers see. Keys can come from an internal
@@ -41,6 +66,7 @@ spring:
           # the browser's localhost.
           issuer-uri: ${OIDC_ISSUER_URI:http://localhost:8081/realms/commerce}
           jwk-set-uri: ${OIDC_JWK_SET_URI:${OIDC_ISSUER_URI:http://localhost:8081/realms/commerce}/protocol/openid-connect/certs}
+          audiences: commerce-api
 commerce:
   events:
     # Operational event intake from Kafka; off by default so the API also runs without a broker.
@@ -48,8 +74,21 @@ commerce:
     topic: ${COMMERCE_EVENTS_TOPIC:commerce.operational-events}
     group-id: commerce-api
     max-age: P7D
+    # One reader per partition; the topic has three.
+    at-once: 3
     # Ask the agent service for zero-shot triage and an anomaly score per event. Best effort and advisory.
     assessment-enabled: ${COMMERCE_EVENT_ASSESSMENT_ENABLED:true}
+    # Copies of each topic on the brokers; 3 in production.
+    replicas: ${KAFKA_TOPIC_REPLICAS:1}
+  agent:
+    base-url: ${AGENT_SERVICE_URL:http://localhost:8001}
+    client-registration: agent-service
+    # Each kind of call has its own limits, so a slow one cannot use up the other.
+    triage: {timeout: PT5S, window: 20, pause-for: PT30S, at-once: 10}
+    knowledge: {timeout: PT30S, window: 10, pause-for: PT60S, at-once: 3}
+  investigations:
+    expire-after: ${INVESTIGATION_EXPIRE_AFTER:PT10M}
+    stream-poll: PT0.5S
   idempotency:
     ttl: PT24H
   policy:
@@ -64,7 +103,7 @@ commerce:
 management:
   tracing:
     sampling:
-      probability: 1.0
+      probability: ${TRACE_SAMPLING:1.0}
     export:
       enabled: ${OTEL_ENABLED:false}
   opentelemetry:
@@ -74,16 +113,25 @@ management:
       export:
         otlp:
           endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/traces
+    logging:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/logs
   otlp:
     metrics:
       export:
         enabled: ${OTEL_ENABLED:false}
         url: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/metrics
         step: 15s
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+        resilience4j.circuitbreaker.calls: true
   logging:
     export:
       otlp:
-        enabled: false
+        enabled: ${OTEL_LOGS_ENABLED:false}
   endpoints:
     web:
       exposure:

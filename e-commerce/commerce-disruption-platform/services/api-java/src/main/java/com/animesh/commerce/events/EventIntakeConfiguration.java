@@ -1,7 +1,10 @@
 // Author: Animesh Kumar Dubey
 package com.animesh.commerce.events;
 
+import com.animesh.commerce.investigation.InvestigationMessages;
+import com.animesh.commerce.outbox.OutboxWriter;
 import java.time.Clock;
+import java.util.stream.Stream;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.common.TopicPartition;
 import org.springframework.beans.factory.annotation.Value;
@@ -10,6 +13,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.config.TopicBuilder;
+import org.springframework.kafka.core.KafkaAdmin;
 import org.springframework.kafka.core.KafkaOperations;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
@@ -24,16 +28,16 @@ public class EventIntakeConfiguration {
         return Clock.systemUTC();
     }
 
+    /** Every topic this service reads or writes, each with a dead-letter topic of the same size. */
     @Bean
     @ConditionalOnProperty(name = "commerce.events.enabled", havingValue = "true")
-    NewTopic operationalEventsTopic(@Value("${commerce.events.topic}") String topic) {
-        return TopicBuilder.name(topic).partitions(3).replicas(1).build();
-    }
-
-    @Bean
-    @ConditionalOnProperty(name = "commerce.events.enabled", havingValue = "true")
-    NewTopic operationalEventsDeadLetterTopic(@Value("${commerce.events.topic}") String topic) {
-        return TopicBuilder.name(deadLetterTopic(topic)).partitions(3).replicas(1).build();
+    KafkaAdmin.NewTopics topics(@Value("${commerce.events.topic}") String events,
+                                @Value("${commerce.events.replicas:1}") int replicas) {
+        return new KafkaAdmin.NewTopics(Stream.of(events, OutboxWriter.CASE_TOPIC, InvestigationMessages.REQUESTS,
+                        InvestigationMessages.PROGRESS, InvestigationMessages.RESULTS)
+                .flatMap(name -> Stream.of(name, deadLetterTopic(name)))
+                .map(name -> TopicBuilder.name(name).partitions(3).replicas(replicas).build())
+                .toArray(NewTopic[]::new));
     }
 
     /** Retries a failing record twice, one second apart, then publishes it to the dead-letter topic. */

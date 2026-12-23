@@ -11,7 +11,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.animesh.commerce.agent.AgentAnalysisClient;
+import com.animesh.commerce.agent.TriageClient;
 import com.animesh.commerce.agent.AgentUnavailableException;
 import java.time.Instant;
 import java.util.HashMap;
@@ -35,7 +35,7 @@ class EventAssessorTest {
     @Test
     @SuppressWarnings("unchecked")
     void sendsTheEventAndReadsTheAssessment() {
-        AgentAnalysisClient agent = mock(AgentAnalysisClient.class);
+        TriageClient agent = mock(TriageClient.class);
         when(agent.assessEvent(any())).thenReturn(response());
         EventAssessment result = new EventAssessor(agent, true).assess(EVENT).orElseThrow();
         assertEquals("urgent", result.urgency());
@@ -52,10 +52,10 @@ class EventAssessorTest {
 
     @Test
     void failuresAndDisabledAssessmentLeaveTheEventUnassessed() {
-        AgentAnalysisClient agent = mock(AgentAnalysisClient.class);
+        TriageClient agent = mock(TriageClient.class);
         when(agent.assessEvent(any())).thenThrow(new AgentUnavailableException());
         assertTrue(new EventAssessor(agent, true).assess(EVENT).isEmpty());
-        AgentAnalysisClient unused = mock(AgentAnalysisClient.class);
+        TriageClient unused = mock(TriageClient.class);
         assertTrue(new EventAssessor(unused, false).assess(EVENT).isEmpty());
         verify(unused, never()).assessEvent(any());
     }
@@ -65,13 +65,14 @@ class EventAssessorTest {
     void rejectsResponsesWithTheWrongShape() {
         assertNull(EventAssessment.fromResponse(Map.of()));
         assertNull(EventAssessment.fromResponse(Map.of("triage", Map.of(), "anomaly", "x")));
-        for (String[] change : new String[][] {
+        for (Object[] change : new Object[][] {
+                {"triage", "urgency", 1}, {"triage", "category", 2},
                 {"triage", "urgency", "panic"}, {"triage", "category", "meteor"},
                 {"triage", "category_matches_declared", "yes"}, {"anomaly", "score", "high"},
                 {"anomaly", "is_anomaly", "no"}}) {
             Map<String, Object> body = response();
-            ((Map<String, Object>) body.get(change[0])).put(change[1], change[2]);
-            assertNull(EventAssessment.fromResponse(body), String.join(".", change));
+            ((Map<String, Object>) body.get(change[0])).put((String) change[1], change[2]);
+            assertNull(EventAssessment.fromResponse(body), java.util.Arrays.toString(change));
         }
         Map<String, Object> notFinite = response();
         ((Map<String, Object>) notFinite.get("anomaly")).put("score", Double.NaN);

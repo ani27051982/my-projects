@@ -20,7 +20,8 @@ public class EventIntakeListener {
         this.assessor = assessor;
     }
 
-    @KafkaListener(topics = "${commerce.events.topic}", groupId = "${commerce.events.group-id}")
+    @KafkaListener(topics = "${commerce.events.topic}", groupId = "${commerce.events.group-id}",
+            concurrency = "${commerce.events.at-once}")
     public void onEvent(String value) {
         OperationalEvent event = intake.parse(value);
         // Assess outside the database transaction; a slow or missing agent service never blocks intake.

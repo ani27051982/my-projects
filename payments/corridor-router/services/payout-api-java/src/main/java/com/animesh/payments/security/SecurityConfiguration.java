@@ -1,6 +1,7 @@
 // Author: Animesh Kumar Dubey
 package com.animesh.payments.security;
 
+import jakarta.servlet.DispatcherType;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +32,8 @@ public class SecurityConfiguration {
         return http.csrf(csrf -> csrf.disable())
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
+                        // An error page is not a sign-in problem: without this, a 500 reads as a 401.
+                        .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers("/api/v1/admin/**").hasRole(OPERATOR)
                         .requestMatchers("/api/**").permitAll()
                         .requestMatchers("/actuator/health/**", "/actuator/health", "/actuator/info",

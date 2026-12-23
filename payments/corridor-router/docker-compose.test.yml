@@ -5,6 +5,12 @@ services:
     ports: ["127.0.0.1:5434:5432"]
   payout-api:
     ports: ["127.0.0.1:8080:8080"]
+    environment:
+      # Five more merchants, for the load test.
+      SPRING_APPLICATION_JSON: >-
+        {"corridor":{"security":{"api-keys":{"local-demo-key":"merchant-demo",
+        "load-key-0":"load-0","load-key-1":"load-1","load-key-2":"load-2","load-key-3":"load-3",
+        "load-key-4":"load-4"}}}}
   route-policy:
     ports: ["127.0.0.1:8000:8000"]
   feature-server:

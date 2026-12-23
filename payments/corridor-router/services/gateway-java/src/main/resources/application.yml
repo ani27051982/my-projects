@@ -107,6 +107,15 @@ resilience4j:
         wait-duration-in-open-state: 10s
         permitted-number-of-calls-in-half-open-state: 3
         automatic-transition-from-open-to-half-open-enabled: true
+        # Too many calls at once is our own limit, not a failure of the payout API.
+        ignore-exceptions:
+          - io.github.resilience4j.bulkhead.BulkheadFullException
+  bulkhead:
+    instances:
+      payout-api:
+        # The payout API has 200 request threads. Without this the default is only 25.
+        max-concurrent-calls: ${MAX_CONCURRENT_CALLS:150}
+        max-wait-duration: 0
   timelimiter:
     instances:
       payout-api:

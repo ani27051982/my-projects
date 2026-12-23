@@ -11,7 +11,7 @@
 #   RELEASE        Helm release name                (default: commerce-platform)
 #   KUBE_CONTEXT   kubectl/helm context             (default: kind-kind)
 #   TIMEOUT        rollout timeout                  (default: 300s)
-set -euo pipefail
+set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOY_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"

@@ -4,13 +4,16 @@
 # objects against the Kubernetes and custom-resource schemas. Needs helm and kubeconform.
 set -euo pipefail
 cd "$(dirname "$0")"
+OUT="$(mktemp)"
 CRDS='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
 check() {
   echo "== $1"; shift
   helm lint commerce-platform "$@" >/dev/null
-  helm template commerce commerce-platform "$@" \
-    | kubeconform -strict -summary -schema-location default -schema-location "$CRDS"
+  helm template commerce commerce-platform "$@" > "$OUT"
+  kubeconform -strict -summary -schema-location default -schema-location "$CRDS" < "$OUT"
+  # A setting that no values file has becomes an empty value, which the schemas accept.
+  if grep -nE 'value: *(null|<no value>)?\}?$' "$OUT"; then echo "an environment variable has no value"; exit 1; fi
 }
 
 check "default values"

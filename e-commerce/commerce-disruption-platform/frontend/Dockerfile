@@ -7,7 +7,11 @@ COPY . .
 # The web server answers /config.js itself.
 RUN npm run build && rm dist/config.js
 
-FROM nginxinc/nginx-unprivileged:1.29-alpine
+# The slim image has nginx and little else, so there is less in it that can have a weakness.
+FROM nginxinc/nginx-unprivileged:1.31-alpine-slim
+USER root
+RUN apk upgrade --no-cache
+USER 101
 # Where the browser finds the sign-in service.
 ENV OIDC_URL=http://localhost:8081 OIDC_REALM=commerce OIDC_CLIENT_ID=commerce-console
 COPY nginx/console.conf.template /etc/nginx/templates/default.conf.template

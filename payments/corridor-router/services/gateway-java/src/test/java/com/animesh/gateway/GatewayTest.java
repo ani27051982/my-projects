@@ -39,10 +39,14 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.springframework.context.ApplicationContext;
+import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
+import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.GenericContainer;
+import reactor.core.publisher.Mono;
 
 /** The gateway as it runs: real HTTP on both sides, a real Redis and tokens signed by a stub issuer. */
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = {
@@ -69,6 +73,8 @@ class GatewayTest {
     private CircuitBreakerRegistry breakers;
     @Autowired
     private MeterRegistry meters;
+    @Autowired
+    private ApplicationContext context;
     @Autowired
     private LogExport logExport;
 
@@ -215,6 +221,22 @@ class GatewayTest {
         assertThat(refused).as("60 at once, 20 are allowed and 10 more every second").isBetween(10L, 40L);
         assertThat(call("POST", "/api/v1/payouts", "{}", "X-Api-Key", uniqueKey()).statusCode()).isEqualTo(200);
         assertThat(REDIS.execInContainer("redis-cli", "KEYS", "*").getStdout()).doesNotContain(busy);
+    }
+
+    @Test
+    void anAddressThatFloodsIsStoppedBeforeItsKeyIsLookedAt() throws Exception {
+        AddressLimitFilter strict = new AddressLimitFilter(context, 1, 2, 1);
+        var answers = new java.util.ArrayList<Object>();
+        for (String address : List.of("10.1.1.1", "10.1.1.1", "10.1.1.1", "10.1.1.1", "10.2.2.2")) {
+            MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/v1/routes")
+                    .header("X-Forwarded-For", "6.6.6.6, " + address));
+            strict.filter(exchange, next -> Mono.fromRunnable(() -> answers.add("passed " + address))).block();
+            if (exchange.getResponse().getStatusCode() != null) {
+                answers.add(exchange.getResponse().getStatusCode().value());
+            }
+        }
+        assertThat(answers).startsWith("passed 10.1.1.1", "passed 10.1.1.1").contains(429)
+                .endsWith("passed 10.2.2.2");
     }
 
     @Test

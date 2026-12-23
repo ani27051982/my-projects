@@ -35,11 +35,6 @@ spring:
             - name: RequestSize
               args:
                 maxSize: 64KB
-            - name: RequestRateLimiter
-              args:
-                key-resolver: "#{@addressKey}"
-                redis-rate-limiter.replenishRate: ${LIMIT_ADDRESS_RATE:500}
-                redis-rate-limiter.burstCapacity: ${LIMIT_ADDRESS_BURST:1000}
           routes:
             # Sending money: a strict limit and never a retry, because only the caller may repeat it.
             - id: payouts-write
@@ -96,6 +91,12 @@ spring:
                       firstBackoff: 50ms
                       maxBackoff: 200ms
                       factor: 2
+gateway:
+  address-limit:
+    rate: ${LIMIT_ADDRESS_RATE:500}
+    burst: ${LIMIT_ADDRESS_BURST:1000}
+  # How many of our own load balancers stand in front and add to X-Forwarded-For.
+  trusted-proxies: ${TRUSTED_PROXIES:0}
 resilience4j:
   circuitbreaker:
     instances:

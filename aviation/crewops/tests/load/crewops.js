@@ -19,7 +19,7 @@ import http from 'k6/http';
 import { check, group, sleep } from 'k6';
 import { Counter, Rate, Trend } from 'k6/metrics';
 import exec from 'k6/execution';
-import { token } from './lib/auth.js';
+import { adopt, sessionsFor, token } from './lib/auth.js';
 import { summaryFiles } from './lib/summary.js';
 
 const GATEWAY = (__ENV.GATEWAY_URL || 'http://localhost:8080').replace(/\/$/, '');
@@ -118,6 +118,8 @@ function noteDegraded(res) {
 export function setup() {
   const ready = http.get(`${GATEWAY}/actuator/health/readiness`);
   if (ready.status !== 200) throw new Error(`the gateway is not ready: ${ready.status}`);
+  // Each test user signs in once here; the virtual users share these tokens (see lib/auth.js).
+  const sessions = sessionsFor(['controller-1', 'dispatcher-1', 'scheduler-1']);
   const board = get('/api/v1/risks', 'dispatcher-1', 'risk board');
   const items = board.status === 200 ? board.json('items') || [] : [];
   const clusters = {};
@@ -132,10 +134,11 @@ export function setup() {
     risk_ids: c.risk_ids,
   }));
   console.log(`profile ${PROFILE}; risk board run ${board.status === 200 ? board.json('run_id') : '-'}, ${list.length} clusters`);
-  return { clusters: list };
+  return { clusters: list, sessions };
 }
 
-export function riskBoard() {
+export function riskBoard(data) {
+  adopt(data.sessions);
   group('risk board', () => {
     const res = get('/api/v1/risks', 'controller-1', 'risk board');
     noteDegraded(res);
@@ -176,13 +179,15 @@ function rotation(seed) {
   return { as_of: new Date(now).toISOString(), legs };
 }
 
-export function forecast() {
+export function forecast(data) {
+  adopt(data.sessions);
   const res = post('/forecast', 'dispatcher-1', 'forecast', rotation(exec.scenario.iterationInTest));
   noteDegraded(res);
   check(res, { 'forecast 200': (r) => r.status === 200 });
 }
 
-export function notam() {
+export function notam(data) {
+  adopt(data.sessions);
   const n = exec.scenario.iterationInTest;
   const id = `L${String(n % 10000).padStart(4, '0')}/26`;
   const text = `${id} NOTAMN\nQ) KZNY/QMRLC/IV/NBO/A/000/999/4038N07347W005\nA) KJFK B) 2612231400 C) 2612232000\n` +
@@ -194,6 +199,7 @@ export function notam() {
 }
 
 export function recovery(data) {
+  adopt(data.sessions);
   if (!data.clusters.length) {
     recoverySkipped.add(1);
     sleep(1);

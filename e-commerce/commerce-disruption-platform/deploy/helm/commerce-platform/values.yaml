@@ -107,8 +107,8 @@ gateway:
     investigations: {cost: 12}
     user: {rate: 20, burst: 40}
     address: {rate: 500, burst: 1000}
-  # Regular expression of the proxies whose X-Forwarded-For header is believed.
-  trustedProxies: "10\\..*"
+  # How many proxies in front of the gateway add to X-Forwarded-For; here the cluster's entry point.
+  trustedProxies: 1
   javaToolOptions: "-XX:MaxRAMPercentage=75 -Djava.io.tmpdir=/tmp"
   extraEnv: []
   autoscaling: {enabled: false, minReplicas: 2, maxReplicas: 5, targetCPUUtilizationPercentage: 70}

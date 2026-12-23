@@ -1,0 +1,4 @@
+[
+  {"name": "kafka", "listen": "0.0.0.0:9093", "upstream": "kafka:9093", "enabled": true},
+  {"name": "policy-search", "listen": "0.0.0.0:8081", "upstream": "ai-risk:8081", "enabled": true}
+]

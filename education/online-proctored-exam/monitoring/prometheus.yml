@@ -1,9 +1,17 @@
 # Author: Animesh Kumar Dubey
 global:
-  scrape_interval: 15s
-  evaluation_interval: 15s
+  scrape_interval: 5s
+  evaluation_interval: 5s
 rule_files: [alerts.yml]
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: [alertmanager:9093]
 scrape_configs:
+  - job_name: gateway
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: [gateway:9080]
   - job_name: exam-service
     metrics_path: /actuator/prometheus
     static_configs:

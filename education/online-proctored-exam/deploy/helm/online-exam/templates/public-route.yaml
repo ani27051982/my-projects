@@ -1,0 +1,45 @@
+# Author: Animesh Kumar Dubey
+# The public address, with the Kubernetes Gateway API. Everything goes to the API gateway.
+{{- if .Values.publicRoute.enabled }}
+{{- $c := dict "root" $ "component" "gateway" }}
+{{- with .Values.publicRoute }}
+{{- if .createGateway }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ $.Release.Name }}
+  labels: {{- include "online-exam.labels" $c | nindent 4 }}
+  {{- with .annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  gatewayClassName: {{ required "publicRoute.gatewayClassName is required" .gatewayClassName }}
+  listeners:
+    {{- if .tlsSecretName }}
+    - name: https
+      hostname: {{ .host | quote }}
+      port: 443
+      protocol: HTTPS
+      tls: {mode: Terminate, certificateRefs: [{kind: Secret, name: {{ .tlsSecretName }}}]}
+    {{- else }}
+    - {name: http, hostname: {{ .host | quote }}, port: 80, protocol: HTTP}
+    {{- end }}
+---
+{{- end }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $.Release.Name }}
+  labels: {{- include "online-exam.labels" $c | nindent 4 }}
+spec:
+  hostnames: [{{ .host | quote }}]
+  parentRefs:
+    - name: {{ .existingGateway.name | default $.Release.Name }}
+      {{- with .existingGateway.namespace }}
+      namespace: {{ . }}
+      {{- end }}
+  rules:
+    - backendRefs: [{name: {{ include "online-exam.name" $c }}, port: 80}]
+      timeouts: {request: 15s}
+{{- end }}
+{{- end }}

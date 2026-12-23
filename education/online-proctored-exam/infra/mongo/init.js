@@ -1,14 +1,17 @@
 // Author: Animesh Kumar Dubey
-// Starts the single-node replica set that transactions need, then adds one demo exam. Safe to run again.
+// Starts the replica set that transactions need, then adds one demo exam. Safe to run again.
+// One member is enough here. The failure tests name three in MONGO_MEMBERS and stop one of them.
+const members = (process.env.MONGO_MEMBERS || 'mongodb:27017').split(',');
 try {
   rs.status();
 } catch (error) {
-  rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'mongodb:27017' }] });
+  rs.initiate({ _id: 'rs0', members: members.map((host, index) => ({ _id: index, host })) });
 }
-while (!db.hello().isWritablePrimary) sleep(200);
+while (!db.hello().primary) sleep(200);
+const main = connect(`mongodb://${members.join(',')}/?replicaSet=rs0`); // any member can be the main one
 
 const now = new Date();
-db.getSiblingDB('exam_platform').exams.updateOne(
+main.getSiblingDB('exam_platform').exams.updateOne(
   { _id: 'demo-exam' },
   {
     $setOnInsert: {

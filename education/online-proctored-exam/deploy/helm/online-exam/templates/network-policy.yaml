@@ -1,9 +1,40 @@
 # Author: Animesh Kumar Dubey
-# Browser -> web -> exam service -> AI service. Everything not listed here is refused, in both directions.
+# Browser -> gateway -> web app, or gateway -> exam service -> AI service. Everything not listed here is refused, in both directions.
 {{- if .Values.networkPolicy.enabled }}
+{{- $gateway := dict "root" $ "component" "gateway" }}
 {{- $web := dict "root" $ "component" "web" }}
 {{- $exam := dict "root" $ "component" "exam" }}
 {{- $ai := dict "root" $ "component" "ai" }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "online-exam.name" $gateway }}
+  labels: {{- include "online-exam.labels" $gateway | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "online-exam.selector" $gateway | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports: [{port: http}]
+      {{- with .Values.networkPolicy.publicFrom }}
+      from: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- with .Values.networkPolicy.monitoringFrom }}
+    - ports: [{port: management}]
+      from: {{- toYaml . | nindent 8 }}
+    {{- end }}
+  egress:
+    - {{- include "online-exam.dns" . | nindent 6 }}
+    - ports: [{port: http}]
+      to:
+        - podSelector:
+            matchLabels: {{- include "online-exam.selector" $web | nindent 14 }}
+        - podSelector:
+            matchLabels: {{- include "online-exam.selector" $exam | nindent 14 }}
+    {{- with concat .Values.networkPolicy.oidcEgress .Values.networkPolicy.telemetryEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -15,15 +46,10 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress:
     - ports: [{port: http}]
-      {{- with .Values.networkPolicy.webFrom }}
-      from: {{- toYaml . | nindent 8 }}
-      {{- end }}
-  egress:
-    - {{- include "online-exam.dns" . | nindent 6 }}
-    - ports: [{port: http}]
-      to:
+      from:
         - podSelector:
-            matchLabels: {{- include "online-exam.selector" $exam | nindent 14 }}
+            matchLabels: {{- include "online-exam.selector" $gateway | nindent 14 }}
+  egress: []  # it only serves files
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -38,7 +64,7 @@ spec:
     - ports: [{port: http}]
       from:
         - podSelector:
-            matchLabels: {{- include "online-exam.selector" $web | nindent 14 }}
+            matchLabels: {{- include "online-exam.selector" $gateway | nindent 14 }}
         {{- with .Values.networkPolicy.monitoringFrom }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -48,7 +74,7 @@ spec:
       to:
         - podSelector:
             matchLabels: {{- include "online-exam.selector" $ai | nindent 14 }}
-    {{- with concat .Values.networkPolicy.dataEgress .Values.networkPolicy.oidcEgress }}
+    {{- with concat .Values.networkPolicy.dataEgress .Values.networkPolicy.oidcEgress .Values.networkPolicy.telemetryEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
 ---
@@ -71,7 +97,7 @@ spec:
         {{- end }}
   egress:
     - {{- include "online-exam.dns" . | nindent 6 }}
-    {{- with .Values.networkPolicy.dataEgress }}
+    {{- with concat .Values.networkPolicy.dataEgress .Values.networkPolicy.telemetryEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
 {{- end }}

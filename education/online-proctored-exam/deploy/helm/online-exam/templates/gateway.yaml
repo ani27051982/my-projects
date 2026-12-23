@@ -1,0 +1,46 @@
+# Author: Animesh Kumar Dubey
+# The API gateway: the only part that takes calls from outside.
+{{- $c := dict "root" $ "component" "gateway" "user" 10001 "port" 9080 "path" "/actuator/prometheus" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "online-exam.name" $c }}
+  labels: {{- include "online-exam.labels" $c | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicas.gateway }}
+  {{- end }}
+  selector:
+    matchLabels: {{- include "online-exam.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "online-exam.labels" $c | nindent 8 }}
+      {{- include "online-exam.scrape" $c | nindent 6 }}
+    spec:
+      {{- include "online-exam.pod" $c | nindent 6 }}
+      terminationGracePeriodSeconds: 40
+      containers:
+        - name: gateway
+          {{- include "online-exam.image" $c | nindent 10 }}
+          ports: [{name: http, containerPort: 8080}, {name: management, containerPort: 9080}]
+          env:
+            - {name: SPRING_PROFILES_ACTIVE, value: prod}
+            - {name: OIDC_ISSUER_URI, value: {{ .Values.oidc.authority | quote }}}
+            {{- with .Values.oidc.jwkSetUri }}
+            - {name: OIDC_JWK_SET_URI, value: {{ . | quote }}}
+            {{- end }}
+            - {name: EXAM_API_URL, value: "http://{{ .Release.Name }}-exam:8080"}
+            - {name: WEB_URL, value: "http://{{ .Release.Name }}-web"}
+            {{- range $lane, $limit := .Values.limits }}
+            - {name: LIMIT_{{ upper $lane }}_RATE, value: {{ $limit.perSecond | quote }}}
+            - {name: LIMIT_{{ upper $lane }}_BURST, value: {{ $limit.burst | quote }}}
+            {{- end }}
+            {{- include "online-exam.telemetry" . | nindent 12 }}
+          resources: {{- toYaml .Values.resources.gateway | nindent 12 }}
+          startupProbe: {httpGet: {path: /actuator/health/liveness, port: management}, failureThreshold: 60, periodSeconds: 3}
+          readinessProbe: {httpGet: {path: /actuator/health/readiness, port: management}, periodSeconds: 5, timeoutSeconds: 3}
+          livenessProbe: {httpGet: {path: /actuator/health/liveness, port: management}, periodSeconds: 10, timeoutSeconds: 3}
+          lifecycle: {preStop: {exec: {command: [sleep, "5"]}}}
+          securityContext: {{- include "online-exam.containerSecurity" . | nindent 12 }}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {}}]

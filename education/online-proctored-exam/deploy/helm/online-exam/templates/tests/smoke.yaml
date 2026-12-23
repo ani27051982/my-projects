@@ -1,5 +1,5 @@
 # Author: Animesh Kumar Dubey
-# helm test: the web app asks for a sign-in, and the exam service behind it refuses a call without a token.
+# helm test: through the gateway the web app asks for a sign-in, and a call without a token is refused.
 {{- $c := dict "root" $ "component" "web" }}
 apiVersion: v1
 kind: Pod
@@ -18,7 +18,7 @@ spec:
       command: [sh, -c]
       args:
         - |
-          wget -q -O - "$WEB/config.json" | grep '"auth_mode": "oidc"' || exit 1
-          wget -S -O /dev/null "$WEB/api/v1/exams" 2>&1 | grep 'HTTP/1.1 401'
-      env: [{name: WEB, value: "http://{{ include "online-exam.name" $c }}"}]
+          wget -q -O - "$SITE/config.json" | grep '"auth_mode": "oidc"' || exit 1
+          wget -S -O /dev/null "$SITE/api/v1/exams" 2>&1 | grep 'HTTP/1.1 401'
+      env: [{name: SITE, value: "http://{{ .Release.Name }}-gateway"}]
       securityContext: {{- include "online-exam.containerSecurity" . | nindent 8 }}

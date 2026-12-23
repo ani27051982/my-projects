@@ -1,8 +1,9 @@
 # Author: Animesh Kumar Dubey
-# Change at least ingress.host and oidc.authority. The secret must exist before the install, see deploy/README.md.
+# Change at least publicRoute.host and oidc.authority. The secret must exist before the install, see deploy/README.md.
 images:
   pullPolicy: IfNotPresent
   # An empty tag means the chart's appVersion.
+  gateway: {repository: ghcr.io/ani27051982/online-exam-gateway, tag: ""}
   exam: {repository: ghcr.io/ani27051982/online-exam-service, tag: ""}
   ai: {repository: ghcr.io/ani27051982/online-exam-ai-risk, tag: ""}
   web: {repository: ghcr.io/ani27051982/online-exam-web, tag: ""}
@@ -26,14 +27,17 @@ proctoring:
 qdrantUrl: ""
 
 # Starting points for a load test, not measured capacity.
-replicas: {exam: 3, ai: 2, web: 2}
+replicas: {gateway: 2, exam: 3, ai: 2, web: 2}
 autoscaling:
   enabled: true
   targetCPUPercent: 65
   # The topic proctor.features.v1 has 3 partitions, so more than 3 AI workers would have nothing to do.
-  maxReplicas: {exam: 10, ai: 3, web: 6}
+  maxReplicas: {gateway: 6, exam: 10, ai: 3, web: 6}
 
 resources:
+  gateway:
+    requests: {cpu: 250m, memory: 384Mi}
+    limits: {cpu: "2", memory: 768Mi}
   exam:
     requests: {cpu: 500m, memory: 768Mi}
     limits: {cpu: "2", memory: 1536Mi}
@@ -44,14 +48,35 @@ resources:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {cpu: 250m, memory: 128Mi}
 
-ingress:
+publicRoute:
+  # The public address, with the Kubernetes Gateway API. Its resources must be installed in the cluster.
   enabled: true
   host: exam.example.com
-  className: nginx
+  # Create a Gateway for this host, or name one that is there already.
+  createGateway: true
+  gatewayClassName: eg
+  existingGateway: {name: "", namespace: ""}
   annotations: {}
   # Name of a TLS secret. Browsers give a page the camera only over HTTPS, so leave it empty only
   # when something in front of the cluster ends TLS.
   tlsSecretName: ""
+
+# What one person may ask of each copy of the gateway. A browser saves at most once a second.
+limits:
+  answers: {perSecond: 5, burst: 20}
+  measurements: {perSecond: 1, burst: 10}
+  other: {perSecond: 5, burst: 30}
+
+kafka:
+  # Empty: no password. SASL_SSL for a real broker, with one login for each service. The passwords are
+  # kafka-exam-password and kafka-ai-password in the secret. infra/kafka-topics.sh shows the rights they need.
+  securityProtocol: ""
+  users: {exam: exam-api, ai: ai-risk}
+
+telemetry:
+  # OTLP over HTTP for traces and logs, for example http://otel-collector.monitoring:4318. Empty: none.
+  otlpEndpoint: ""
+  traceSampling: "0.1"
 
 # Adds prometheus.io/scrape annotations to the pods that have metrics.
 metrics:
@@ -60,8 +85,8 @@ metrics:
 networkPolicy:
   # Needs a network plugin that enforces policies.
   enabled: true
-  # Who may open the web app. Empty: anybody. Better: the ingress controller's namespace.
-  webFrom: []
+  # Who may call the gateway. Empty: anybody. Better: the namespace of the Gateway API controller.
+  publicFrom: []
   # Who may read metrics.
   monitoringFrom:
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
@@ -70,6 +95,9 @@ networkPolicy:
   # Egress rules for MongoDB, Kafka and Qdrant. Add "to" with your address ranges to make them tighter.
   dataEgress:
     - ports: [{port: 27017}, {port: 9092}]
-  # Egress rules for the sign-in service, used by the exam service only.
+  # Egress rules for the sign-in service, used by the gateway and the exam service.
   oidcEgress:
     - ports: [{port: 443}]
+  # Egress rules for traces and logs.
+  telemetryEgress:
+    - ports: [{port: 4318}]

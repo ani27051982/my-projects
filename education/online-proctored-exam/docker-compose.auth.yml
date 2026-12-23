@@ -1,13 +1,15 @@
 # Author: Animesh Kumar Dubey
-# Sign-in with Keycloak instead of the demo user switcher, for development only:
+# Sign-in with Keycloak instead of the demo user switcher, and Kafka with a login for each service. For
+# development only:
 #   docker compose -f docker-compose.yml -f docker-compose.auth.yml up --build
 # Then open http://localhost:5173 and sign in as student-1, student-2, instructor-1, reviewer-1 or reviewer-2.
-# The exam API runs its prod profile here, so it takes the caller from the signed token and ignores identity headers.
+# The gateway and the exam API run their prod profile here, so they take the caller from the signed token and
+# ignore identity headers.
 # Keycloak keeps nothing: a new container imports infra/keycloak/exam-realm.json again.
 # The users' IDs there are readable names instead of UUIDs, so that the screens are too. Keycloak logs a warning about it.
 services:
   keycloak:
-    image: keycloak/keycloak:26.0
+    image: keycloak/keycloak:26.8.4
     command: ["start-dev", "--import-realm"]
     environment:
       KC_HOSTNAME: http://localhost:8082
@@ -24,8 +26,31 @@ services:
       interval: 5s
       timeout: 5s
       retries: 40
+  kafka:
+    # The same as before, but nobody gets in without a password.
+    command: ["redpanda", "start", "--overprovisioned", "--smp", "1", "--memory", "1G", "--reserve-memory", "0M", "--node-id", "0", "--check=false", "--kafka-addr", "PLAINTEXT://0.0.0.0:9092", "--advertise-kafka-addr", "PLAINTEXT://kafka:9092", "--set", "redpanda.enable_sasl=true", "--set", "redpanda.superusers=[\"admin\"]"]
+  kafka-init:
+    environment:
+      KAFKA_ADMIN_PASSWORD: ${KAFKA_ADMIN_PASSWORD:-local-development-only}
+      KAFKA_EXAM_API_PASSWORD: ${KAFKA_EXAM_API_PASSWORD:-local-development-only-api}
+      KAFKA_AI_RISK_PASSWORD: ${KAFKA_AI_RISK_PASSWORD:-local-development-only-ai}
+  ai-risk:
+    environment:
+      KAFKA_SECURITY_PROTOCOL: SASL_PLAINTEXT  # SASL_SSL anywhere but on one computer
+      KAFKA_SASL_USERNAME: ai-risk
+      KAFKA_SASL_PASSWORD: ${KAFKA_AI_RISK_PASSWORD:-local-development-only-ai}
+  gateway:
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      OIDC_ISSUER_URI: http://localhost:8082/realms/exam
+      OIDC_JWK_SET_URI: http://keycloak:8080/realms/exam/protocol/openid-connect/certs
   exam-api:
     environment:
+      SPRING_KAFKA_PROPERTIES_SECURITY_PROTOCOL: SASL_PLAINTEXT
+      SPRING_KAFKA_PROPERTIES_SASL_MECHANISM: SCRAM-SHA-512
+      SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG: >-
+        org.apache.kafka.common.security.scram.ScramLoginModule required
+        username="exam-api" password="${KAFKA_EXAM_API_PASSWORD:-local-development-only-api}";
       SPRING_PROFILES_ACTIVE: prod
       # The name in every token, as the browser sees Keycloak. It is checked, but never called from here.
       OIDC_ISSUER_URI: http://localhost:8082/realms/exam

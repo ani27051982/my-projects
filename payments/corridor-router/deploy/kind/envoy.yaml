@@ -1,0 +1,19 @@
+# Author: Animesh Kumar Dubey
+# How Envoy Gateway serves the public address in kind.
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: eg
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+  parametersRef: {group: gateway.envoyproxy.io, kind: EnvoyProxy, name: kind, namespace: envoy-gateway-system}
+---
+# kind has no load balancer, and a Gateway only counts as ready with an address.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata: {name: kind, namespace: envoy-gateway-system}
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyService: {type: ClusterIP}

@@ -2,10 +2,10 @@
 # Author: Animesh Kumar Dubey
 #
 # Installs the corridor-router chart into an existing kind cluster, waits for every deployment
-# and sends a payout from outside: Envoy Gateway, our API gateway, the payout API. Assumes `kind create cluster` ran and that the
-# images corridor-gateway:ci, corridor-payout-api:ci, corridor-route-policy:ci and
-# corridor-feature-server:ci are loaded.
-set -euo pipefail
+# and sends a payout from outside: Envoy Gateway, our API gateway, the payout API. Assumes
+# `kind create cluster` ran and that the images corridor-gateway:ci, corridor-payout-api:ci,
+# corridor-route-policy:ci and corridor-feature-server:ci are loaded.
+set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CHART_DIR="${SCRIPT_DIR}/../helm/corridor-router"
@@ -22,6 +22,7 @@ on_error() {
   local code=$?
   log "Diagnostics"
   kc get pods -o wide || true
+  kc get gateway,httproute -o yaml || true
   kc get events --sort-by=.lastTimestamp | tail -n 40 || true
   for d in $(kc get deploy,statefulset -o name 2>/dev/null); do
     log "logs ${d}"
@@ -35,6 +36,7 @@ log "Envoy Gateway"
 helm --kube-context "${KUBE_CONTEXT}" upgrade --install eg oci://docker.io/envoyproxy/gateway-helm \
   --version "${ENVOY_GATEWAY_VERSION}" --namespace envoy-gateway-system --create-namespace \
   --wait --timeout "${TIMEOUT}"
+kubectl --context "${KUBE_CONTEXT}" apply -f "${SCRIPT_DIR}/envoy.yaml"
 
 log "Namespace and dependencies"
 kubectl --context "${KUBE_CONTEXT}" create namespace "${NAMESPACE}" --dry-run=client -o yaml \

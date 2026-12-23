@@ -221,7 +221,7 @@ All passwords above are local demo values from [the realm file](infra/keycloak/c
 
 | Kind | Command | Needs |
 |---|---|---|
-| Python unit and integration | `cd services/agents && pip install -r requirements-dev.txt && pytest` | Python 3.12, Docker (starts Kafka, PostgreSQL and Qdrant) |
+| Python unit and integration | `cd services/agents && pip install -r requirements-dev.txt -r requirements-ml.txt && pytest` | Python 3.12, Docker (starts Kafka, PostgreSQL and Qdrant) |
 | Java API | `cd services/api-java && mvn verify` | Java 21, Maven 3.9 |
 | Gateway | `cd services/gateway-java && mvn verify` | Java 21, Maven 3.9, Docker |
 | Console | `cd frontend && npm ci && npm run coverage` | Node.js 22 |

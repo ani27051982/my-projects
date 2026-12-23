@@ -5,6 +5,7 @@
     crewops notam eval
     crewops serve forecaster --port 8000
     crewops serve graph-builder
+    crewops roster seed            # the simulated roster into roster-service's schema (local runs and the e2e)
 """
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
@@ -30,6 +31,8 @@ app = typer.Typer(help="CrewOps Python services and tools", no_args_is_help=True
 app.add_typer(ml_app, name="ml")
 app.add_typer(risk_app, name="risk")
 app.add_typer(notam_app, name="notam")
+roster_app = typer.Typer(help="The simulated roster in PostgreSQL", no_args_is_help=True)
+app.add_typer(roster_app, name="roster")
 
 
 def _replay_import_warnings(to_log: bool) -> None:
@@ -120,3 +123,17 @@ def list_services() -> None:
     """List the services `crewops serve` can run, with their factories and default ports."""
     for spec in SERVICES.values():
         typer.echo(f"{spec.name:14s} {spec.port:5d}  {spec.title:18s} {spec.factory}")
+
+
+@roster_app.command("seed")
+def roster_seed(dsn: str = typer.Option("", envvar="POSTGRES_DSN", help="PostgreSQL DSN (default from Settings)"),
+                seed: int = typer.Option(7, envvar="SIM_SEED", help="simulated airline seed"),
+                version: int = typer.Option(1, help="roster version to start at"),
+                reset: bool = typer.Option(False, help="replace a roster that is already there")) -> None:
+    """Write the simulated crews, pairings and assignments (and their legs) for roster-service."""
+    import json
+
+    from crewops.common.config import Settings
+    from crewops.data.roster_seed import seed as write_seed
+
+    typer.echo(json.dumps(write_seed(dsn or Settings().postgres_dsn, seed, version, reset)))

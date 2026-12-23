@@ -1,6 +1,13 @@
-"""delay-forecaster: POST /forecast takes legs (with whatever actual times are known) and returns a
-delay.forecast.v1 payload. The model bundle comes from MODEL_URI; SHADOW_MODEL_URI scores a candidate beside it.
-If the model cannot load, the service reports not-ready and the propagation baseline answers, marked as such.
+"""delay-forecaster: turns graph snapshots into delay.forecast.v1.
+
+- Kafka (KAFKA_BOOTSTRAP set): consumes network.snapshot.v1 in group `delay-forecaster`, reads the snapshot's
+  features (<lake_path>/legs.parquet, and graph.pt for the graph model) and publishes delay.forecast.v1 for its
+  legs under the snapshot's run_id. A snapshot that cannot be read goes to network.snapshot.v1.dlq.
+- HTTP: POST /forecast takes legs (with whatever actual times are known) and returns a delay.forecast.v1 payload.
+
+The model bundle comes from MODEL_URI; SHADOW_MODEL_URI scores a candidate beside it. Without a model the
+propagation baseline answers, marked as such; the service is not ready only when a configured model failed to
+load (or its consumer is down).
 
 Loading is guarded: a timeout (MODEL_LOAD_TIMEOUT_S) around the download, a retry for connection errors and
 timeouts, and a circuit breaker for the model registry. While the model is missing, a forecast request tries
@@ -25,6 +32,14 @@ from pydantic import BaseModel, Field
 from crewops.common import contracts
 from crewops.common.bus import Bus
 from crewops.common.config import Settings
+from crewops.common.consumers import (
+    ConsumeFn,
+    ConsumerRunner,
+    consumer_lifespan,
+    group_id,
+    kafka_consumers,
+    runners_ready,
+)
 from crewops.common.resilience import BreakerState, CircuitBreaker, CircuitOpenError, Retry, Timeout
 from crewops.common.telemetry import Metrics
 from crewops.common.web import base_app
@@ -35,6 +50,34 @@ from crewops.graph.state import mask_after, weather_until
 
 log = logging.getLogger(__name__)
 TOPIC = "delay.forecast.v1"
+SNAPSHOT_TOPIC = "network.snapshot.v1"
+
+
+def read_snapshot(lake_path: str) -> tuple[pd.DataFrame, str]:
+    """The feature rows of a snapshot and the path of its graph file (local folder or any fsspec URL)."""
+    base = lake_path.rstrip("/")
+    frame = pd.read_parquet(f"{base}/legs.parquet")
+    missing = {"leg_id", "horizon_min", "prop_point"} - set(frame.columns)
+    if missing:
+        raise ValueError(f"snapshot {lake_path} lacks columns {sorted(missing)}")
+    return frame, f"{base}/graph.pt"
+
+
+def predict_from_graph(bundle: ModelBundle, frame: pd.DataFrame, graph_path: str) -> np.ndarray:
+    """Score the snapshot's graph with the bundle's graph model. Leg features are re-encoded with the bundle's own
+    encoder (the graph-builder may have fitted its own when it ran without ENCODER_PATH); edges and airport-hour
+    sequences are taken as built. Rows come back in the frame's order, which is the graph's leg order."""
+    import torch
+
+    assert bundle.gnn is not None
+    graph = torch.load(graph_path, weights_only=False)
+    graph["leg"].x = torch.tensor(bundle.encoder.matrix(frame.reset_index(drop=True)), dtype=torch.float32)
+    bundle.gnn.eval()
+    with torch.no_grad():
+        pred = bundle.gnn(graph).numpy()
+    if "gnn" in bundle.conformal:
+        pred = bundle.conformal["gnn"].apply(pred, frame["horizon_min"].to_numpy())
+    return pred
 
 
 class LegIn(BaseModel):
@@ -145,7 +188,8 @@ class Forecaster:
         return self.bundle is not None
 
     def ready(self) -> bool:
-        return self.bundle is not None
+        """A loaded model, or no model configured at all (the baseline is then the intended answer)."""
+        return self.bundle is not None or not self.model_uri
 
     def describe(self) -> dict[str, Any]:
         return {"ready": self.ready(), "model_version": self.bundle.version if self.bundle else "propagation-baseline",
@@ -173,16 +217,42 @@ class Forecaster:
             pred = bundle.predict("gnn", frame, table)
             version, baseline = bundle.version, False
         else:
-            pred = self.fallback.predict(frame) if len(frame) else np.zeros((0, 3))
-            if self.fallback_conformal is not None and len(frame):
-                pred = self.fallback_conformal.apply(pred, frame["horizon_min"].to_numpy())
+            pred = self._baseline(frame)
             version, baseline = "propagation-baseline", True
+        return self._payload(frame, pred, req.run_id or f"run-{uuid.uuid4().hex[:12]}", version, baseline)
+
+    def forecast_snapshot(self, event: dict[str, Any]) -> dict[str, Any]:
+        """delay.forecast.v1 for a network.snapshot.v1 event: the snapshot's feature rows scored as they are (the
+        graph-builder already computed them at the snapshot time), under the snapshot's run_id."""
+        contracts.validate(SNAPSHOT_TOPIC, event)
+        started = time.perf_counter()
+        self.maybe_reload()
+        frame, graph_path = read_snapshot(event["lake_path"])
+        bundle = self.bundle
+        if bundle is not None and len(frame):
+            pred = predict_from_graph(bundle, frame, graph_path)
+            version, baseline = bundle.version, False
+        else:
+            pred = self._baseline(frame)
+            version, baseline = "propagation-baseline", True
+        payload = self._payload(frame, pred, str(event["run_id"]), version, baseline)
+        self.metrics.observe("forecast", time.perf_counter() - started)
+        self.metrics.count(TOPIC, "baseline" if baseline else "ok")
+        return payload
+
+    def _baseline(self, frame: pd.DataFrame) -> np.ndarray:
+        pred = self.fallback.predict(frame) if len(frame) else np.zeros((0, 3))
+        if self.fallback_conformal is not None and len(frame):
+            pred = self.fallback_conformal.apply(pred, frame["horizon_min"].to_numpy())
+        return pred
+
+    @staticmethod
+    def _payload(frame: pd.DataFrame, pred: np.ndarray, run_id: str, version: str, baseline: bool) -> dict[str, Any]:
         forecasts = [{"leg_id": str(leg), "horizon_min": int(h), "p10": round(float(p[0]), 2),
                       "p50": round(float(p[1]), 2), "p90": round(float(p[2]), 2)}
                      for leg, h, p in zip(frame["leg_id"], frame["horizon_min"], pred, strict=True)]
-        payload = {"event_id": str(uuid.uuid4()), "occurred_at": datetime.now(UTC).isoformat(),
-                   "run_id": req.run_id or f"run-{uuid.uuid4().hex[:12]}", "model_version": version,
-                   "baseline": baseline, "forecasts": forecasts}
+        payload = {"event_id": str(uuid.uuid4()), "occurred_at": datetime.now(UTC).isoformat(), "run_id": run_id,
+                   "model_version": version, "baseline": baseline, "forecasts": forecasts}
         contracts.validate(TOPIC, payload)
         return payload
 
@@ -201,17 +271,38 @@ class Forecaster:
         return {"forecast": primary, "shadow": shadow}
 
 
+class SnapshotConsumer:
+    """network.snapshot.v1 in, delay.forecast.v1 out (one forecast per snapshot, keyed by its run_id)."""
+
+    def __init__(self, forecaster: Forecaster, bus: Bus) -> None:
+        self.forecaster, self.bus = forecaster, bus
+        self.last_run_id: str | None = None
+
+    def handle(self, topic: str, event: dict[str, Any]) -> dict[str, Any]:
+        payload = self.forecaster.forecast_snapshot(event)
+        out = self.bus.publish(TOPIC, payload["run_id"], payload)
+        self.last_run_id = payload["run_id"]
+        log.info("forecast %s published: %d rows", payload["run_id"], len(payload["forecasts"]),
+                 extra={"run_id": payload["run_id"]})
+        return out
+
+
 def create_app(settings: Settings | None = None, bus: Bus | None = None,
-               forecaster: Forecaster | None = None) -> FastAPI:
+               forecaster: Forecaster | None = None, consumers: list[ConsumerRunner] | None = None) -> FastAPI:
     settings = settings or Settings()
     service = forecaster or Forecaster(settings.model_uri, settings.shadow_model_uri,
                                        load_timeout_s=settings.model_load_timeout_s)
-    app = base_app("delay-forecaster", service.metrics, ready=service.ready, breakers=lambda: service.breakers)
-    app.state.forecaster = service
+    runners = consumers or []
+    app = base_app("delay-forecaster", service.metrics, ready=lambda: service.ready() and runners_ready(runners),
+                   breakers=lambda: service.breakers, lifespan=consumer_lifespan(runners))
+    app.state.forecaster, app.state.consumers = service, runners
 
     @app.get("/model")
     def model() -> dict[str, Any]:
-        return service.describe()
+        out = service.describe()
+        if runners:
+            out["consumers"] = [r.status() for r in runners]
+        return out
 
     @app.post("/forecast")
     def forecast(req: ForecastRequest) -> dict[str, Any]:
@@ -226,8 +317,17 @@ def create_app(settings: Settings | None = None, bus: Bus | None = None,
     return app
 
 
+def build_consumers(forecaster: Forecaster, bus: Bus, env: dict[str, str] | None = None,
+                    consume: ConsumeFn | None = None) -> list[ConsumerRunner]:
+    handler = SnapshotConsumer(forecaster, bus)
+    return kafka_consumers("delay-forecaster", [("snapshots", group_id("delay-forecaster", env), [SNAPSHOT_TOPIC],
+                                                 handler.handle, {})], forecaster.metrics, env, consume)
+
+
 def build_default() -> FastAPI:
-    """App factory for `crewops serve forecaster`: settings and the bus from the environment."""
+    """App factory for `crewops serve forecaster`: settings, the bus and the snapshot consumer from the environment."""
     from crewops.common.bus import bus_from_env
 
-    return create_app(Settings(), bus_from_env())
+    settings, bus = Settings(), bus_from_env()
+    service = Forecaster(settings.model_uri, settings.shadow_model_uri, load_timeout_s=settings.model_load_timeout_s)
+    return create_app(settings, bus, service, build_consumers(service, bus))

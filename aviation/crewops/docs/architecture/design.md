@@ -80,22 +80,22 @@ Fig. 1 · Architecture
 
 ### Data flow and events
 
-Services hand work to each other through Kafka, so any service can restart without losing a cycle. As built, the forecast, risk and solve steps are HTTP calls (POST /forecast, POST /runs, POST /solve) that publish their result events; graph-builder and the three Java services run the Kafka consumers, and consumers for delay.forecast.v1 and recovery.requested.v1 are the next step. Every topic has a JSON Schema in `contracts/`, checked in CI from both Java and Python.
+Services hand work to each other through Kafka, so any service can restart without losing a cycle. As built, every service consumes its topics: graph-builder, delay-forecaster, risk-engine, recovery-solver, notam-service and briefing-service each read in a consumer group named after the service (the groups KEDA watches for risk-engine and recovery-solver), commit after handling and send poison messages to `<topic>.dlq`; the three Java services do the same with Spring Kafka. The HTTP endpoints (POST /forecast, /runs, /solve) remain for tests and manual runs. Every topic has a JSON Schema in `contracts/`, checked in CI from both Java and Python.
 
 | Topic | Key | Producer | Consumers | Holds |
 | --- | --- | --- | --- | --- |
-| `flight.status.v1` | leg id | ingest-service | graph-builder | Scheduled, estimated and actual times |
-| `wx.observation.v1` | ICAO code | ingest-service | graph-builder | Decoded METAR and TAF fields |
+| `flight.status.v1` | leg id | ingest-service | graph-builder, risk-engine (actual delays) | Scheduled, estimated and actual times |
+| `wx.observation.v1` | ICAO code | ingest-service | graph-builder, briefing-service | Decoded METAR and TAF fields |
 | `notam.raw.v1` | NOTAM id | ingest-service | notam-service | Original NOTAM text |
-| `notam.parsed.v1` | ICAO code | notam-service | graph-builder | Validated restriction |
+| `notam.parsed.v1` | ICAO code | notam-service | briefing-service (graph-builder planned) | Validated restriction |
 | `network.snapshot.v1` | run id | graph-builder | delay-forecaster | Lake path of the snapshot |
 | `delay.forecast.v1` | run id | delay-forecaster | risk-engine | p10, p50, p90 per leg and horizon |
-| `risk.items.v1` | crew id | risk-engine | crew-ops-api | Crews above the threshold |
+| `risk.items.v1` | crew id | risk-engine | crew-ops-api, briefing-service, notification-service | Crews above the threshold |
 | `recovery.requested.v1` | scenario id | crew-ops-api | recovery-solver | Risk cluster and deadline |
-| `recovery.options.v1` | scenario id | recovery-solver | crew-ops-api | Ranked plans |
-| `roster.changed.v1` | crew id | roster-service (outbox) | notification-service, recovery-solver | Committed change and version |
+| `recovery.options.v1` | scenario id | recovery-solver | crew-ops-api, briefing-service, notification-service | Ranked plans |
+| `roster.changed.v1` | crew id | roster-service (outbox) | notification-service, recovery-solver, risk-engine | Committed change and version |
 | `rules.changed.v1` | rule set id | crew-ops-api | roster-service, recovery-solver | New rule-set version |
-| `briefing.ready.v1` | shift id | briefing-service | crew-ops-api | Briefing id and version |
+| `briefing.ready.v1` | shift id | briefing-service | crew-ops-api, notification-service | Briefing id and version |
 
 Every consumer is idempotent: it stores the last event id it handled per key and skips repeats. Failed messages go to a `.dlq` topic with the error, and a dashboard counts them.
 
@@ -348,7 +348,7 @@ aviation/crewops/
 - **Config:** `LLM_BASE_URL`, `LLM_MODEL`, `PROMPT_VERSION`, `CONFIDENCE_MIN=0.8`.
 - **Scaling:** stateless; batches of 16 NOTAMs per LLM call.
 - **Tests:** the 300 labelled NOTAMs with a rule-based stand-in in unit tests; the real CPU model in CI; F1 gate 0.90.
-- **As built:** POST /notams/parse and GET /notams/review on port 8094. The LLM client has retry with full jitter, a breaker (5 failures, 30 s open), a bulkhead of 16 and a 20 s timeout; MongoDB stores sit behind one breaker. Quality so far measured only with the rule-based stand-in.
+- **As built:** consumes notam.raw.v1 (group `notam-service`; while MongoDB is away the message is read again after a pause); POST /notams/parse and GET /notams/review on port 8094. The LLM client has retry with full jitter, a breaker (5 failures, 30 s open), a bulkhead of 16 and a 20 s timeout; MongoDB stores sit behind one breaker. Quality so far measured only with the rule-based stand-in.
 
 ### 3. graph-builder (Python)
 
@@ -373,7 +373,7 @@ aviation/crewops/
 - **Config:** `MODEL_URI`, `SHADOW_MODEL_URI`, `DEVICE=cpu`.
 - **Scaling:** CPU by default; a GPU is optional.
 - **Tests:** a fixed snapshot gives fixed outputs (seeded); quantiles never cross after adjustment.
-- **As built:** POST /forecast takes legs with whatever actual times are known and publishes delay.forecast.v1; nothing consumes network.snapshot.v1 yet. The target is departure delay in minutes. Model loading has a timeout, a retry and a registry breaker; while the model is missing, the propagation baseline answers, marked as such.
+- **As built:** consumes network.snapshot.v1 (group `delay-forecaster`), scores the snapshot's feature rows from the lake (graph.pt with the graph model) and publishes delay.forecast.v1 under the snapshot's run id; POST /forecast takes legs with whatever actual times are known for manual runs. Without a configured model it is ready and the baseline answers; a configured model that fails to load makes it not ready. The target is departure delay in minutes. Model loading has a timeout, a retry and a registry breaker; while the model is missing, the propagation baseline answers, marked as such.
 
 ### 5. risk-engine (Python)
 
@@ -385,7 +385,7 @@ aviation/crewops/
 - **Config:** `PATHS=2000`, `RISK_THRESHOLD=0.3`.
 - **Scaling:** KEDA on consumer lag; work split by airport cluster.
 - **Tests:** property tests that probabilities lie in 0 to 1 and grow with delay; reliability on replayed days.
-- **As built:** runs on the simulated airline until the roster store is wired; POST /runs scores a forecast run. Redis sits behind a breaker (the last board stays, marked stale). Load shedding keeps at most 32 requests in flight and sheds reads first.
+- **As built:** runs on the simulated airline (the roster `crewops roster seed` gives roster-service). Consumes delay.forecast.v1 (group `risk-engine`), debounced so a burst of forecasts makes one run, with departed legs pinned to their actual delays from flight.status.v1 and the crew world kept in step through roster.changed.v1 (both read in a group of its own per replica); stores the scored forecast as `risk:forecast:{runId}` for the solver. POST /runs scores a forecast run on request. Redis sits behind a breaker (the last board stays, marked stale). Load shedding keeps at most 32 requests in flight and sheds reads first.
 
 ### 6. recovery-solver (Python)
 
@@ -397,7 +397,7 @@ aviation/crewops/
 - **Config:** `SOLVE_DEADLINE=60s`, `MAX_PLANS=3`, `WORKERS=8`.
 - **Scaling:** one solve per pod; KEDA adds pods as requests queue.
 - **Tests:** Hypothesis-generated rosters where every returned plan must pass the Java guard’s rule fixtures; solve time on replayed days.
-- **As built:** POST /solve (optional Idempotency-Key) runs one solve on the simulated airline and publishes recovery.options.v1; the Kafka consumer for recovery.requested.v1 is not wired yet. A solve is never shed; reads are shed above 16 in flight.
+- **As built:** consumes recovery.requested.v1 (group `recovery-solver`; a locked cluster is read again after a pause, a repeat for the same scenario and roster version is skipped) and plans against the forecast the risk run scored (`risk:forecast:{runId}`), on the simulated airline kept in step through roster.changed.v1. POST /solve (optional Idempotency-Key) does the same on request. A solve is never shed; reads are shed above 16 in flight.
 
 ### 7. briefing-service (Python)
 
@@ -408,7 +408,7 @@ aviation/crewops/
 - **Modules:** `FactSheet`, `BriefingWriter`, `GroundingCheck`, `BriefingStore`.
 - **Failures:** a draft that fails the grounding check is regenerated once, then replaced by a plain template filled from the facts.
 - **Tests:** a briefing that invents a number must fail; template fallback path.
-- **As built:** POST /briefings and GET /briefings?shift\_id= on port 8095; same LLM client and guards as the NOTAM service; one regeneration, then the template.
+- **As built:** consumes risk.items.v1, recovery.options.v1, notam.parsed.v1 and wx.observation.v1 (group `briefing-service`) into the fact sheet and writes one briefing per shift after a burst (debounced); POST /briefings and GET /briefings?shift\_id= on port 8095; same LLM client and guards as the NOTAM service; one regeneration, then the template.
 
 ### 8. ml-pipeline (Python)
 
@@ -627,8 +627,9 @@ Against propagation the graph model is better by 1.20 minutes (95% interval −1
 | Console | 57 | 99.8%; production build OK |
 
 - **Run on the build machine:** the tests above; the Toxiproxy failure tests (6 Java, 5 Python) with `shopify/toxiproxy:2.1.4`; Compose config for every profile; the infrastructure and logging containers healthy; a log line found in Loki by `trace_id`; a test alert delivered to Mailpit.
-- **CI only, not run here:** helm lint and the kind install, Terraform validate, k6 load, Grype and Syft scans, gitleaks, full-stack chaos and end to end, image builds.
-- **Not done:** nothing is deployed to any cloud, no GPU was used, and the forecaster, risk engine and solver do not yet consume their Kafka topics (they answer HTTP calls).
+- **CI only, not run here:** helm lint and the kind install, Terraform validate, k6 load, Grype and Syft scans, gitleaks, full-stack chaos, end to end on the service images, image builds.
+- **Run on the build machine, end to end:** the infrastructure in Compose and all eleven services as host processes (`tests/e2e/run_local.sh`), from the replay to an approved roster change.
+- **Not done:** nothing is deployed to any cloud and no GPU was used.
 
 ## Testing
 

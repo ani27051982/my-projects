@@ -1,0 +1,134 @@
+# Author: Animesh Kumar Dubey. Output of tests/e2e/run_local.sh, 2026-12-23.
+07:34:29  starting the infrastructure in Compose (PostgreSQL, MongoDB, Redis, Redpanda, Keycloak)
+ Volume crewops_postgres_data Creating 
+ Volume crewops_redpanda_data Creating 
+ Volume crewops_mongo_data Creating 
+ Network crewops_default Creating 
+ Volume crewops_redpanda_data Created 
+ Volume crewops_postgres_data Created 
+ Volume crewops_mongo_data Created 
+ Network crewops_default Created 
+ Container crewops-redpanda-1 Creating 
+ Container crewops-keycloak-1 Creating 
+ Container crewops-mongo-1 Creating 
+ Container crewops-postgres-1 Creating 
+ Container crewops-redis-1 Creating 
+ Container crewops-redpanda-1 Created 
+ Container crewops-keycloak-1 Created 
+ Container crewops-mongo-1 Created 
+ Container crewops-redis-1 Created 
+ Container crewops-postgres-1 Created 
+ Container crewops-redpanda-1 Starting 
+ Container crewops-mongo-1 Starting 
+ Container crewops-keycloak-1 Starting 
+ Container crewops-postgres-1 Starting 
+ Container crewops-redis-1 Starting 
+ Container crewops-redpanda-1 Started 
+ Container crewops-mongo-1 Started 
+ Container crewops-keycloak-1 Started 
+ Container crewops-postgres-1 Started 
+ Container crewops-redis-1 Started 
+ Container crewops-keycloak-1 Waiting 
+ Container crewops-redis-1 Waiting 
+ Container crewops-postgres-1 Waiting 
+ Container crewops-redpanda-1 Waiting 
+ Container crewops-mongo-1 Waiting 
+ Container crewops-redpanda-1 Healthy 
+ Container crewops-postgres-1 Healthy 
+ Container crewops-mongo-1 Healthy 
+ Container crewops-redis-1 Healthy 
+ Container crewops-keycloak-1 Healthy 
+ Container crewops-redpanda-1 Running 
+ Container crewops-postgres-1 Running 
+ Container crewops-kafka-topics-1 Creating 
+ Container crewops-network-migrate-1 Creating 
+ Container crewops-kafka-topics-1 Created 
+ Container crewops-network-migrate-1 Created 
+ Container crewops-postgres-1 Waiting 
+ Container crewops-redpanda-1 Waiting 
+ Container crewops-postgres-1 Healthy 
+ Container crewops-network-migrate-1 Starting 
+ Container crewops-redpanda-1 Healthy 
+ Container crewops-kafka-topics-1 Starting 
+ Container crewops-network-migrate-1 Started 
+ Container crewops-kafka-topics-1 Started 
+Unknown property "enable_consumer_group_metrics"
+TOPIC                 STATUS
+TOPIC              STATUS
+TOPIC                  STATUS
+07:34:58  infrastructure ready; topics and the network schema created
+07:34:58  started roster-service (pid 5678) on 8082
+07:35:04  roster-service ready
+07:35:04  started crew-ops-api (pid 5866) on 8081
+07:35:04  started notification-service (pid 5873) on 8083
+07:35:04  started api-gateway (pid 5882) on 8080
+07:35:04  started ingest (pid 5885) on 8090
+07:35:04  started graph-builder (pid 5892) on 8096
+07:35:04  started forecaster (pid 5899) on 8091
+07:35:04  started risk (pid 5904) on 8092
+07:35:04  started solver (pid 5907) on 8093
+07:35:04  started notam (pid 5913) on 8094
+07:35:04  started briefing (pid 5916) on 8095
+07:35:27  crew-ops-api ready
+07:35:27  notification-service ready
+07:35:27  api-gateway ready
+07:35:28  ingest ready
+07:35:28  graph-builder ready
+07:35:28  forecaster ready
+07:35:28  risk ready
+07:35:28  solver ready
+07:35:28  notam ready
+07:35:28  briefing ready
+07:35:28  all 11 services ready; consumer groups:
+    BROKER  GROUP                                                           STATE
+    0       briefing-service                                                Stable
+    0       crew-ops-api                                                    Stable
+    0       delay-forecaster                                                Stable
+    0       graph-builder                                                   Stable
+    0       notam-service                                                   Stable
+    0       notification-service                                            Stable
+    0       notification-service-live-e4f13685-4d73-4f23-8e65-7a396bf95080  Stable
+    0       recovery-solver                                                 Stable
+    0       recovery-solver-f6c75b92-bf53b4                                 Stable
+    0       risk-engine                                                     Stable
+    0       risk-engine-49f13c12-ada2b8                                     Stable
+    0       roster-service                                                  Stable
+07:35:28  running replay_day.py (replay speed 60x, snapshots every 30s)
+PASS  gateway refuses a call without a token
+PASS  Keycloak signs in scheduler-1 and controller-1
+PASS  roster-service seeded with the simulated roster ({"seeded": true, "roster_version": 1, "airports": 25, "legs": 1016, "crews": 274, "pairings": 191, "pairing_legs": 1016, "assignments": 382})
+PASS  replay started (200 {'state': 'RUNNING', 'offset': 0, 'total': 1767, 'sim_time': None, 'speed': 60.0})
+PASS  flight status events on flight.status.v1 (1 record(s) read, 78 s after the start)
+PASS  graph snapshots on network.snapshot.v1 (1 record(s) read, 84 s after the start)
+PASS  delay forecasts on delay.forecast.v1 (1 record(s) read, 85 s after the start)
+PASS  risk items on risk.items.v1 (1 record(s) read, 88 s after the start)
+PASS  risk board behind the gateway (run snap-20260601T080500Z-017fd9, 2 item(s))
+PASS  scenario opened from risk items and answered by the solver (sc-0d0467e2-6638-4f9a-90b3-449c21faea02, 90 s after the start)
+PASS  recovery.options.v1 on Kafka (1 record(s))
+PASS  approval applied by controller-1 (sc-0d0467e2-6638-4f9a-90b3-449c21faea02-opt1, roster version 2)
+PASS  repeated approval replays the first decision (200)
+PASS  roster change on roster.changed.v1 (version 2, crews ['C-0193', 'R-016', 'C-0194', 'R-020'])
+PASS  roster change applied in roster-service (version 2, P-0081: ['R-016', 'R-020']; P-0081: ['R-016', 'R-020'])
+PASS  NOTAM parsed from notam.raw.v1 (runway 04L/22R, REDUCED)
+PASS  briefing written from the bus and read through the gateway (shift ops-20261223-AM, 200, 105 s after the start)
+PASS  briefing written on request (version 1, grounded=True)
+PASS  briefing listed for the shift (200)
+
+19 passed, 0 failed
+07:37:13  replay_day.py finished with exit code 0
+07:37:13  consumer groups after the run:
+    BROKER  GROUP                                                           STATE
+    0       briefing-service                                                Stable
+    0       crew-ops-api                                                    Stable
+    0       delay-forecaster                                                Stable
+    0       graph-builder                                                   Stable
+    0       notam-service                                                   Stable
+    0       notification-service                                            Stable
+    0       notification-service-live-e4f13685-4d73-4f23-8e65-7a396bf95080  Stable
+    0       recovery-solver                                                 Stable
+    0       recovery-solver-f6c75b92-bf53b4                                 Stable
+    0       risk-engine                                                     Stable
+    0       risk-engine-49f13c12-ada2b8                                     Stable
+    0       roster-service                                                  Stable
+07:37:14  stopping 11 host processes
+07:37:17  removing the Compose stack and its volumes

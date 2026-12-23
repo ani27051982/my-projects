@@ -1,4 +1,9 @@
-"""notam-service HTTP API: parse a NOTAM, list stored NOTAMs, and work the human review queue."""
+"""notam-service: parse NOTAMs into notam.parsed.v1, list stored NOTAMs, and work the human review queue.
+
+- Kafka (KAFKA_BOOTSTRAP set): consumes notam.raw.v1 in group `notam-service`. While MongoDB is down (or its
+  circuit open) the message is read again after a pause, not dead-lettered; an LLM outage queues the NOTAM for
+  review as on the HTTP path; a malformed message goes to notam.raw.v1.dlq.
+- HTTP: POST /notams/parse with the same fields, and the review endpoints below."""
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -12,11 +17,21 @@ from pymongo.errors import ConnectionFailure
 
 from crewops.common.bus import Bus
 from crewops.common.config import Settings
+from crewops.common.consumers import (
+    ConsumeFn,
+    ConsumerRunner,
+    consumer_lifespan,
+    group_id,
+    kafka_consumers,
+    runners_ready,
+)
 from crewops.common.http_guards import PriorityRules, shedder_from_env
 from crewops.common.idempotency import IdempotencyStore, respond
 from crewops.common.resilience import CircuitOpenError
 from crewops.common.web import base_app
 from crewops.notam.service import NotamService, ReviewError
+
+RAW_TOPIC = "notam.raw.v1"
 
 # A confirm or correct is a person's decision and is never shed; reads go first. Off unless SHED_MAX_CONCURRENCY.
 SHED_RULES = PriorityRules(critical=[("POST", r"^/notams/.+/(confirm|correct)$")], low=[("GET", r"^/")])
@@ -38,14 +53,17 @@ class CorrectRequest(BaseModel):
     fields: dict[str, Any]
 
 
-def create_app(service: NotamService, idempotency: IdempotencyStore | None = None) -> FastAPI:
+def create_app(service: NotamService, idempotency: IdempotencyStore | None = None,
+               consumers: list[ConsumerRunner] | None = None) -> FastAPI:
     """MongoDB is the system of record (and holds the review queue), so while it is unreachable the API answers
     503 with Retry-After at once (its breaker is open) instead of parsing into memory: a NOTAM that came from
     the bus is then redelivered, and the LLM answer already sits in the Redis cache, so the retry is cheap."""
     idempotency = idempotency or IdempotencyStore("notam-service", service.cache.redis, metrics=service.metrics)
-    app = base_app("notam-service", service.metrics, breakers=lambda: service.breakers,
-                   shedder=shedder_from_env("notam-service", 0, service.metrics), shed_rules=SHED_RULES)
-    app.state.service, app.state.idempotency = service, idempotency
+    runners = consumers or []
+    app = base_app("notam-service", service.metrics, ready=lambda: runners_ready(runners),
+                   breakers=lambda: service.breakers, shedder=shedder_from_env("notam-service", 0, service.metrics),
+                   shed_rules=SHED_RULES, lifespan=consumer_lifespan(runners))
+    app.state.service, app.state.idempotency, app.state.consumers = service, idempotency, runners
 
     @app.exception_handler(CircuitOpenError)
     async def store_circuit_open(request: Request, exc: CircuitOpenError) -> JSONResponse:
@@ -133,7 +151,18 @@ def build_service(settings: Settings | None = None, bus: Bus | None = None) -> N
     return NotamService(backend, repo, review, bus=bus, cache=cache, settings=settings, metrics=metrics)
 
 
+def build_consumers(service: NotamService, env: dict[str, str] | None = None,
+                    consume: ConsumeFn | None = None) -> list[ConsumerRunner]:
+    def handle(topic: str, event: dict[str, Any]) -> None:
+        service.handle_raw(event)
+
+    retry = {"retry_on": (CircuitOpenError, ConnectionFailure), "pause_s": 5.0}
+    return kafka_consumers("notam-service", [("raw", group_id("notam-service", env), [RAW_TOPIC], handle, retry)],
+                           service.metrics, env, consume)
+
+
 def build_default() -> FastAPI:  # pragma: no cover - needs MongoDB; crewops serve notam
     from crewops.common.bus import bus_from_env
 
-    return create_app(build_service(bus=bus_from_env()))
+    service = build_service(bus=bus_from_env())
+    return create_app(service, consumers=build_consumers(service))

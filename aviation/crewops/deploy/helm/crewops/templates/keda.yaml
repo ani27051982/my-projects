@@ -1,5 +1,7 @@
 {{- /* Author: Animesh Kumar Dubey */ -}}
-{{- /* KEDA scales risk-engine and recovery-solver on Kafka consumer lag (installed separately: keda.sh). */ -}}
+{{- /* KEDA scales risk-engine and recovery-solver on the lag of the Kafka consumer group each one reads its work
+   queue with (installed separately: keda.sh). The group is the service's consumerGroup, which the Deployment also
+   passes to the service as CONSUMER_GROUP, so the scaler always watches the group the pods really consume in. */ -}}
 {{- if .Values.keda.enabled }}
 {{- $root := . }}
 {{- range $name, $svc := .Values.services }}
@@ -25,7 +27,7 @@ spec:
     - type: kafka
       metadata:
         bootstrapServers: {{ $root.Values.config.kafkaBootstrap | quote }}
-        consumerGroup: {{ $svc.keda.consumerGroup | quote }}
+        consumerGroup: {{ required (printf "services.%s.consumerGroup is required with keda" $name) $svc.consumerGroup | quote }}
         topic: {{ $svc.keda.topic | quote }}
         lagThreshold: {{ $svc.keda.lagThreshold | quote }}
         offsetResetPolicy: earliest

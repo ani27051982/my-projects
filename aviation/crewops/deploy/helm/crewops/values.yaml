@@ -218,6 +218,7 @@ services:
 
   delay-forecaster:
     enabled: true
+    consumerGroup: delay-forecaster  # reads network.snapshot.v1
     kind: python
     command: forecaster
     port: 8091
@@ -242,8 +243,10 @@ services:
     resources:
       requests: {cpu: 500m, memory: 768Mi}
       limits: {cpu: "2", memory: 1536Mi}
-    # With keda.enabled, KEDA scales on consumer lag instead of the CPU autoscaler.
-    keda: {topic: delay.forecast.v1, consumerGroup: risk-engine, lagThreshold: 5, minReplicas: 2, maxReplicas: 8}
+    # Reads delay.forecast.v1 in this group (and flight.status.v1 in a group of its own per pod). With keda.enabled,
+    # KEDA scales on this group's lag on delay.forecast.v1 instead of the CPU autoscaler.
+    consumerGroup: risk-engine
+    keda: {topic: delay.forecast.v1, lagThreshold: 5, minReplicas: 2, maxReplicas: 8}
 
   recovery-solver:
     enabled: true
@@ -257,11 +260,13 @@ services:
     env:
       SOLVE_DEADLINE: "60"
       WORKERS: "4"
-    # One solve per pod, so a queue of requests adds pods.
-    keda: {topic: recovery.requested.v1, consumerGroup: recovery-solver, lagThreshold: 1, minReplicas: 2, maxReplicas: 10}
+    # Reads recovery.requested.v1 in this group. One solve per pod, so a queue of requests adds pods.
+    consumerGroup: recovery-solver
+    keda: {topic: recovery.requested.v1, lagThreshold: 1, minReplicas: 2, maxReplicas: 10}
 
   notam-service:
     enabled: true
+    consumerGroup: notam-service  # reads notam.raw.v1
     kind: python
     command: notam
     port: 8094
@@ -271,6 +276,7 @@ services:
 
   briefing-service:
     enabled: true
+    consumerGroup: briefing-service  # reads risk.items.v1, recovery.options.v1, notam.parsed.v1, wx.observation.v1
     kind: python
     command: briefing
     port: 8095
@@ -279,6 +285,7 @@ services:
 
   graph-builder:
     enabled: true
+    consumerGroup: graph-builder  # reads flight.status.v1, wx.observation.v1
     kind: python
     command: graph-builder
     port: 8096

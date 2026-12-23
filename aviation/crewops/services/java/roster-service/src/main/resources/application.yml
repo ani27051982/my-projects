@@ -64,6 +64,8 @@ crewops:
     # X-Service-Token is for local Compose only; elsewhere crew-ops-api sends a Keycloak service-account JWT.
     service-token-enabled: ${SERVICE_TOKEN_ENABLED:false}
     duty-ttl: 24h
+    # A gap at least this long between two legs of a pairing ends one duty period (multi-day pairings).
+    duty-break: ${ROSTER_DUTY_BREAK:8h}
     as-of: ${ROSTER_AS_OF:}
     outbox:
       enabled: true

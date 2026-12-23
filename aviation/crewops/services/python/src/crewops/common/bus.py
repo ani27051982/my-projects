@@ -77,10 +77,12 @@ def bus_from_env() -> Bus:
 
 def consume_forever(bootstrap: str, group: str, topics: list[str], handle: Callable[[str, dict[str, Any]], None],
                     dlq: KafkaBus | None = None, stop: Callable[[], bool] = lambda: False,
-                    retry_on: tuple[type[BaseException], ...] = (), pause_s: float = 2.0) -> None:  # pragma: no cover
-    """Consume with manual commits; a message that fails goes to <topic>.dlq with the error. A failure listed in
-    `retry_on` (a dependency that is down, such as an open circuit) is not dead-lettered: the message is read
-    again after a pause. Each message is handled under its event_id as the correlation id of the log lines."""
+                    retry_on: tuple[type[BaseException], ...] = (), pause_s: float = 2.0, commit: bool = True,
+                    offset_reset: str = "earliest") -> None:  # pragma: no cover
+    """Consume with manual commits (after the handler returns); a message that fails goes to <topic>.dlq with the
+    error. A failure listed in `retry_on` (a dependency that is down, such as an open circuit) is not
+    dead-lettered: the message is read again after a pause. Each message is handled under its event_id as the
+    correlation id of the log lines. `commit=False` is for a replica's own state feed (a group per replica)."""
     import time
 
     from confluent_kafka import Consumer, TopicPartition
@@ -88,7 +90,7 @@ def consume_forever(bootstrap: str, group: str, topics: list[str], handle: Calla
     from crewops.common.logs import correlation
 
     consumer = Consumer({"bootstrap.servers": bootstrap, "group.id": group, "enable.auto.commit": False,
-                         "auto.offset.reset": "earliest"})
+                         "auto.offset.reset": offset_reset})
     consumer.subscribe(topics)
     try:
         while not stop():
@@ -107,6 +109,8 @@ def consume_forever(bootstrap: str, group: str, topics: list[str], handle: Calla
                 if dlq is not None:
                     dlq_payload = {"error": str(exc), "topic": msg.topic(), "value": msg.value().decode()}
                     dlq.producer.produce(f"{msg.topic()}.dlq", value=json.dumps(dlq_payload).encode())
-            consumer.commit(msg)
+                    dlq.producer.poll(0)
+            if commit:
+                consumer.commit(msg)
     finally:
         consumer.close()

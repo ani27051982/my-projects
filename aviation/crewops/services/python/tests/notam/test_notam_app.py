@@ -33,3 +33,35 @@ def test_parse_list_get_and_review_endpoints(fake_db):
     assert c.post("/notams/B2001/26/confirm", json={"reviewer": "ops"}).status_code == 409
     assert c.post("/notams/Z0000/26/confirm", json={"reviewer": "ops"}).status_code == 404
     assert "crewops_events_total" in c.get("/metrics").text
+
+
+def test_raw_notams_from_kafka_and_readiness(fake_db):
+    import time
+
+    from pymongo.errors import ConnectionFailure
+
+    from crewops.common.resilience import CircuitOpenError
+    from crewops.notam.app import build_consumers
+
+    bus = MemoryBus()
+    svc = NotamService(StandInLlm(), NotamRepository(fake_db), ReviewQueue(fake_db), bus=bus)
+    seen = []
+
+    def consume(bootstrap, group, topics, handle, stop, **options):
+        seen.append((group, topics, options))
+        handle("notam.raw.v1", {"notam_id": "A1234/26", "station": "JFK", "text": RWY})
+        while not stop():
+            time.sleep(0.01)
+
+    assert build_consumers(svc, {}) == []
+    runners = build_consumers(svc, {"KAFKA_BOOTSTRAP": "k:9092"}, consume)
+    with TestClient(create_app(svc, consumers=runners)) as c:
+        deadline = time.monotonic() + 10
+        while not bus.messages["notam.parsed.v1"] and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert c.get("/health/ready").status_code == 200
+    group, topics, options = seen[0]
+    assert (group, topics) == ("notam-service", ["notam.raw.v1"])
+    assert set(options["retry_on"]) == {CircuitOpenError, ConnectionFailure}
+    assert bus.messages["notam.parsed.v1"][0]["notam_id"] == "A1234/26"
+    assert TestClient(create_app(svc, consumers=runners)).get("/health/ready").status_code == 503  # not started

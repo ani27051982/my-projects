@@ -149,12 +149,12 @@ Every diagram is drawn from what was built. Every layer is joined to the layer a
 | roster-service | Java | 8082 | Sandbox roster and the legality guard; internal only |
 | notification-service | Java | 8083 | Crew messages, acknowledgements, the live WebSocket feed |
 | ingest-service | Python | 8090 | Replays a day; polls METAR and NOTAM sources |
-| delay-forecaster | Python | 8091 | `POST /forecast`: p10, p50, p90 departure delay |
-| risk-engine | Python | 8092 | Monte Carlo breach chances; the Redis risk board |
-| recovery-solver | Python | 8093 | `POST /solve`: CP-SAT recovery plans |
-| notam-service | Python | 8094 | NOTAM parsing, checks and the review queue |
-| briefing-service | Python | 8095 | Shift briefings with a grounding check |
-| graph-builder | Python | 8096 | Leg state from Kafka; a graph snapshot every 15 minutes |
+| delay-forecaster | Python | 8091 | Consumes `network.snapshot.v1`, publishes p10, p50, p90 departure delay on `delay.forecast.v1`; `POST /forecast` too |
+| risk-engine | Python | 8092 | Consumes `delay.forecast.v1` (a burst makes one run): Monte Carlo breach chances, `risk.items.v1` and the Redis risk board |
+| recovery-solver | Python | 8093 | Consumes `recovery.requested.v1`, publishes CP-SAT plans on `recovery.options.v1`; `POST /solve` too |
+| notam-service | Python | 8094 | Consumes `notam.raw.v1`: parsing, checks, `notam.parsed.v1` and the review queue |
+| briefing-service | Python | 8095 | Consumes risk, plan, NOTAM and weather events; one shift briefing per burst, grounding-checked |
+| graph-builder | Python | 8096 | Consumes flight status and weather; a graph snapshot every 15 minutes on `network.snapshot.v1` |
 | ml-pipeline | Python | job | Train, tune, calibrate, backtest, gate, register in MLflow |
 | ops-console | React 19, deck.gl | 5173 | Network map, risk board, plans, NOTAM review, briefings |
 
@@ -168,8 +168,18 @@ You need Docker with Compose. From this folder:
 cd deploy/compose
 cp .env.example .env                                   # throwaway development passwords
 docker compose up -d --build                           # stores, Keycloak, observability, services, gateway, console
+docker compose exec ingest-service crewops roster seed # roster-service gets the simulated airline's roster
 docker compose --profile replay run --rm replay-day    # plays one simulated storm day at 10x speed
 ```
+
+From the replay on, every step runs on Kafka: graph-builder snapshots the feed, delay-forecaster forecasts each
+snapshot, risk-engine scores the forecasts, crew-ops-api opens a scenario for each cluster at risk, recovery-solver
+answers it with plans, and briefing-service writes the shift briefing. The seed gives roster-service the same
+crews, pairings and assignments that the risk engine and the solver plan with, so an approved plan applies.
+
+Without building images, `tests/e2e/run_local.sh` runs the infrastructure in Compose and every service as a host
+process, replays the day and runs the end-to-end check (the last run is in
+[`tests/e2e/last-local-run.txt`](tests/e2e/last-local-run.txt)).
 
 Open http://localhost:5173 and sign in as `dispatcher-1` (password `CREWOPS_DEV_PASSWORD` in `.env`). Grafana is at http://localhost:3000, Jaeger at http://localhost:16686, Mailpit (alert mail) at http://localhost:8025. The [runbook](docs/runbook.md) lists every address.
 
@@ -202,6 +212,7 @@ cd frontend && npm ci && npm run lint && npm test && npm run build
 
 # With the Compose stack running
 python3 tests/e2e/replay_day.py     # a storm day end to end through the gateway
+tests/e2e/run_local.sh              # the same with the services as host processes (no image builds)
 k6 run tests/load/crewops.js        # load smoke; PROFILE=normal, peak or soak for longer runs
 ```
 
@@ -272,9 +283,10 @@ AWS is recommended; Azure and Google Cloud use the same Helm chart. Each guide l
 - **The graph model ties gradient boosting** on this data. Only New York departures are in it, so most signal is tabular.
 - **Risk and solver run on the simulated airline,** not a real roster. The risk test used simulator forecasts.
 - **No language model has run.** NOTAM numbers come from a rule-based stand-in. The real small model runs only in the weekly CI job.
-- **Forecast, risk and solve are HTTP calls** (`POST /forecast`, `/runs`, `/solve`) that publish their results to Kafka. graph-builder is the only Python service with a running Kafka consumer; consumers for `delay.forecast.v1` and `recovery.requested.v1` come next.
-- **Run on the build machine:** all tests above, the Toxiproxy failure tests, Compose config for every profile, the infrastructure and logging containers healthy, a log line found in Loki by `trace_id`, a test alert delivered to Mailpit.
-- **CI only, not run here:** helm lint and the kind install, Terraform validate, k6, the Grype and Syft scans, gitleaks, full-stack chaos and end to end, image builds.
+- **Every service consumes its topics.** graph-builder, delay-forecaster, risk-engine, recovery-solver, notam-service and briefing-service read Kafka in their own consumer groups (named after the service; KEDA scales risk-engine and recovery-solver on theirs), commit after handling and send poison messages to `<topic>.dlq`. The HTTP endpoints (`POST /forecast`, `/runs`, `/solve`, `/notams/parse`, `/briefings`) stay for tests and manual runs.
+- **The roster is the simulated airline's.** `crewops roster seed` writes it into roster-service; risk-engine and recovery-solver follow approved changes on `roster.changed.v1`. A plan that changes nothing ("every crew stays legal") cannot be approved yet: roster-service needs at least one change.
+- **Run on the build machine:** all tests above, the Toxiproxy failure tests, Compose config for every profile, the infrastructure and logging containers healthy, a log line found in Loki by `trace_id`, a test alert delivered to Mailpit, and the end to end check with the infrastructure in Compose and all eleven services as host processes (`tests/e2e/run_local.sh`): replay, snapshots, forecasts, risk items, a scenario with plans, an approval through the gateway, `roster.changed.v1`, the change in roster-service's tables, a parsed NOTAM and a briefing.
+- **CI only, not run here:** helm lint and the kind install, Terraform validate, k6, the Grype and Syft scans, gitleaks, full-stack chaos, the end to end check on the service images, image builds.
 - **Nothing is deployed** to any cloud, and no GPU was used.
 
 ## Find your way

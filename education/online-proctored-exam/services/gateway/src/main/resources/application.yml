@@ -1,0 +1,102 @@
+# Author: Animesh Kumar Dubey
+server:
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+spring:
+  application:
+    name: exam-gateway
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  # Carries the trace id across reactive threads, into log lines and the X-Trace-Id header.
+  reactor:
+    context-propagation: auto
+  cloud:
+    gateway:
+      server:
+        webflux:
+          httpclient:
+            connect-timeout: 1000
+            # The browser waits 15 s, so it always gets an answer from here first.
+            response-timeout: 12s
+          default-filters:
+            - RemoveResponseHeader=Server
+            - AddResponseHeader=X-Content-Type-Options, nosniff
+          routes:
+            - id: exam-api
+              uri: ${EXAM_API_URL:http://localhost:8000}
+              predicates:
+                - Path=/api/v1/**
+              filters:
+                - StripPrefix=1
+                - AddResponseHeader=Cache-Control, no-store
+                - name: RequestSize
+                  args:
+                    maxSize: 256KB
+            # The app has the same address as the API, so no cross-site rules are needed.
+            - id: web
+              uri: ${WEB_URL:http://localhost:5173}
+              predicates:
+                - Path=/**
+                - Method=GET,HEAD
+gateway:
+  # For one person, in each copy of the gateway. A browser saves at most once a second and measures every 15 s.
+  limits:
+    answers: {per-second: "${LIMIT_ANSWERS_RATE:5}", burst: "${LIMIT_ANSWERS_BURST:20}"}
+    measurements: {per-second: "${LIMIT_MEASUREMENTS_RATE:1}", burst: "${LIMIT_MEASUREMENTS_BURST:10}"}
+    other: {per-second: "${LIMIT_OTHER_RATE:5}", burst: "${LIMIT_OTHER_BURST:30}"}
+    max-people: 100000
+    forget-after: 10m
+management:
+  # Health and metrics have their own port, which the outside never reaches.
+  server:
+    port: ${MANAGEMENT_PORT:9080}
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  metrics:
+    distribution:
+      slo:
+        http.server.requests: 50ms,100ms,300ms,500ms,1s,3s
+    tags:
+      service: exam-gateway
+  tracing:
+    sampling:
+      probability: ${TRACE_SAMPLING:1.0}
+    export:
+      enabled: ${OTEL_ENABLED:false}
+  logging:
+    export:
+      otlp:
+        enabled: ${OTEL_LOGS_ENABLED:false}
+  otlp:
+    metrics:
+      export:
+        enabled: false
+  opentelemetry:
+    resource-attributes:
+      service.name: exam-gateway
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/traces
+    logging:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/logs
+---
+spring:
+  config:
+    activate:
+      on-profile: prod
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${OIDC_ISSUER_URI}
+          jwk-set-uri: ${OIDC_JWK_SET_URI:${OIDC_ISSUER_URI}/protocol/openid-connect/certs}
+          audiences: exam-api

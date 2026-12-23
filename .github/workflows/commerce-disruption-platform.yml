@@ -47,8 +47,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: e-commerce/commerce-disruption-platform/services/agents/requirements-dev.txt
-      - run: python -m pip install -r requirements-dev.txt
+          cache-dependency-path: e-commerce/commerce-disruption-platform/services/agents/requirements-*.txt
+      - run: >-
+          python -m pip install -r requirements-dev.txt -r requirements-ml.txt
+          --extra-index-url https://download.pytorch.org/whl/cpu
       - run: ruff format --check app tests ../../infra ../../deploy
       - run: ruff check app tests ../../infra ../../deploy
       # The integration tests start Kafka, PostgreSQL and Qdrant in containers.

@@ -1,6 +1,6 @@
 # Author: Animesh Kumar Dubey
-# Optional open-model and MLOps stack, on top of requirements.txt. Not needed for the default
-# image, the unit tests or `python -m app.evaluation --model reference`.
+# Optional open-model and MLOps stack, on top of requirements.txt. The default image and
+# `python -m app.evaluation --model reference` do without it; the full test suite needs it.
 #
 # Install CPU-only torch wheels from the PyTorch index (CI does the same):
 #   pip install -r requirements.txt -r requirements-ml.txt \

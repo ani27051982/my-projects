@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crewops.example/contracts/events/recovery.options.v1.json",
+  "title": "Ranked recovery plans",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "scenario_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "enum": [
+        "OPTIMAL",
+        "FEASIBLE",
+        "NO_LEGAL_PLAN",
+        "TIMEOUT_NO_PLAN"
+      ]
+    },
+    "proven_optimal": {
+      "type": "boolean"
+    },
+    "solve_seconds": {
+      "type": "number"
+    },
+    "binding_rules": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "options": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "option_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "rank": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "cost": {
+            "type": "number"
+          },
+          "robustness": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "crews_changed": {
+            "type": "integer"
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "enum": [
+                    "SWAP",
+                    "RESERVE",
+                    "DEADHEAD",
+                    "CANCEL"
+                  ]
+                },
+                "pairing_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "crew_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "other_crew_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "other_pairing_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "leg_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "type"
+              ]
+            }
+          },
+          "explanation": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "option_id",
+          "rank",
+          "cost",
+          "robustness",
+          "changes"
+        ]
+      }
+    }
+  },
+  "required": [
+    "event_id",
+    "occurred_at",
+    "scenario_id",
+    "status",
+    "options"
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "name": "fdp_exactly_at_limit",
+  "rule_set": "part117.json",
+  "history": [],
+  "proposed": [
+    {
+      "dep": "2026-03-02T08:00:00-05:00",
+      "arr": "2026-03-02T10:00:00-05:00"
+    },
+    {
+      "dep": "2026-03-02T13:00:00-05:00",
+      "arr": "2026-03-02T15:00:00-05:00"
+    },
+    {
+      "dep": "2026-03-02T18:00:00-05:00",
+      "arr": "2026-03-02T20:00:00-05:00"
+    }
+  ],
+  "expect": {
+    "legal": true,
+    "violations": []
+  },
+  "why": "Report 07:00, 3 segments: FDP 13 h equals the 13 h limit."
+}

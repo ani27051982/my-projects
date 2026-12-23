@@ -1,0 +1,74 @@
+# Author: Animesh Kumar Dubey
+server:
+  port: ${PORT:8083}
+  shutdown: graceful
+
+spring:
+  application:
+    name: notification-service
+  threads:
+    virtual:
+      enabled: true
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+  mvc:
+    problemdetails:
+      enabled: true
+  mongodb:
+    uri: ${MONGO_URI:mongodb://localhost:27017/crewops}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:9092}
+    consumer:
+      group-id: ${spring.application.name}
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${OIDC_ISSUER_URI:http://localhost:8180/realms/crewops}
+
+crewops:
+  notify:
+    service-token: ${SERVICE_TOKEN:local-dev-token}
+    ack-escalate-after: 30m
+    ack-check-ms: 60000
+    relay:
+      enabled: true
+      batch-size: 100
+      max-attempts: 6
+      base-backoff: 5s
+      max-backoff: 10m
+      lease: 60s
+      poll-ms: ${RELAY_POLL_MS:2000}
+    sandbox:
+      fail-crews: ${SANDBOX_FAIL_CREWS:}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  tracing:
+    sampling:
+      probability: ${TRACE_SAMPLING:1.0}
+    export:
+      enabled: ${OTEL_EXPORT_ENABLED:false}
+  otlp:
+    metrics:
+      export:
+        enabled: false
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+  logging:
+    export:
+      otlp:
+        enabled: false

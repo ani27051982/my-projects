@@ -1,0 +1,26 @@
+{
+  "name": "flight_time_exceeded",
+  "rule_set": "part117.json",
+  "history": [],
+  "proposed": [
+    {
+      "dep": "2026-03-02T08:00:00-05:00",
+      "arr": "2026-03-02T12:00:00-05:00"
+    },
+    {
+      "dep": "2026-03-02T12:45:00-05:00",
+      "arr": "2026-03-02T16:00:00-05:00"
+    },
+    {
+      "dep": "2026-03-02T16:45:00-05:00",
+      "arr": "2026-03-02T19:00:00-05:00"
+    }
+  ],
+  "expect": {
+    "legal": false,
+    "violations": [
+      "FLIGHT_TIME_MAX"
+    ]
+  },
+  "why": "Flight time 9.5 h over the 9 h limit for a 07:00 report; FDP 12 h is legal."
+}

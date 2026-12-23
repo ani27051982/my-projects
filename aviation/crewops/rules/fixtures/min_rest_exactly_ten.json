@@ -1,0 +1,23 @@
+{
+  "name": "min_rest_exactly_ten",
+  "rule_set": "part117.json",
+  "history": [
+    [
+      {
+        "dep": "2026-03-02T14:00:00-05:00",
+        "arr": "2026-03-02T20:00:00-05:00"
+      }
+    ]
+  ],
+  "proposed": [
+    {
+      "dep": "2026-03-03T07:30:00-05:00",
+      "arr": "2026-03-03T09:30:00-05:00"
+    }
+  ],
+  "expect": {
+    "legal": true,
+    "violations": []
+  },
+  "why": "Released 20:30, next report 06:30: exactly 10 h of rest is enough."
+}

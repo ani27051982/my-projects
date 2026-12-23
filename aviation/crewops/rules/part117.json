@@ -1,0 +1,59 @@
+{
+  "rule_set_id": "faa-part117-simplified",
+  "version": 1,
+  "regulator": "FAA",
+  "source": "https://law.cornell.edu/cfr/text/14/part-117",
+  "note": "A simplified, unaugmented-crew subset of 14 CFR Part 117 for a portfolio project. It is not for real operations; check the current regulation.",
+  "report_before_departure_minutes": 60,
+  "release_after_arrival_minutes": 30,
+  "rules": [
+    {
+      "code": "FDP_MAX",
+      "type": "fdp_max_table",
+      "description": "Maximum flight duty period by report time (local, acclimated) and number of flight segments (Table B, unaugmented).",
+      "segments_columns": [1, 2, 3, 4, 5, 6, 7],
+      "bands": [
+        {"from": "00:00", "to": "03:59", "hours": [9, 9, 9, 9, 9, 9, 9]},
+        {"from": "04:00", "to": "04:59", "hours": [10, 10, 10, 10, 9, 9, 9]},
+        {"from": "05:00", "to": "05:59", "hours": [12, 12, 12, 12, 11.5, 11, 10.5]},
+        {"from": "06:00", "to": "06:59", "hours": [13, 13, 12, 12, 11.5, 11, 10.5]},
+        {"from": "07:00", "to": "11:59", "hours": [14, 14, 13, 13, 12.5, 12, 11.5]},
+        {"from": "12:00", "to": "12:59", "hours": [13, 13, 13, 13, 12.5, 12, 11.5]},
+        {"from": "13:00", "to": "16:59", "hours": [12, 12, 12, 12, 11.5, 11, 10.5]},
+        {"from": "17:00", "to": "21:59", "hours": [12, 12, 11, 11, 10, 9, 9]},
+        {"from": "22:00", "to": "22:59", "hours": [11, 11, 10, 10, 9, 9, 9]},
+        {"from": "23:00", "to": "23:59", "hours": [10, 10, 10, 9, 9, 9, 9]}
+      ]
+    },
+    {
+      "code": "FLIGHT_TIME_MAX",
+      "type": "flight_time_max_table",
+      "description": "Maximum flight time in one duty period by report time (Table A, unaugmented).",
+      "bands": [
+        {"from": "00:00", "to": "04:59", "hours": 8},
+        {"from": "05:00", "to": "19:59", "hours": 9},
+        {"from": "20:00", "to": "23:59", "hours": 8}
+      ]
+    },
+    {
+      "code": "MIN_REST",
+      "type": "min_rest",
+      "description": "At least 10 hours of rest before a flight duty period.",
+      "hours": 10
+    },
+    {
+      "code": "FDP_168H",
+      "type": "cumulative_fdp",
+      "description": "No more than 60 flight duty period hours in any 168 consecutive hours.",
+      "window_hours": 168,
+      "max_hours": 60
+    },
+    {
+      "code": "FLIGHT_TIME_672H",
+      "type": "cumulative_flight_time",
+      "description": "No more than 100 flight time hours in any 672 consecutive hours.",
+      "window_hours": 672,
+      "max_hours": 100
+    }
+  ]
+}

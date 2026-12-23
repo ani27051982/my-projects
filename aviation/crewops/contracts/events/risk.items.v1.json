@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crewops.example/contracts/events/risk.items.v1.json",
+  "title": "Crews above the risk threshold",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "threshold": {
+      "type": "number"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "risk_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "crew_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "type": {
+            "enum": [
+              "DUTY_BREACH",
+              "MISSED_CONNECTION"
+            ]
+          },
+          "probability": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "pairing_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "leg_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "cluster_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "risk_id",
+          "crew_id",
+          "type",
+          "probability",
+          "pairing_id",
+          "cluster_id"
+        ]
+      }
+    }
+  },
+  "required": [
+    "event_id",
+    "occurred_at",
+    "run_id",
+    "threshold",
+    "items"
+  ]
+}

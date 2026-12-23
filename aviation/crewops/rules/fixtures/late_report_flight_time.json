@@ -1,0 +1,18 @@
+{
+  "name": "late_report_flight_time",
+  "rule_set": "part117.json",
+  "history": [],
+  "proposed": [
+    {
+      "dep": "2026-03-03T00:00:00-05:00",
+      "arr": "2026-03-03T09:00:00-05:00"
+    }
+  ],
+  "expect": {
+    "legal": false,
+    "violations": [
+      "FLIGHT_TIME_MAX"
+    ]
+  },
+  "why": "Report 23:00 the evening before: 8 h flight-time limit, 9 h flown; FDP 10 h equals its limit."
+}

@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crewops.example/contracts/events/briefing.ready.v1.json",
+  "title": "Briefing written",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "briefing_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "shift_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "integer"
+    },
+    "grounded": {
+      "type": "boolean"
+    },
+    "template_fallback": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "event_id",
+    "occurred_at",
+    "briefing_id",
+    "shift_id",
+    "version",
+    "grounded"
+  ]
+}

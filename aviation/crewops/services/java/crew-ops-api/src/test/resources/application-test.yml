@@ -1,0 +1,12 @@
+# Author: Animesh Kumar Dubey
+crewops:
+  ops:
+    roster-service-token: test-token
+    scenario-deadline: 60s
+management:
+  tracing:
+    export:
+      enabled: false
+logging:
+  level:
+    org.apache.kafka: WARN

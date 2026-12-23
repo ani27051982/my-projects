@@ -17,6 +17,7 @@ import java.math.BigDecimal;
 import java.net.URI;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -54,7 +55,9 @@ public class PayoutController {
         if (created.replayed()) {
             return ResponseEntity.ok().header("Idempotent-Replayed", "true").body(view);
         }
-        return ResponseEntity.created(URI.create("/api/v1/payouts/" + view.id())).body(view);
+        // 202 means that no partner has given a final answer yet. The result follows by webhook.
+        HttpStatus status = created.payout().getStatus().isFinal() ? HttpStatus.CREATED : HttpStatus.ACCEPTED;
+        return ResponseEntity.status(status).location(URI.create("/api/v1/payouts/" + view.id())).body(view);
     }
 
     @GetMapping("/payouts/{id}")

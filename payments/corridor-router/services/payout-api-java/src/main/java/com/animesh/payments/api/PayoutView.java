@@ -16,19 +16,19 @@ public record PayoutView(UUID id, String status, String corridor, BigDecimal amo
         List<DecisionView> decisions) {
 
     public record AttemptView(int attemptNo, String routeId, String status, String partnerReference,
-            String reasonText, String isoReason, long latencyMs, BigDecimal fee) {
+            int statusChecks, String reasonText, String isoReason, long latencyMs, BigDecimal fee) {
     }
 
     public record DecisionView(int attemptNo, String chosenRoute, String policyVersion, String mode,
             String propensities, boolean explored) {
     }
 
-    static PayoutView of(Payout p, List<Attempt> attempts, List<RouteDecision> decisions) {
+    public static PayoutView of(Payout p, List<Attempt> attempts, List<RouteDecision> decisions) {
         return new PayoutView(p.getId(), p.getStatus().name(), p.getCorridor(), p.getAmount(),
                 p.getSourceCurrency(), p.getTargetCurrency(), p.getPurpose(), p.getBeneficiaryName(),
                 mask(p.getBeneficiaryAccount()), p.getFailureReason(), p.getCreatedAt(), p.getUpdatedAt(),
                 attempts.stream().map(a -> new AttemptView(a.getAttemptNo(), a.getRouteId(), a.getStatus().name(),
-                        a.getPartnerReference(), a.getReasonText(), a.getIsoReason(), a.getLatencyMs(),
+                        a.getPartnerReference(), a.getStatusChecks(), a.getReasonText(), a.getIsoReason(), a.getLatencyMs(),
                         a.getFeeAmount())).toList(),
                 decisions.stream().map(d -> new DecisionView(d.getAttemptNo(), d.getChosenRoute(),
                         d.getPolicyVersion(), d.getMode(), d.getPropensities(), d.isExplored())).toList());

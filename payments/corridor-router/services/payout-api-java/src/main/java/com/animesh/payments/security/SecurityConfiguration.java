@@ -17,13 +17,14 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.security.web.SecurityFilterChain;
 
 /**
- * Two kinds of caller. Merchants send an API key, which {@link ApiKeyFilter} checks on every
- * /api request. Operators sign in with Keycloak and call /api/v1/admin with a bearer token that
+ * Two kinds of caller. Merchants send an API key or a client token, which {@link ApiKeyFilter} turns
+ * into a merchant id on every /api request. Operators sign in with Keycloak and call /api/v1/admin with a bearer token that
  * must carry the realm role "operator".
  */
 @Configuration
 public class SecurityConfiguration {
     public static final String OPERATOR = "OPERATOR";
+    static final String MERCHANT_ROLE = "ROLE_MERCHANT";
 
     @Bean
     SecurityFilterChain apiSecurity(HttpSecurity http) throws Exception {

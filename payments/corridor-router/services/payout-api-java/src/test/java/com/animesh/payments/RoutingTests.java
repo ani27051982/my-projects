@@ -7,7 +7,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
-import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withServerError;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
@@ -17,18 +16,20 @@ import com.animesh.payments.routing.PolicyClient;
 import com.animesh.payments.routing.PolicyClient.Context;
 import com.animesh.payments.routing.PolicyClient.NoRouteException;
 import com.animesh.payments.routing.PolicyClient.PolicyDecision;
+import com.animesh.payments.routing.PolicyGuard;
 import com.animesh.payments.routing.PolicyClient.RouteRequest;
 import com.animesh.payments.routing.RouteCandidate;
 import com.animesh.payments.routing.RouteSelector;
 import com.animesh.payments.routing.RouteSelector.RouteSelection;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
-import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 
 class RoutingTests {
     static final List<RouteCandidate> CANDIDATES = List.of(
@@ -42,9 +43,9 @@ class RoutingTests {
 
     @Test
     void selectorUsesPolicyDecision() {
-        PolicyClient policy = mock(PolicyClient.class);
-        when(policy.choose(any())).thenReturn(new PolicyDecision("atlas-swift",
-                Map.of("atlas-swift", 0.9, "summit-sepa", 0.1), "bandit-1", "bandit", true));
+        PolicyGuard policy = mock(PolicyGuard.class);
+        when(policy.choose(any())).thenReturn(Optional.of(new PolicyDecision("atlas-swift",
+                Map.of("atlas-swift", 0.9, "summit-sepa", 0.1), "bandit-1", "bandit", true)));
         RouteSelection s = new RouteSelector(policy).select(request(List.of())).orElseThrow();
         assertThat(s.routeId()).isEqualTo("atlas-swift");
         assertThat(s.policyVersion()).isEqualTo("bandit-1");
@@ -53,25 +54,23 @@ class RoutingTests {
 
     @Test
     void selectorFallsBackWhenPolicyFailsOrMisbehaves() {
-        PolicyClient down = mock(PolicyClient.class);
-        when(down.choose(any())).thenThrow(new ResourceAccessException("timeout"));
+        PolicyGuard down = mock(PolicyGuard.class);
+        when(down.choose(any())).thenReturn(Optional.empty());
         RouteSelection s = new RouteSelector(down).select(request(List.of())).orElseThrow();
         assertThat(s.routeId()).isEqualTo("summit-sepa");
         assertThat(s.policyVersion()).isEqualTo(RouteSelector.FALLBACK_VERSION);
         assertThat(s.propensities()).containsEntry("summit-sepa", 1.0).containsEntry("atlas-swift", 0.0);
 
-        PolicyClient rogue = mock(PolicyClient.class);
-        when(rogue.choose(any())).thenReturn(new PolicyDecision("not-allowed", Map.of(), "v", "bandit", false));
+        PolicyGuard rogue = mock(PolicyGuard.class);
+        when(rogue.choose(any())).thenReturn(Optional.of(
+                new PolicyDecision("not-allowed", Map.of(), "v", "bandit", false)));
         assertThat(new RouteSelector(rogue).select(request(List.of("summit-sepa"))).orElseThrow().routeId())
                 .isEqualTo("atlas-swift");
-        PolicyClient empty = mock(PolicyClient.class);
-        when(empty.choose(any())).thenReturn(null);
-        assertThat(new RouteSelector(empty).select(request(List.of())).orElseThrow().mode()).isEqualTo("fallback");
     }
 
     @Test
     void selectorReturnsEmptyWhenNothingIsLeft() {
-        PolicyClient policy = mock(PolicyClient.class);
+        PolicyGuard policy = mock(PolicyGuard.class);
         when(policy.choose(any())).thenThrow(new NoRouteException("none"));
         assertThat(new RouteSelector(policy).select(request(List.of()))).isEmpty();
         assertThat(new RouteSelector(policy).select(request(List.of("atlas-swift", "summit-sepa")))).isEmpty();
@@ -81,7 +80,7 @@ class RoutingTests {
     void policyClientSpeaksTheSnakeCaseApi() {
         RestClient.Builder builder = RestClient.builder().baseUrl("http://policy");
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
-        PolicyClient client = new PolicyClient(builder.build(), TestFixtures.properties());
+        PolicyClient client = new PolicyClient(builder.build());
 
         server.expect(requestTo("http://policy/v1/route"))
                 .andExpect(content().json("{\"request_id\":\"p#1\",\"context\":{\"merchant_tier\":\"STANDARD\"},"
@@ -117,10 +116,13 @@ class RoutingTests {
 
         server.reset();
         server.expect(requestTo("http://policy/v1/outcomes")).andRespond(withServerError());
+        assertThatThrownBy(() -> client.reportOutcome("atlas-swift", true, 30, null))
+                .isInstanceOf(RestClientException.class);
+        server.reset();
+        server.expect(requestTo("http://policy/v1/outcomes")).andRespond(withSuccess());
         assertThat(client.reportOutcome("atlas-swift", true, 30, null)).isNull();
         server.reset();
         server.expect(requestTo("http://policy/v1/admin/kill-switch?enabled=true"))
-                .andExpect(header("X-Admin-Token", "adm"))
                 .andRespond(withSuccess("{\"kill_switch\":true}", MediaType.APPLICATION_JSON));
         assertThat(client.setKillSwitch(true)).containsEntry("kill_switch", true);
         server.reset();
@@ -132,8 +134,6 @@ class RoutingTests {
                 .andExpect(content().json("{\"mode\":\"canary\",\"canary_percent\":5}"))
                 .andRespond(withSuccess("{\"mode\":\"canary\"}", MediaType.APPLICATION_JSON));
         assertThat(client.setRollout("canary", 5)).containsEntry("mode", "canary");
-        assertThat(new PolicyClient(builder.build(), new com.animesh.payments.config.CorridorProperties(
-                null, null, null, null, null))).isNotNull();
         server.verify();
     }
 }

@@ -7,6 +7,7 @@ import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
@@ -46,6 +47,9 @@ public class Payout {
     @Column(name = "callback_url")
     private String callbackUrl;
 
+    @Version
+    private long version;
+
     protected Payout() {
     }
 
@@ -66,6 +70,13 @@ public class Payout {
         this.beneficiaryAccount = beneficiaryAccount;
         this.status = PayoutStatus.PROCESSING;
         this.createdAt = now;
+        this.updatedAt = now;
+    }
+
+    /** Moves an open payout to another open state, for example from PROCESSING to CHECKING. */
+    public void moveTo(PayoutStatus openStatus, String reason, Instant now) {
+        this.status = openStatus;
+        this.failureReason = reason;
         this.updatedAt = now;
     }
 

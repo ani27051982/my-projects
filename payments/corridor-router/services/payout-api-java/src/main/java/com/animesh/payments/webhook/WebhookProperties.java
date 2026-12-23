@@ -14,7 +14,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties("corridor.webhooks")
 public record WebhookProperties(String signingSecret, Map<String, String> merchantSecrets,
         List<String> allowedHosts, boolean allowHttp, int maxAttempts, Duration initialBackoff,
-        Duration timeout) {
+        Duration timeout, int maxConcurrentPerHost, Duration pauseFor) {
     public WebhookProperties {
         merchantSecrets = merchantSecrets == null ? Map.of() : Map.copyOf(merchantSecrets);
         allowedHosts = allowedHosts == null ? List.of()
@@ -22,6 +22,8 @@ public record WebhookProperties(String signingSecret, Map<String, String> mercha
         maxAttempts = maxAttempts <= 0 ? 6 : maxAttempts;
         initialBackoff = initialBackoff == null ? Duration.ofSeconds(5) : initialBackoff;
         timeout = timeout == null ? Duration.ofSeconds(3) : timeout;
+        maxConcurrentPerHost = maxConcurrentPerHost <= 0 ? 5 : maxConcurrentPerHost;
+        pauseFor = pauseFor == null ? Duration.ofSeconds(60) : pauseFor;
     }
 
     public String secretFor(String merchantId) {

@@ -157,15 +157,19 @@ def test_http_api_and_lifespan(tmp_path, hand_legs):
     started = threading.Event()
     stopped = threading.Event()
 
-    def consumer(stop: threading.Event) -> None:
+    def consume(bootstrap, group, topics, handle, stop):
         started.set()
-        stop.wait(10)
+        while not stop():
+            time.sleep(0.01)
         stopped.set()
 
-    app = gs.create_app(b, every=3600, consumers=[consumer])
+    runners = gs.build_consumers(b, {"KAFKA_BOOTSTRAP": "kafka:9092"}, consume=consume)
+    assert [(r.group, r.topics) for r in runners] == [("graph-builder", ["flight.status.v1", "wx.observation.v1"])]
+    app = gs.create_app(b, every=3600, consumers=runners)
     with TestClient(app) as client:
         assert started.wait(5) and app.state.loop.running
-        assert client.get("/health/ready").status_code == 503  # no legs yet
+        assert client.get("/health/ready").status_code == 200  # the consumer runs; no legs needed yet
+        assert client.get("/state").json()["consumers"][0]["alive"] is True
         assert client.get("/snapshots/latest").status_code == 404
         for leg in hand_legs.to_dict("records"):
             body = {"leg_id": leg["leg_id"], "tail_no": leg["tail_no"], "flight_no": leg["flight_no"],
@@ -187,6 +191,23 @@ def test_http_api_and_lifespan(tmp_path, hand_legs):
         cid = client.get("/state", headers={"X-Correlation-Id": "gb-1"}).headers["x-correlation-id"]
         assert cid == "gb-1"
     assert stopped.wait(5) and not app.state.loop.running
+
+
+def test_ready_without_a_consumer_needs_legs_and_event_clock(tmp_path, hand_legs):
+    b = builder(tmp_path)
+    with TestClient(gs.create_app(b)) as client:
+        assert client.get("/health/ready").status_code == 503
+    assert gs.build_consumers(b, {}) == []
+    before = datetime.now(UTC)
+    assert b.event_clock() >= before  # wall clock until the first event
+    b.handle("flight.status.v1", {"leg_id": "L1", "tail_no": "N1", "flight_no": "F1", "origin": "EWR", "dest": "ORD",
+                                  "sched_dep": "2013-01-02T14:00:00Z", "sched_arr": "2013-01-02T16:00:00Z",
+                                  "status": "SCHEDULED", "occurred_at": "2013-01-02T12:00:00Z"})
+    b.handle("flight.status.v1", {"leg_id": "L1", "tail_no": "N1", "flight_no": "F1", "origin": "EWR", "dest": "ORD",
+                                  "sched_dep": "2013-01-02T14:00:00Z", "sched_arr": "2013-01-02T16:00:00Z",
+                                  "status": "SCHEDULED", "occurred_at": "2013-01-02T11:00:00Z"})
+    assert b.event_clock() == datetime(2013, 1, 2, 12, tzinfo=UTC)
+    assert b.status()["event_time"].startswith("2013-01-02T12:00")
 
 
 def test_wiring_from_the_environment(tmp_path, monkeypatch):

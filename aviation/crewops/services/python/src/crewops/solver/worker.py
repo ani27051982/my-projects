@@ -27,6 +27,7 @@ from crewops.common import contracts
 from crewops.common.bus import Bus
 from crewops.common.resilience import CircuitBreaker, breakers_of, guard_redis
 from crewops.common.telemetry import Metrics
+from crewops.data.roster_sync import engine_lock
 from crewops.risk.engine import RiskEngine
 from crewops.solver.compiler import RuleCompiler
 from crewops.solver.ranker import PlanRanker, RankResult
@@ -38,6 +39,10 @@ LOCK_TTL_S = 90
 IDEM_TTL_S = 24 * 3600
 SAFETY_S = 0.25
 RELEASE_LUA = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end"
+
+
+class ClusterLocked(RuntimeError):
+    """Another solve holds the cluster's lock; a bus consumer reads the request again after a pause."""
 
 
 def lock_key(cluster_id: str) -> str:
@@ -145,7 +150,8 @@ class SolveWorker:
             self.redis.safe("eval", RELEASE_LUA, 1, lock_key(cluster_id), token)
 
     # Handling -------------------------------------------------------------------------------------
-    def handle(self, event: dict[str, Any]) -> dict[str, Any] | None:
+    def handle(self, event: dict[str, Any], raise_if_locked: bool = False) -> dict[str, Any] | None:
+        """recovery.options.v1 as published, or None for a duplicate or (unless raise_if_locked) a locked cluster."""
         contracts.validate(IN_TOPIC, event)
         key = idem_key(event["scenario_id"], int(event["roster_version"]))
         if self._seen(key):
@@ -155,6 +161,8 @@ class SolveWorker:
         mode = self._acquire(event["cluster_id"], token)
         if mode is None:
             self.metrics.count(IN_TOPIC, "locked")
+            if raise_if_locked:
+                raise ClusterLocked(f"cluster {event['cluster_id']} is being solved")
             return None
         try:
             payload = self.solve(event)
@@ -171,6 +179,10 @@ class SolveWorker:
         started = time.perf_counter()
         deadline = float(event["deadline_s"])
         ctx = self.provider.context(event)
+        with engine_lock(ctx.engine):  # roster changes from roster.changed.v1 wait for the solve
+            return self._solve(event, ctx, started, deadline)
+
+    def _solve(self, event: dict[str, Any], ctx: SolveContext, started: float, deadline: float) -> dict[str, Any]:
         engine = ctx.engine
         stats = SolveStats(event["scenario_id"], len(event["crew_ids"]))
         projected = engine.deterministic(ctx.day, ctx.forecast, ctx.run_time_s)

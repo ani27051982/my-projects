@@ -117,6 +117,10 @@ spec:
             {{- if $gpu }}
             - {name: DEVICE, value: cuda}
             {{- end }}
+            {{- with $svc.consumerGroup }}
+            # The Kafka consumer group of the service's work queue; KEDA reads the lag of the same group.
+            - {name: CONSUMER_GROUP, value: {{ . | quote }}}
+            {{- end }}
             {{- end }}
             {{- range $key, $value := $svc.env }}
             {{- if and (eq $key "DEVICE") $gpu }}

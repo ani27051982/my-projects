@@ -18,6 +18,29 @@ Redis keys from [`../../contracts/redis-keys.md`](../../contracts/redis-keys.md)
 The guard runs the 14 shared fixtures in [`../../rules/fixtures`](../../rules/fixtures); the Python rule
 checker runs the same files, so both languages must agree on every verdict.
 
+## Events
+
+The whole chain runs on Kafka; no step waits for an HTTP call. The Java side:
+
+| Service | Consumes (group) | Produces |
+|---|---|---|
+| crew-ops-api | `risk.items.v1` (opens one scenario per cluster at risk), `recovery.options.v1` (stores the plans), `briefing.ready.v1` (audit and SSE), group `crew-ops-api` | `recovery.requested.v1`, `rules.changed.v1` through `ops.outbox_event` |
+| roster-service | `rules.changed.v1`, group `roster-service` | `roster.changed.v1` through `roster.outbox_event` |
+| notification-service | `roster.changed.v1`, `briefing.ready.v1` (group `notification-service`); the live feed reads `roster.changed.v1`, `risk.items.v1`, `recovery.options.v1`, `briefing.ready.v1` in a group per replica | crew messages (MongoDB) |
+
+The Python services consume their own topics in groups named after them: graph-builder (`flight.status.v1`,
+`wx.observation.v1`), delay-forecaster (`network.snapshot.v1`), risk-engine (`delay.forecast.v1`, plus
+`flight.status.v1` and `roster.changed.v1` per replica), recovery-solver (`recovery.requested.v1`, plus
+`roster.changed.v1` per replica), notam-service (`notam.raw.v1`) and briefing-service (risk, plan, NOTAM and
+weather events). So a replayed day goes from flight status to snapshots, forecasts, risk items, a scenario that
+crew-ops-api opens, plans from the solver and, after a controller's approval, a roster change, by itself.
+
+roster-service holds the simulated airline's roster once `crewops roster seed` (Python) has written it; the risk
+engine and the solver plan with the same crews and pairings and follow approved changes on `roster.changed.v1`.
+A multi-day pairing becomes one duty period per stretch of legs between rest breaks (a gap of at least
+`ROSTER_DUTY_BREAK`, default 8h, between two legs); each duty keeps the pairing id, so the guard checks every
+duty of the pairing and the rest between them.
+
 ## API gateway (`api-gateway`, port 8080)
 
 Spring Cloud Gateway 5.1 (WebFlux, Spring Cloud 2026.0.1) in front of every public API. roster-service
@@ -268,6 +291,9 @@ with `SERVICE_TOKEN_ENABLED=true SERVICE_TOKEN=dev`.
 ```bash
 mvn -pl roster-service -am spring-boot:run
 ```
+
+`../../tests/e2e/run_local.sh` runs all four services from their jars (with every Python service and the
+Compose infrastructure) and replays a day end to end.
 
 ## Container images
 

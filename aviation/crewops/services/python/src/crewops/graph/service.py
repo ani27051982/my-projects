@@ -2,8 +2,12 @@
 """graph-builder service: keeps live leg and weather state from the bus and, every SNAPSHOT_EVERY, writes a
 graph snapshot to the lake and announces it on network.snapshot.v1.
 
-- In: flight.status.v1 and wx.observation.v1 (Kafka when KAFKA_BOOTSTRAP is set; for local runs the state is
-  seeded from the simulated airline in crewops.data.network_sim, and events can be posted over HTTP).
+- In: flight.status.v1 and wx.observation.v1 (Kafka consumer group `graph-builder` when KAFKA_BOOTSTRAP is set;
+  for local runs the state is seeded from the simulated airline in crewops.data.network_sim, and events can be
+  posted over HTTP).
+- Clock: with the simulated seed, a clock that starts on the simulated day; otherwise event time, the newest
+  occurred_at seen on the feed (wall-clock time until the first event), so a replayed day is snapshotted at its
+  own time and a live feed at about now.
 - Out: <LAKE_URI>/snapshots/<run_id>/{legs.parquet, graph.pt}, then network.snapshot.v1. The event is built only
   after both files are written (write_snapshot), so a consumer never sees half a snapshot.
 - A failed cycle is logged and counted; the next cycle carries on. Overlapping cycles are skipped, not queued.
@@ -16,14 +20,13 @@ graph snapshot to the lake and announces it on network.snapshot.v1.
 """
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import os
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
@@ -36,6 +39,14 @@ from jsonschema import ValidationError
 from crewops.common import contracts
 from crewops.common.bus import Bus, MemoryBus, envelope
 from crewops.common.config import parse_duration
+from crewops.common.consumers import (
+    ConsumeFn,
+    ConsumerRunner,
+    consumer_lifespan,
+    group_id,
+    kafka_consumers,
+    runners_ready,
+)
 from crewops.common.logs import correlation
 from crewops.common.telemetry import Metrics
 from crewops.common.web import base_app
@@ -86,6 +97,7 @@ class GraphBuilder:
         self.last_error: str | None = None
         self.last_skip: str | None = None
         self.cycles = self.failures = self.skipped = 0
+        self.event_time: pd.Timestamp | None = None
 
     # Events ---------------------------------------------------------------------------------------------
     def handle(self, topic: str, event: dict[str, Any]) -> None:
@@ -93,7 +105,16 @@ class GraphBuilder:
             event = {**event, "station": station_code(str(event["station"]))}
         with self._lock:
             self.state.handle(topic, event)
+            stamp = event.get("occurred_at")
+            if stamp:
+                at = _utc(stamp)
+                if self.event_time is None or at > self.event_time:
+                    self.event_time = at
         self.metrics.count(topic, "applied")
+
+    def event_clock(self) -> datetime:
+        """The newest event time seen on the feed, or wall-clock time before the first event."""
+        return self.event_time.to_pydatetime() if self.event_time is not None else datetime.now(UTC)
 
     def subscribe(self, bus: Any) -> None:
         for topic in IN_TOPICS:
@@ -174,6 +195,7 @@ class GraphBuilder:
         return {"legs": legs, "weather_rows": stations, "cycles": self.cycles, "failures": self.failures,
                 "skipped": self.skipped, "last_skip": self.last_skip, "last_error": self.last_error,
                 "last_run_id": self.last_event["run_id"] if self.last_event else None,
+                "event_time": self.event_time.isoformat() if self.event_time is not None else None,
                 "horizon_hours": self.horizon_hours, "fitted_encoder": self.encoder is not None}
 
 
@@ -211,27 +233,23 @@ class SnapshotLoop:
             self._thread = None
 
 
-def create_app(builder: GraphBuilder, every: float = 0.0,
-               consumers: list[Callable[[threading.Event], None]] | None = None) -> FastAPI:
-    """`consumers` are started on daemon threads with a stop event (the Kafka consumer in production)."""
+def create_app(builder: GraphBuilder, every: float = 0.0, consumers: list[ConsumerRunner] | None = None) -> FastAPI:
+    """`consumers` (the Kafka consumer in production) start and stop with the app. Ready when the consumer runs
+    (it may not have seen an event yet), or, without one, once the state holds legs."""
     loop = SnapshotLoop(builder, every)
-    stop = threading.Event()
+    runners = consumers or []
+    lifespan = consumer_lifespan(runners, on_start=loop.start, on_stop=loop.stop)
 
-    @contextlib.asynccontextmanager
-    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        loop.start()
-        for consume in consumers or []:
-            threading.Thread(target=consume, args=(stop,), name="graph-consumer", daemon=True).start()
-        yield
-        stop.set()
-        loop.stop()
+    def ready() -> bool:
+        return runners_ready(runners) if runners else len(builder.state) > 0
 
-    app = base_app("graph-builder", builder.metrics, ready=lambda: len(builder.state) > 0, lifespan=lifespan)
-    app.state.builder, app.state.loop = builder, loop
+    app = base_app("graph-builder", builder.metrics, ready=ready, lifespan=lifespan)
+    app.state.builder, app.state.loop, app.state.consumers = builder, loop, runners
 
     @app.get("/state")
     def state() -> dict[str, Any]:
-        return {**builder.status(), "snapshot_every_s": every, "loop_running": loop.running}
+        return {**builder.status(), "snapshot_every_s": every, "loop_running": loop.running,
+                "consumers": [r.status() for r in runners]}
 
     @app.post("/snapshots")
     def snapshot_now(as_of: datetime | None = None) -> dict[str, Any]:
@@ -300,17 +318,19 @@ def build_builder(env: dict[str, str] | None = None, bus: Bus | None = None) -> 
     if env.get("SIM_SEED_STATE", "1" if not env.get("KAFKA_BOOTSTRAP") else "0") == "1":
         start = seed_from_sim(builder, int(env.get("SIM_SEED", "7")))
         builder.clock = sim_clock(start)
+    else:
+        builder.clock = builder.event_clock
     return builder, every
 
 
-def build_default() -> FastAPI:  # pragma: no cover - wiring for `crewops serve graph-builder`
-    from crewops.common.bus import bus_from_env, consume_forever
+def build_consumers(builder: GraphBuilder, env: dict[str, str] | None = None,
+                    consume: ConsumeFn | None = None) -> list[ConsumerRunner]:
+    return kafka_consumers("graph-builder", [("feed", group_id("graph-builder", env), list(IN_TOPICS),
+                                              builder.handle, {})], builder.metrics, env, consume)
 
-    bus = bus_from_env()
-    builder, every = build_builder(bus=bus)
-    consumers = []
-    bootstrap = os.environ.get("KAFKA_BOOTSTRAP", "")
-    if bootstrap:
-        consumers.append(lambda stop: consume_forever(bootstrap, "graph-builder", list(IN_TOPICS), builder.handle,
-                                                      stop=stop.is_set))
-    return create_app(builder, every, consumers)
+
+def build_default() -> FastAPI:  # pragma: no cover - wiring for `crewops serve graph-builder`
+    from crewops.common.bus import bus_from_env
+
+    builder, every = build_builder(bus=bus_from_env())
+    return create_app(builder, every, build_consumers(builder))

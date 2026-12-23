@@ -6,6 +6,7 @@
 |---|---|---|---|---|
 | `risk:latest` | run id as a plain string | risk-engine | crew-ops-api | 2 h |
 | `risk:board:{runId}` | `{"run_id", "generated_at", "threshold", "items": [risk item as in risk.items.v1]}` | risk-engine | crew-ops-api | 2 h |
+| `risk:forecast:{runId}` | the delay.forecast.v1 payload the run scored (departed legs pinned to their actual delays) | risk-engine | recovery-solver | 2 h |
 | `crew:duty:{crewId}` | `{"crew_id", "fdp_hours_168h", "flight_hours_672h", "last_release", "roster_version"}` | roster-service | recovery-solver, crew-ops-api | 24 h |
 | `notam:parsed:{sha256}` | parsed NOTAM as in notam.parsed.v1 without event fields | notam-service | notam-service | 7 days |
 | `idem:{key}` | decision id | crew-ops-api | crew-ops-api | 24 h |

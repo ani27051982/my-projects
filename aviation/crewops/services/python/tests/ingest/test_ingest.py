@@ -149,3 +149,13 @@ def test_app_refuses_a_second_replay_and_stops(day):
 def test_simulated_source_with_storm():
     legs, obs = simulated_source(ReplayRequest(seed=3, day=0, storm_hub="ORD"))
     assert len(legs) > 200 and len(obs) > 0
+
+
+def test_replayed_legs_are_the_ones_the_crews_fly():
+    from crewops.data.crews import build_world
+
+    legs, _ = simulated_source(ReplayRequest(seed=7, day=0))
+    world = build_world(ns.build_network(ns.NetworkConfig(seed=7, days=3)))
+    flown = {leg for p in world.pairings.values() for leg in p.leg_ids}
+    replayed = set(legs["leg_id"])
+    assert replayed <= set(world.legs["leg_id"]) and len(replayed & flown) > 0.9 * len(replayed)

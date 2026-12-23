@@ -30,8 +30,14 @@ class ReplayRequest(BaseModel):
 Source = Callable[[ReplayRequest], tuple[pd.DataFrame, pd.DataFrame | None]]
 
 
+# The risk engine, the solver, the graph-builder's seed and `crewops roster seed` all build the simulated airline
+# with three days; the schedule's random draws depend on the number of days, so the replay must use as many for
+# its legs (and their ids) to be the ones the crews fly.
+SIM_DAYS = 3
+
+
 def simulated_source(req: ReplayRequest) -> tuple[pd.DataFrame, pd.DataFrame]:
-    net = build_network(NetworkConfig(seed=req.seed, days=req.day + 1))
+    net = build_network(NetworkConfig(seed=req.seed, days=max(SIM_DAYS, req.day + 1)))
     storms = [Storm(req.storm_hub, 15, 4, 120.0)] if req.storm_hub else []
     sim = simulate_day(net, req.day, storms)
     return sim.actual, observations(sim.weather, seed=req.seed)

@@ -1,0 +1,313 @@
+# Author: Animesh Kumar Dubey
+# Defaults for a production-like cluster. values-kind.yaml (CI) and values-aws/azure/gcp.yaml override them.
+# Nothing secret lives here: passwords and connection strings come from the Secret named in
+# runtimeSecret.name, which External Secrets (or the Key Vault CSI driver on Azure) fills from the
+# cloud's secret manager.
+
+global:
+  # e.g. <account>.dkr.ecr.<region>.amazonaws.com/crewops, <name>.azurecr.io/crewops,
+  # <region>-docker.pkg.dev/<project>/crewops
+  imageRegistry: ""
+  # Empty means the chart's appVersion.
+  imageTag: ""
+  pullPolicy: IfNotPresent
+  imagePullSecrets: []
+
+# Settings every service reads. Endpoints of managed stores go here; credentials go in the runtime Secret.
+config:
+  kafkaBootstrap: kafka:9092
+  redisHost: redis
+  redisPort: "6379"
+  postgresHost: postgres
+  postgresDatabase: crewops
+  postgresUser: crewops
+  lakeUri: s3://crewops-lake
+  mlflowTrackingUri: http://mlflow:5000
+  modelUri: ""
+  shadowModelUri: ""
+  # The issuer as browsers see it, and where pods fetch the signing keys (often the same in a cluster).
+  oidcIssuerUri: https://login.example.com/realms/crewops
+  oidcJwkSetUri: ""
+  # Empty: the NOTAM and briefing services use their stand-in. With vllm.enabled the chart points them at it.
+  llmBaseUrl: ""
+  llmModel: stand-in
+  otlpEndpoint: http://otel-collector.observability:4318
+  extra: {}
+
+# The Secret every pod reads credentials from. Keys: db-password, postgres-dsn, mongo-url, redis-url,
+# service-token (and kafka-sasl-* when Kafka needs SASL).
+runtimeSecret:
+  name: crewops-runtime
+
+# Fill runtimeSecret from a cloud secret manager.
+externalSecrets:
+  enabled: false
+  # eso: External Secrets Operator (AWS Secrets Manager, GCP Secret Manager, ...)
+  # azure-csi: Azure Key Vault through the Secrets Store CSI driver
+  provider: eso
+  refreshInterval: 1h
+  secretStoreRef: {kind: ClusterSecretStore, name: crewops-secrets}
+  # Secret key -> name of the entry in the secret manager (placeholders).
+  keys:
+    db-password: crewops/db-password
+    postgres-dsn: crewops/postgres-dsn
+    mongo-url: crewops/mongo-url
+    redis-url: crewops/redis-url
+    service-token: crewops/service-token
+  azure:
+    keyVaultName: ""
+    tenantId: ""
+    clientId: ""
+
+serviceAccount:
+  # Annotations for pod identity: EKS (eks.amazonaws.com/role-arn), GKE (iam.gke.io/gcp-service-account),
+  # AKS (azure.workload.identity/client-id).
+  annotations: {}
+  podLabels: {}
+
+podSecurity:
+  runAsUser: 10001
+  fsGroup: 10001
+
+topologySpread: true
+
+ingress:
+  enabled: true
+  className: nginx
+  host: crewops.example.com
+  annotations: {}
+  tls:
+    enabled: true
+    secretName: crewops-tls
+  # Paths that go to the api-gateway; everything else goes to the console.
+  gatewayPaths: [/api, /notams, /briefings, /risk, /forecast, /ws]
+
+networkPolicy:
+  enabled: true
+  # Where the ingress controller runs; only it reaches the gateway and the console from outside.
+  ingressControllerNamespace: ingress-nginx
+  # Prometheus namespace allowed to scrape metrics ports.
+  monitoringNamespace: monitoring
+  # Cloud load balancers that send traffic straight to pod IPs (ALB, GCLB, Application Gateway for
+  # Containers) come from these address ranges, not from a namespace.
+  loadBalancerCidrs: []
+
+serviceMonitor:
+  enabled: false
+  interval: 30s
+  labels: {}
+
+keda:
+  enabled: false
+  pollingInterval: 15
+  cooldownPeriod: 120
+
+# Default pod settings; each service below can override.
+defaults:
+  replicas: 2
+  resources:
+    requests: {cpu: 200m, memory: 512Mi}
+    limits: {cpu: "1", memory: 1Gi}
+  hpa: {enabled: true, minReplicas: 2, maxReplicas: 6, targetCPU: 70}
+  pdb: {enabled: true, maxUnavailable: 1}
+  nodeSelector: {}
+  tolerations: []
+
+# One block per service. kind decides the probes and metrics path: java, python or web.
+# allowFrom lists the components whose pods may open connections to this one (NetworkPolicy).
+services:
+  api-gateway:
+    enabled: true
+    kind: java
+    image: {repository: api-gateway}
+    port: 8080
+    resources:
+      requests: {cpu: 250m, memory: 512Mi}
+      limits: {cpu: "1", memory: 768Mi}
+    hpa: {enabled: true, minReplicas: 2, maxReplicas: 8, targetCPU: 60}
+    allowFromIngress: true
+    allowFrom: [ops-console]
+    env:
+      CREW_OPS_API_URI: http://{{ .Release.Name }}-crew-ops-api:8081
+      DELAY_FORECASTER_URI: http://{{ .Release.Name }}-delay-forecaster:8091
+      RISK_ENGINE_URI: http://{{ .Release.Name }}-risk-engine:8092
+      NOTAM_SERVICE_URI: http://{{ .Release.Name }}-notam-service:8094
+      BRIEFING_SERVICE_URI: http://{{ .Release.Name }}-briefing-service:8095
+      NOTIFICATION_SERVICE_URI: http://{{ .Release.Name }}-notification-service:8083
+      FORWARD_HEADERS_STRATEGY: framework
+
+  crew-ops-api:
+    enabled: true
+    kind: java
+    image: {repository: crew-ops-api}
+    port: 8081
+    resources:
+      requests: {cpu: 250m, memory: 768Mi}
+      limits: {cpu: "2", memory: 1Gi}
+    hpa: {enabled: true, minReplicas: 2, maxReplicas: 6, targetCPU: 70}
+    allowFrom: [api-gateway]
+    env:
+      ROSTER_SERVICE_URL: http://{{ .Release.Name }}-roster-service:8082
+
+  roster-service:
+    enabled: true
+    kind: java
+    image: {repository: roster-service}
+    port: 8082
+    # Only crew-ops-api may call the roster: the legality guard is behind it.
+    allowFrom: [crew-ops-api]
+    hpa: {enabled: false}
+
+  notification-service:
+    enabled: true
+    kind: java
+    image: {repository: notification-service}
+    port: 8083
+    allowFrom: [api-gateway]
+    hpa: {enabled: true, minReplicas: 2, maxReplicas: 4, targetCPU: 70}
+    env:
+      MONGO_URI: "@secret:mongo-url"
+
+  ingest-service:
+    enabled: true
+    kind: python
+    command: ingest
+    port: 8090
+    allowFrom: [api-gateway, orchestrator]
+    hpa: {enabled: false}
+    # One replay leader holds a Lease; a second replica only stands by.
+    replicas: 1
+    pdb: {enabled: false}
+
+  delay-forecaster:
+    enabled: true
+    kind: python
+    command: forecaster
+    port: 8091
+    allowFrom: [api-gateway]
+    resources:
+      requests: {cpu: 500m, memory: 1Gi}
+      limits: {cpu: "2", memory: 2Gi}
+    env:
+      DEVICE: cpu
+    # The GPU option: the CUDA image on the GPU pool, one GPU per pod.
+    gpu:
+      enabled: false
+      image: {repository: crewops-python, tag: ""}
+      tagSuffix: -gpu
+
+  risk-engine:
+    enabled: true
+    kind: python
+    command: risk
+    port: 8092
+    allowFrom: [api-gateway]
+    resources:
+      requests: {cpu: 500m, memory: 768Mi}
+      limits: {cpu: "2", memory: 1536Mi}
+    # With keda.enabled, KEDA scales on consumer lag instead of the CPU autoscaler.
+    keda: {topic: delay.forecast.v1, consumerGroup: risk-engine, lagThreshold: 5, minReplicas: 2, maxReplicas: 8}
+
+  recovery-solver:
+    enabled: true
+    kind: python
+    command: solver
+    port: 8093
+    allowFrom: []
+    resources:
+      requests: {cpu: "1", memory: 1Gi}
+      limits: {cpu: "4", memory: 2Gi}
+    env:
+      SOLVE_DEADLINE: "60"
+      WORKERS: "4"
+    # One solve per pod, so a queue of requests adds pods.
+    keda: {topic: recovery.requested.v1, consumerGroup: recovery-solver, lagThreshold: 1, minReplicas: 2, maxReplicas: 10}
+
+  notam-service:
+    enabled: true
+    kind: python
+    command: notam
+    port: 8094
+    allowFrom: [api-gateway]
+    env:
+      CONFIDENCE_MIN: "0.8"
+
+  briefing-service:
+    enabled: true
+    kind: python
+    command: briefing
+    port: 8095
+    allowFrom: [api-gateway]
+    hpa: {enabled: true, minReplicas: 2, maxReplicas: 4, targetCPU: 70}
+
+  graph-builder:
+    enabled: true
+    kind: python
+    command: graph-builder
+    port: 8096
+    allowFrom: []
+    # One active builder per region holds a Lease.
+    replicas: 1
+    hpa: {enabled: false}
+    pdb: {enabled: false}
+    env:
+      SNAPSHOT_EVERY: 15m
+      HORIZON_HOURS: "6"
+
+  ops-console:
+    enabled: true
+    kind: web
+    image: {repository: ops-console}
+    port: 8080
+    runAsUser: 101
+    allowFromIngress: true
+    allowFrom: []
+    resources:
+      requests: {cpu: 20m, memory: 32Mi}
+      limits: {cpu: 250m, memory: 96Mi}
+    hpa: {enabled: true, minReplicas: 2, maxReplicas: 4, targetCPU: 70}
+    env:
+      AUTH_MODE: oidc
+      OIDC_CLIENT_ID: crewops-console
+      LIVE_URL: /ws/notifications
+      GATEWAY_UPSTREAM: http://{{ .Release.Name }}-api-gateway:8080
+
+# Python image shared by every python service.
+pythonImage: {repository: crewops-python, tag: ""}
+
+# ml-pipeline: nightly training job that logs to MLflow; the orchestrator (Airflow) can run it instead.
+mlPipeline:
+  enabled: true
+  schedule: "30 2 * * *"
+  args: [ml, train, --data, synthetic]
+  resources:
+    requests: {cpu: "1", memory: 2Gi}
+    limits: {cpu: "4", memory: 6Gi}
+
+# The orchestrator runs on the official Airflow Helm chart (KubernetesExecutor), installed next to this one;
+# this only lets its pods reach ingest-service.
+orchestrator:
+  podLabels: {app.kubernetes.io/name: orchestrator}
+
+# vLLM serving the LLM on the GPU pool. Off by default: a GPU costs money.
+vllm:
+  enabled: false
+  image: vllm/vllm-openai:v0.10.1
+  model: Qwen/Qwen2.5-7B-Instruct
+  maxModelLen: 8192
+  replicas: 1
+  resources:
+    requests: {cpu: "2", memory: 12Gi, nvidia.com/gpu: 1}
+    limits: {cpu: "4", memory: 16Gi, nvidia.com/gpu: 1}
+
+# Where GPU pods go: the tainted GPU pool that starts at zero nodes.
+gpu:
+  nodeSelector: {}
+  tolerations:
+    - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}
+
+# Single-copy PostgreSQL, Redis, Redpanda and MongoDB inside the release, for kind and CI only.
+devInfra:
+  enabled: false
+  topics: [briefing.ready.v1, delay.forecast.v1, flight.status.v1, network.snapshot.v1, notam.parsed.v1, notam.raw.v1,
+           recovery.options.v1, recovery.requested.v1, risk.items.v1, roster.changed.v1, rules.changed.v1, wx.observation.v1]

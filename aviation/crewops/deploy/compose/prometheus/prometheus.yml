@@ -1,0 +1,60 @@
+# Author: Animesh Kumar Dubey
+# Scrapes every CrewOps service in Docker Compose. Java services expose /actuator/prometheus, Python
+# services /metrics. Targets that are not running (profiles that are off) simply show as down.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: java
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["api-gateway:8080"]
+        labels: {service: api-gateway, language: java}
+      - targets: ["crew-ops-api:8081"]
+        labels: {service: crew-ops-api, language: java}
+      - targets: ["roster-service:8082"]
+        labels: {service: roster-service, language: java}
+      - targets: ["notification-service:8083"]
+        labels: {service: notification-service, language: java}
+
+  - job_name: python
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["ingest-service:8090"]
+        labels: {service: ingest-service, language: python}
+      - targets: ["delay-forecaster:8091"]
+        labels: {service: delay-forecaster, language: python}
+      - targets: ["risk-engine:8092"]
+        labels: {service: risk-engine, language: python}
+      - targets: ["recovery-solver:8093"]
+        labels: {service: recovery-solver, language: python}
+      - targets: ["notam-service:8094"]
+        labels: {service: notam-service, language: python}
+      - targets: ["briefing-service:8095"]
+        labels: {service: briefing-service, language: python}
+      - targets: ["graph-builder:8096"]
+        labels: {service: graph-builder, language: python}
+
+  - job_name: otel-collector
+    static_configs:
+      - targets: ["otel-collector:8889"]
+        labels: {service: otel-spanmetrics}
+
+  - job_name: redpanda
+    metrics_path: /public_metrics
+    static_configs:
+      - targets: ["redpanda:9644"]
+        labels: {service: redpanda}
+
+  - job_name: vllm
+    static_configs:
+      - targets: ["vllm:8000"]
+        labels: {service: vllm}
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

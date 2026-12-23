@@ -1,0 +1,49 @@
+{{- /* Author: Animesh Kumar Dubey */ -}}
+{{- /* Non-secret settings shared by every service, under the names each language reads. */ -}}
+{{- $cfg := .Values.config }}
+{{- $llm := $cfg.llmBaseUrl }}
+{{- if .Values.vllm.enabled }}{{ $llm = printf "http://%s-vllm:8000/v1" .Release.Name }}{{ end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-config
+  labels: {{- include "crewops.labels" (dict "root" . "component" "config") | nindent 4 }}
+data:
+  # Java (application.yml)
+  DB_URL: {{ printf "jdbc:postgresql://%s:5432/%s" $cfg.postgresHost $cfg.postgresDatabase | quote }}
+  DB_USER: {{ $cfg.postgresUser | quote }}
+  REDIS_HOST: {{ $cfg.redisHost | quote }}
+  REDIS_PORT: {{ $cfg.redisPort | quote }}
+  OIDC_ISSUER_URI: {{ $cfg.oidcIssuerUri | quote }}
+  {{- with $cfg.oidcJwkSetUri }}
+  OIDC_JWK_SET_URI: {{ . | quote }}
+  SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: {{ . | quote }}
+  {{- end }}
+  MLFLOW_URL: {{ $cfg.mlflowTrackingUri | quote }}
+  OTEL_EXPORT_ENABLED: "true"
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: {{ printf "%s/v1/traces" $cfg.otlpEndpoint | quote }}
+  # Both languages
+  KAFKA_BOOTSTRAP: {{ $cfg.kafkaBootstrap | quote }}
+  # Python (crewops.common.config)
+  LAKE_URI: {{ $cfg.lakeUri | quote }}
+  MODEL_URI: {{ $cfg.modelUri | quote }}
+  SHADOW_MODEL_URI: {{ $cfg.shadowModelUri | quote }}
+  MLFLOW_TRACKING_URI: {{ $cfg.mlflowTrackingUri | quote }}
+  LLM_BASE_URL: {{ $llm | quote }}
+  LLM_MODEL: {{ ternary .Values.vllm.model $cfg.llmModel .Values.vllm.enabled | quote }}
+  OTEL_EXPORTER_OTLP_ENDPOINT: {{ $cfg.otlpEndpoint | quote }}
+  # Console (nginx template)
+  OIDC_AUTHORITY: {{ $cfg.oidcIssuerUri | quote }}
+  {{- range $key, $value := $cfg.extra }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "crewops.labels" (dict "root" . "component" "shared") | nindent 4 }}
+  {{- with .Values.serviceAccount.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: false

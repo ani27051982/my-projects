@@ -2,33 +2,67 @@
 package dev.animesh.crewops.ops.config;
 
 import java.time.Clock;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import org.springframework.boot.restclient.RestClientCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.web.client.RestClient;
+
+import io.github.resilience4j.bulkhead.BulkheadRegistry;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import io.github.resilience4j.retry.RetryRegistry;
+import io.github.resilience4j.timelimiter.TimeLimiterRegistry;
 
 import dev.animesh.crewops.ops.client.HttpRosterGateway;
 import dev.animesh.crewops.ops.client.MlflowClient;
+import dev.animesh.crewops.ops.client.ResilientRosterGateway;
 import dev.animesh.crewops.ops.client.RestMlflowClient;
 import dev.animesh.crewops.ops.client.RosterGateway;
+import dev.animesh.crewops.ops.service.ModelRegistry;
 
+/**
+ * Outbound clients. The Resilience4j instances (roster-service, roster-service-read,
+ * roster-service-apply, mlflow) are configured under resilience4j.* in application.yml and their
+ * state is exported to /actuator/prometheus and /actuator/circuitbreakers.
+ */
 @Configuration(proxyBeanMethods = false)
+@EnableScheduling
 public class AppConfig {
+
+    public static final String ROSTER = "roster-service";
+    public static final String MLFLOW = "mlflow";
 
     @Bean
     Clock clock() {
         return Clock.systemUTC();
     }
 
-    @Bean
-    RosterGateway rosterGateway(RestClient.Builder builder, OpsProperties props) {
-        return new HttpRosterGateway(builder.clone(), props.rosterBaseUrl(), props.rosterServiceToken());
+    /** Runs roster-service calls under the time limiter; one virtual thread per call. */
+    @Bean(destroyMethod = "close")
+    ExecutorService outboundCalls() {
+        return Executors.newVirtualThreadPerTaskExecutor();
     }
 
     @Bean
-    MlflowClient mlflowClient(RestClient.Builder builder, OpsProperties props) {
-        return new RestMlflowClient(builder.clone(), props.mlflowBaseUrl());
+    RosterGateway rosterGateway(RestClient.Builder builder, OpsProperties props, CircuitBreakerRegistry breakers,
+                                BulkheadRegistry bulkheads, TimeLimiterRegistry timeLimiters, RetryRegistry retries,
+                                ExecutorService outboundCalls) {
+        RosterGateway http = new HttpRosterGateway(builder.clone(), props.rosterBaseUrl(), props.rosterServiceToken());
+        return new ResilientRosterGateway(http, breakers.circuitBreaker(ROSTER), bulkheads.bulkhead(ROSTER),
+                timeLimiters.timeLimiter(ROSTER), retries.retry(ROSTER), outboundCalls);
+    }
+
+    @Bean
+    MlflowClient mlflowClient(RestClient.Builder builder, OpsProperties props, Clock clock) {
+        return new RestMlflowClient(builder.clone(), props.mlflowBaseUrl(), clock);
+    }
+
+    @Bean
+    ModelRegistry modelRegistry(MlflowClient mlflow, CircuitBreakerRegistry breakers, Clock clock) {
+        return new ModelRegistry(mlflow, breakers.circuitBreaker(MLFLOW), clock);
     }
 
     @Bean

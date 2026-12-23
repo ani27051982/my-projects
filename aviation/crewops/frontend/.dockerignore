@@ -1,0 +1,7 @@
+# Author: Animesh Kumar Dubey
+node_modules/
+dist/
+coverage/
+tests/
+*.tsbuildinfo
+*.log

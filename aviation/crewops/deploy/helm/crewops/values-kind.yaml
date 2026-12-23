@@ -1,0 +1,68 @@
+# Author: Animesh Kumar Dubey
+# CI in a kind cluster: images built in the job and loaded with `kind load`, one copy of each Java service
+# and the console, PostgreSQL, Redis, Redpanda and MongoDB inside the release, no Ingress, no cloud.
+# The Python services are left out here (the end-to-end job runs them in Docker Compose) to keep the
+# cluster within a GitHub runner's memory.
+global:
+  imageTag: ci
+  pullPolicy: Never
+
+config:
+  kafkaBootstrap: kafka:9092
+  redisHost: redis
+  postgresHost: postgres
+  lakeUri: /tmp/crewops-lake
+  mlflowTrackingUri: http://mlflow:5000
+  # Nobody signs in during the smoke check, so this issuer is never called.
+  oidcIssuerUri: http://keycloak.invalid/realms/crewops
+  oidcJwkSetUri: http://keycloak.invalid/realms/crewops/protocol/openid-connect/certs
+  otlpEndpoint: http://otel-collector.invalid:4318
+
+devInfra:
+  enabled: true
+
+ingress:
+  enabled: false
+topologySpread: false
+
+networkPolicy:
+  enabled: true
+  ingressControllerNamespace: ingress-nginx
+  monitoringNamespace: monitoring
+
+defaults:
+  replicas: 1
+  hpa: {enabled: false}
+  pdb: {enabled: false}
+  resources:
+    requests: {cpu: 50m, memory: 384Mi}
+    limits: {cpu: "1", memory: 768Mi}
+
+services:
+  ingest-service: {enabled: false}
+  delay-forecaster: {enabled: false}
+  risk-engine: {enabled: false}
+  recovery-solver: {enabled: false}
+  notam-service: {enabled: false}
+  briefing-service: {enabled: false}
+  graph-builder: {enabled: false}
+  api-gateway:
+    hpa: {enabled: false}
+    resources:
+      requests: {cpu: 50m, memory: 384Mi}
+      limits: {cpu: "1", memory: 768Mi}
+  crew-ops-api:
+    hpa: {enabled: false}
+    resources:
+      requests: {cpu: 50m, memory: 384Mi}
+      limits: {cpu: "1", memory: 768Mi}
+  notification-service:
+    hpa: {enabled: false}
+  ops-console:
+    hpa: {enabled: false}
+    resources:
+      requests: {cpu: 10m, memory: 32Mi}
+      limits: {cpu: 250m, memory: 96Mi}
+
+mlPipeline:
+  enabled: false

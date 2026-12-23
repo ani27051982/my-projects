@@ -1,0 +1,9 @@
+# Author: Animesh Kumar Dubey
+apiVersion: 1
+providers:
+  - name: crewops
+    folder: CrewOps
+    type: file
+    disableDeletion: true
+    options:
+      path: /var/lib/grafana/dashboards

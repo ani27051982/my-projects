@@ -1,0 +1,57 @@
+# Author: Animesh Kumar Dubey
+# Every service sends OTLP traces here; the collector batches them to Jaeger and turns span counts and
+# latencies into Prometheus metrics (spanmetrics), which Grafana reads beside the services' own metrics.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 2s
+    limit_mib: 256
+  batch:
+    timeout: 2s
+  # Drop health and metrics scrapes: they are noise in traces.
+  filter/health:
+    error_mode: ignore
+    traces:
+      span:
+        - 'IsMatch(attributes["url.path"], "^/(health|actuator|metrics).*")'
+
+connectors:
+  spanmetrics:
+    histogram:
+      explicit:
+        buckets: [5ms, 20ms, 50ms, 100ms, 250ms, 500ms, 1s, 5s, 15s, 60s]
+    dimensions:
+      - name: http.route
+      - name: messaging.destination.name
+
+exporters:
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    namespace: crewops
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, filter/health, batch]
+      exporters: [otlp/jaeger, spanmetrics]
+    metrics:
+      receivers: [otlp, spanmetrics]
+      processors: [memory_limiter, batch]
+      exporters: [prometheus]

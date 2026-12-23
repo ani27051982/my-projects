@@ -4,10 +4,17 @@ One solve per cluster at a time: the worker takes lock:solve:{clusterId} with a 
 (SET NX, 90 seconds) and releases it only if the token is still its own. A request it has already
 answered (same scenario and roster version) is skipped, so a redelivered message does nothing.
 The whole solve, compile included, stays inside the request's deadline_s.
+
+Redis sits behind a circuit breaker and degrades the same way everywhere: an idempotency read that fails
+falls back to this process's memory, a lock that cannot be taken in Redis becomes a lock in this process
+(so a Redis outage never stops plans from being made), and failed writes and releases are logged (the lock
+expires by itself after 90 seconds).
 """
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
+import logging
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -18,11 +25,13 @@ import pandas as pd
 
 from crewops.common import contracts
 from crewops.common.bus import Bus
+from crewops.common.resilience import CircuitBreaker, breakers_of, guard_redis
 from crewops.common.telemetry import Metrics
 from crewops.risk.engine import RiskEngine
 from crewops.solver.compiler import RuleCompiler
 from crewops.solver.ranker import PlanRanker, RankResult
 
+log = logging.getLogger(__name__)
 IN_TOPIC = "recovery.requested.v1"
 OUT_TOPIC = "recovery.options.v1"
 LOCK_TTL_S = 90
@@ -88,8 +97,10 @@ class SolveWorker:
                  max_plans: int = 3, workers: int = 8, allow_cancel: bool = True, paths: int | None = None) -> None:
         self.provider = provider
         self.bus = bus
-        self.redis = redis
         self.metrics = metrics or Metrics("recovery-solver")
+        self.redis = guard_redis(redis, self.metrics, name="redis-solver")
+        self._local_locks: set[str] = set()
+        self._local_guard = threading.Lock()
         self.max_plans = max_plans
         self.workers = workers
         self.allow_cancel = allow_cancel
@@ -98,20 +109,40 @@ class SolveWorker:
         self.last: SolveStats | None = None
         self.last_result: RankResult | None = None
 
+    @property
+    def breakers(self) -> list[CircuitBreaker]:
+        return breakers_of(self.redis)
+
     # Redis helpers --------------------------------------------------------------------------------
     def _seen(self, key: str) -> bool:
         if key in self.done:
             return True
-        return self.redis is not None and self.redis.get(key) is not None
+        return self.redis is not None and self.redis.safe("get", key) is not None
 
-    def _acquire(self, cluster_id: str, token: str) -> bool:
-        if self.redis is None:
+    def _local_acquire(self, cluster_id: str) -> bool:
+        with self._local_guard:
+            if cluster_id in self._local_locks:
+                return False
+            self._local_locks.add(cluster_id)
             return True
-        return bool(self.redis.set(lock_key(cluster_id), token, nx=True, ex=LOCK_TTL_S))
 
-    def _release(self, cluster_id: str, token: str) -> None:
-        if self.redis is not None:
-            self.redis.eval(RELEASE_LUA, 1, lock_key(cluster_id), token)
+    def _acquire(self, cluster_id: str, token: str) -> str | None:
+        """'redis' or 'local' when the lock is ours (or 'none' without Redis), None when someone else holds it."""
+        if self.redis is None:
+            return "none"
+        try:
+            return "redis" if self.redis.set(lock_key(cluster_id), token, nx=True, ex=LOCK_TTL_S) else None
+        except Exception as exc:  # noqa: BLE001 - Redis down or circuit open: lock in this process instead
+            log.warning("solve lock for %s taken locally, Redis unavailable: %s", cluster_id, exc)
+            self.metrics.count(IN_TOPIC, "lock_degraded")
+            return "local" if self._local_acquire(cluster_id) else None
+
+    def _release(self, cluster_id: str, token: str, mode: str = "redis") -> None:
+        if mode == "local":
+            with self._local_guard:
+                self._local_locks.discard(cluster_id)
+        elif mode == "redis" and self.redis is not None:
+            self.redis.safe("eval", RELEASE_LUA, 1, lock_key(cluster_id), token)
 
     # Handling -------------------------------------------------------------------------------------
     def handle(self, event: dict[str, Any]) -> dict[str, Any] | None:
@@ -121,7 +152,8 @@ class SolveWorker:
             self.metrics.count(IN_TOPIC, "duplicate")
             return None
         token = uuid.uuid4().hex
-        if not self._acquire(event["cluster_id"], token):
+        mode = self._acquire(event["cluster_id"], token)
+        if mode is None:
             self.metrics.count(IN_TOPIC, "locked")
             return None
         try:
@@ -129,11 +161,11 @@ class SolveWorker:
             out = self.bus.publish(OUT_TOPIC, event["scenario_id"], payload)
             self.done.add(key)
             if self.redis is not None:
-                self.redis.set(key, out["event_id"], ex=IDEM_TTL_S)
+                self.redis.safe("set", key, out["event_id"], ex=IDEM_TTL_S)
             self.metrics.count(IN_TOPIC, payload["status"].lower())
             return out
         finally:
-            self._release(event["cluster_id"], token)
+            self._release(event["cluster_id"], token, mode)
 
     def solve(self, event: dict[str, Any]) -> dict[str, Any]:
         started = time.perf_counter()

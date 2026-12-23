@@ -1,0 +1,123 @@
+// Author: Animesh Kumar Dubey
+import { PATHS, type CrewOpsApi } from './client';
+import type {
+  ApprovalResult, Briefing, NotamProposal, NotamReviewItem, RiskBoard, RiskItem, Scenario, ScenarioDetail,
+} from './types';
+
+/** Where request headers come from: a signed-in user's token, or nothing in demo mode. */
+export interface AuthSource {
+  headers(renew?: boolean): Promise<Record<string, string>>;
+  onRejected(): void;
+}
+
+export class ApiError extends Error {
+  constructor(readonly status: number, readonly code: string, message: string, readonly body?: unknown) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+export class NetworkError extends Error {
+  constructor() {
+    super('The CrewOps gateway cannot be reached. Check your connection and try again.');
+    this.name = 'NetworkError';
+  }
+}
+
+const enc = encodeURIComponent;
+
+/** Reads a problem+json or FastAPI error body into one sentence. */
+export function describeError(status: number, body: unknown): string {
+  if (body && typeof body === 'object') {
+    const record = body as Record<string, unknown>;
+    const detail = record.detail ?? record.title ?? record.message ?? record.error;
+    if (typeof detail === 'string' && detail) return detail;
+    if (detail && typeof detail === 'object' && typeof (detail as Record<string, unknown>).error === 'string') {
+      return (detail as Record<string, string>).error as string;
+    }
+  }
+  if (status === 403) return 'Your role does not allow this.';
+  if (status === 404) return 'Not found.';
+  return `The gateway answered ${status}.`;
+}
+
+export class HttpApi implements CrewOpsApi {
+  constructor(private readonly auth: AuthSource, private readonly base = '') {}
+
+  riskBoard(): Promise<RiskBoard> {
+    return this.request<RiskBoard>('GET', PATHS.risks);
+  }
+
+  scenarios(): Promise<Scenario[]> {
+    return this.request<Scenario[]>('GET', `${PATHS.scenarios}?limit=100`);
+  }
+
+  scenario(id: string): Promise<ScenarioDetail> {
+    return this.request<ScenarioDetail>('GET', `${PATHS.scenarios}/${enc(id)}`);
+  }
+
+  openScenario(clusterId: string, risks: RiskItem[]): Promise<Scenario> {
+    return this.request<Scenario>('POST', PATHS.scenarios, {
+      cluster_id: clusterId,
+      crew_ids: [...new Set(risks.map((risk) => risk.crew_id))],
+      risk_ids: risks.map((risk) => risk.risk_id),
+    });
+  }
+
+  /** 409 and 422 carry a decision too, so they are answers, not errors. */
+  approve(scenarioId: string, optionId: string, idempotencyKey: string): Promise<ApprovalResult> {
+    return this.request<ApprovalResult>('POST', `${PATHS.scenarios}/${enc(scenarioId)}/approve`,
+      { option_id: optionId }, { 'Idempotency-Key': idempotencyKey }, [409, 422]);
+  }
+
+  reject(scenarioId: string, reason: string): Promise<Scenario> {
+    return this.request<Scenario>('POST', `${PATHS.scenarios}/${enc(scenarioId)}/reject`, { reason });
+  }
+
+  resolve(scenarioId: string): Promise<Scenario> {
+    return this.request<Scenario>('POST', `${PATHS.scenarios}/${enc(scenarioId)}/resolve`);
+  }
+
+  notamQueue(): Promise<NotamReviewItem[]> {
+    return this.request<NotamReviewItem[]>('GET', `${PATHS.notams}/review?status=OPEN&limit=100`);
+  }
+
+  confirmNotam(notamId: string, reviewer: string): Promise<unknown> {
+    return this.request('POST', `${PATHS.notams}/${enc(notamId)}/confirm`, { reviewer });
+  }
+
+  correctNotam(notamId: string, reviewer: string, fields: NotamProposal): Promise<unknown> {
+    return this.request('POST', `${PATHS.notams}/${enc(notamId)}/correct`, { reviewer, fields });
+  }
+
+  briefings(shiftId: string): Promise<Briefing[]> {
+    return this.request<Briefing[]>('GET', `${PATHS.briefings}?shift_id=${enc(shiftId)}`);
+  }
+
+  createBriefing(shiftId: string, audience: string): Promise<Briefing> {
+    return this.request<Briefing>('POST', PATHS.briefings, { shift_id: shiftId, audience });
+  }
+
+  private async request<T>(method: string, path: string, body?: unknown, extra: Record<string, string> = {},
+    answers: number[] = [], renew = false): Promise<T> {
+    const headers: Record<string, string> = { Accept: 'application/json', ...extra, ...(await this.auth.headers(renew)) };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    let response: Response;
+    try {
+      response = await fetch(`${this.base}${path}`, {
+        method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch {
+      throw new NetworkError();
+    }
+    if (response.status === 401 && !renew) return this.request<T>(method, path, body, extra, answers, true);
+    if (response.status === 401) {
+      this.auth.onRejected();
+      throw new ApiError(401, 'SIGNED_OUT', 'Your sign-in has ended.');
+    }
+    const parsed: unknown = await response.json().catch(() => undefined);
+    if (response.ok || answers.includes(response.status)) return parsed as T;
+    if (response.status >= 502 && response.status <= 504) throw new NetworkError();
+    throw new ApiError(response.status, `HTTP_${response.status}`, describeError(response.status, parsed), parsed);
+  }
+}

@@ -15,6 +15,7 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 
 import dev.animesh.crewops.notify.channel.Channel;
+import dev.animesh.crewops.notify.channel.ChannelUnavailableException;
 import dev.animesh.crewops.notify.channel.DeliveryException;
 import dev.animesh.crewops.notify.config.NotifyProperties;
 import dev.animesh.crewops.notify.domain.CrewMessage;
@@ -24,6 +25,8 @@ import dev.animesh.crewops.notify.store.MessageStore;
 /**
  * Delivers due PENDING messages through the channel. A failure is retried with exponential back-off
  * (base, 2x base, 4x base ... capped); after the last allowed try the message is UNDELIVERED.
+ * When the channel is protected (circuit open or bulkhead full) the message was not tried at all: it
+ * stays PENDING with the same number of tries and comes round again after the base back-off.
  */
 @Component
 public class OutboxRelay {
@@ -37,6 +40,7 @@ public class OutboxRelay {
     private final Counter sent;
     private final Counter retried;
     private final Counter undelivered;
+    private final Counter deferred;
 
     public OutboxRelay(MessageStore store, Channel channel, NotifyProperties props, Clock clock, MeterRegistry meters) {
         this.store = store;
@@ -46,6 +50,7 @@ public class OutboxRelay {
         this.sent = meters.counter("crewops.notify.delivery", "result", "sent");
         this.retried = meters.counter("crewops.notify.delivery", "result", "retry");
         this.undelivered = meters.counter("crewops.notify.delivery", "result", "undelivered");
+        this.deferred = meters.counter("crewops.notify.delivery", "result", "deferred");
     }
 
     @Scheduled(fixedDelayString = "${crewops.notify.relay.poll-ms:2000}")
@@ -76,6 +81,11 @@ public class OutboxRelay {
             channel.deliver(message);
             store.markSent(message.messageId(), attempts, clock.instant());
             sent.increment();
+        } catch (ChannelUnavailableException e) {
+            store.markFailed(message.messageId(), message.attempts(), MessageStatus.PENDING,
+                    clock.instant().plus(props.baseBackoff()));
+            deferred.increment();
+            log.info("message {} deferred: {}", message.messageId(), e.getMessage());
         } catch (DeliveryException | RuntimeException e) {
             if (attempts >= props.maxAttempts()) {
                 store.markFailed(message.messageId(), attempts, MessageStatus.UNDELIVERED, null);

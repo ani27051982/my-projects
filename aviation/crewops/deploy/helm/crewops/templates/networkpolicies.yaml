@@ -1,0 +1,80 @@
+{{- /* Author: Animesh Kumar Dubey */ -}}
+{{- /*
+  Default deny for every pod of the release, then only the listed flows:
+  the ingress controller reaches the gateway and the console; the gateway reaches the services it routes to;
+  roster-service only takes calls from crew-ops-api; Prometheus may scrape every metrics port.
+  Kafka, PostgreSQL, Redis and MongoDB are managed services outside the cluster, so egress stays open.
+*/ -}}
+{{- if .Values.networkPolicy.enabled }}
+{{- $root := . }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-default-deny
+  labels: {{- include "crewops.labels" (dict "root" . "component" "network-policy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}}
+  policyTypes: [Ingress]
+{{- range $name, $svc := .Values.services }}
+{{- if $svc.enabled }}
+{{- $c := dict "root" $root "component" $name }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "crewops.name" $c }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "crewops.selector" $c | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    {{- if $svc.allowFromIngress }}
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ $root.Values.networkPolicy.ingressControllerNamespace }}}
+        {{- range $root.Values.networkPolicy.loadBalancerCidrs }}
+        - ipBlock: {cidr: {{ . }}}
+        {{- end }}
+      ports: [{port: http}]
+    {{- end }}
+    {{- range $svc.allowFrom }}
+    - from:
+        {{- if eq . "orchestrator" }}
+        - podSelector:
+            matchLabels: {{- toYaml $root.Values.orchestrator.podLabels | nindent 14 }}
+        {{- else }}
+        - podSelector:
+            matchLabels: {{- include "crewops.selector" (dict "root" $root "component" .) | nindent 14 }}
+        {{- end }}
+      ports: [{port: http}]
+    {{- end }}
+    {{- if ne $svc.kind "web" }}
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ $root.Values.networkPolicy.monitoringNamespace }}}
+      ports: [{port: http}]
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- if .Values.vllm.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "crewops.name" (dict "root" . "component" "vllm") }}
+  labels: {{- include "crewops.labels" (dict "root" . "component" "vllm") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "crewops.selector" (dict "root" . "component" "vllm") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- range list "notam-service" "briefing-service" }}
+        - podSelector:
+            matchLabels: {{- include "crewops.selector" (dict "root" $root "component" .) | nindent 14 }}
+        {{- end }}
+      ports: [{port: http}]
+{{- end }}
+{{- end }}

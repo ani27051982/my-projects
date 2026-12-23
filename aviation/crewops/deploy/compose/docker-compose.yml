@@ -1,0 +1,472 @@
+# Author: Animesh Kumar Dubey
+# CrewOps on one computer, for development only. Every port is bound to 127.0.0.1.
+#
+#   cp .env.example .env               # throwaway development passwords; change them if you like
+#   docker compose up -d --build       # data stores, Keycloak, observability, 12 services, gateway, console
+#   open http://localhost:5173         # the console; sign in as dispatcher-1 (password in .env)
+#
+# Profiles:
+#   --profile replay    plays one simulated disruption day through ingest-service at 10x speed
+#   --profile gpu       vLLM serving Qwen2.5-0.5B-Instruct on an NVIDIA GPU (needs a GPU, the NVIDIA
+#                       Container Toolkit and a model download of about 1 GB from Hugging Face); then set
+#                       LLM_BASE_URL=http://vllm:8000/v1 in .env so the NOTAM and briefing services use it
+#   --profile airflow   the orchestrator: Airflow 3 with the DAGs in orchestration/dags
+#
+# The api-gateway (8080) is the API's only entry; the console's nginx passes the console's own calls to it.
+name: crewops
+
+x-restart: &restart
+  restart: unless-stopped
+
+# Settings every Python service reads (services/python/src/crewops/common/config.py).
+x-python-env: &python-env
+  KAFKA_BOOTSTRAP: redpanda:9092
+  REDIS_URL: redis://redis:6379/0
+  POSTGRES_DSN: postgresql://${POSTGRES_USER:-crewops}:${POSTGRES_PASSWORD:-crewops}@postgres:5432/crewops
+  MONGO_URL: mongodb://mongo:27017/crewops
+  LAKE_URI: /data/lake
+  MODEL_URI: ${MODEL_URI:-}
+  SHADOW_MODEL_URI: ${SHADOW_MODEL_URI:-}
+  LLM_BASE_URL: ${LLM_BASE_URL:-}
+  LLM_MODEL: ${LLM_MODEL:-stand-in}
+  MLFLOW_TRACKING_URI: http://mlflow:5000
+  MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+  AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-crewops}
+  AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-dev-only-minio-password}
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+  OTEL_SERVICE_NAME: "" # set per service below
+
+# One image for every Python service; the command names the service (`crewops serve <name>`).
+x-python: &python
+  <<: *restart
+  image: ${REGISTRY:-crewops}/crewops-python:${TAG:-local}
+  build:
+    context: ../..
+    dockerfile: services/python/Dockerfile
+  volumes: ["lake:/data/lake"]
+  depends_on: &python-deps
+    kafka-topics: {condition: service_completed_successfully}
+    network-migrate: {condition: service_completed_successfully}
+    lake-init: {condition: service_completed_successfully}
+    redis: {condition: service_healthy}
+    mongo: {condition: service_healthy}
+  healthcheck: &python-health
+    test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ['PORT'] + '/health/ready', timeout=4)"]
+    interval: 10s
+    timeout: 5s
+    start_period: 90s
+    retries: 12
+
+# Settings every Java service reads (each module's application.yml).
+x-java-env: &java-env
+  DB_URL: jdbc:postgresql://postgres:5432/crewops
+  DB_USER: ${POSTGRES_USER:-crewops}
+  DB_PASSWORD: ${POSTGRES_PASSWORD:-crewops}
+  REDIS_HOST: redis
+  KAFKA_BOOTSTRAP: redpanda:9092
+  # The issuer as the browser sees Keycloak (checked in every token) and where this container gets the keys.
+  OIDC_ISSUER_URI: http://localhost:8180/realms/crewops
+  SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://keycloak:8080/realms/crewops/protocol/openid-connect/certs
+  SERVICE_TOKEN: ${SERVICE_TOKEN:-dev-only-service-token}
+  OTEL_EXPORT_ENABLED: "true"
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://otel-collector:4318/v1/traces
+
+x-java-health: &java-health
+  # The JRE image has bash but no curl or wget.
+  test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/$${PORT} && printf 'GET /actuator/health/readiness HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+  interval: 10s
+  timeout: 5s
+  start_period: 60s
+  retries: 12
+
+services:
+  # ---- data stores --------------------------------------------------------------------------
+  postgres:
+    <<: *restart
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: crewops
+      POSTGRES_USER: ${POSTGRES_USER:-crewops}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-crewops}
+    ports: ["127.0.0.1:5432:5432"]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init-databases.sh:/docker-entrypoint-initdb.d/10-databases.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d crewops"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # The network schema (Python-owned part of contracts/database.sql). roster and ops migrate with Flyway.
+  network-migrate:
+    image: postgres:17-alpine
+    restart: "no"
+    depends_on:
+      postgres: {condition: service_healthy}
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-crewops}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-crewops}
+      PGDATABASE: crewops
+    volumes:
+      - ../../contracts:/contracts:ro
+      - ./postgres/migrate-network.sh:/migrate-network.sh:ro
+    entrypoint: ["/bin/sh", "/migrate-network.sh"]
+
+  mongo:
+    <<: *restart
+    image: mongo:8.0
+    ports: ["127.0.0.1:27017:27017"]
+    volumes: ["mongo_data:/data/db"]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    <<: *restart
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    ports: ["127.0.0.1:6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redpanda:
+    <<: *restart
+    image: redpandadata/redpanda:v24.3.9
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp=1
+      - --memory=1G
+      - --reserve-memory=0M
+      - --node-id=0
+      - --check=false
+      - --kafka-addr=PLAINTEXT://0.0.0.0:9092,OUTSIDE://0.0.0.0:19092
+      - --advertise-kafka-addr=PLAINTEXT://redpanda:9092,OUTSIDE://localhost:19092
+    ports: ["127.0.0.1:19092:19092"]
+    volumes: ["redpanda_data:/var/lib/redpanda/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # One topic per schema in contracts/events, each with a .dlq twin.
+  kafka-topics:
+    image: redpandadata/redpanda:v24.3.9
+    restart: "no"
+    depends_on:
+      redpanda: {condition: service_healthy}
+    environment:
+      BROKERS: redpanda:9092
+    volumes:
+      - ../../contracts:/contracts:ro
+      - ./kafka/create-topics.sh:/create-topics.sh:ro
+    entrypoint: ["/bin/sh", "/create-topics.sh"]
+
+  # S3-compatible storage for MLflow artifacts and lake exports. MinIO's own images left Docker Hub,
+  # so this uses Bitnami's archived build of the same server; set MINIO_IMAGE to use another.
+  minio:
+    <<: *restart
+    image: ${MINIO_IMAGE:-bitnamilegacy/minio:2025.7.23}
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-crewops}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-dev-only-minio-password}
+      MINIO_DEFAULT_BUCKETS: mlflow,crewops-lake
+    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
+    volumes: ["minio_data:/bitnami/minio/data"]
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # The shared lake volume belongs to the services' user (10001).
+  lake-init:
+    image: busybox:1.37
+    restart: "no"
+    volumes: ["lake:/data/lake"]
+    command: ["sh", "-c", "mkdir -p /data/lake/raw /data/lake/curated /data/lake/snapshots && chown -R 10001:10001 /data/lake"]
+
+  # ---- sign-in --------------------------------------------------------------------------------
+  # Keycloak keeps nothing: a new container imports keycloak/crewops-realm.json again.
+  keycloak:
+    <<: *restart
+    image: keycloak/keycloak:26.4
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_HOSTNAME: http://localhost:8180
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HEALTH_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-dev-only-admin-password}
+      # The throwaway password of every test user; the realm file refers to it. Development only.
+      CREWOPS_DEV_PASSWORD: ${CREWOPS_DEV_PASSWORD:-dev-only-password}
+    ports: ["127.0.0.1:8180:8080"]
+    volumes: ["./keycloak/crewops-realm.json:/opt/keycloak/data/import/crewops-realm.json:ro"]
+    healthcheck:
+      # The image has no curl or wget.
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '\"status\": \"UP\"' <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+
+  # ---- ML tracking and observability ---------------------------------------------------------
+  mlflow:
+    <<: *restart
+    build: ./mlflow
+    image: ${REGISTRY:-crewops}/crewops-mlflow:${TAG:-local}
+    command:
+      - --backend-store-uri=postgresql://${POSTGRES_USER:-crewops}:${POSTGRES_PASSWORD:-crewops}@postgres:5432/mlflow
+      - --artifacts-destination=s3://mlflow
+      - --serve-artifacts
+    environment:
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-crewops}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-dev-only-minio-password}
+    ports: ["127.0.0.1:5000:5000"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      minio: {condition: service_healthy}
+
+  otel-collector:
+    <<: *restart
+    image: otel/opentelemetry-collector-contrib:0.120.0
+    command: ["--config=/etc/otelcol/collector.yaml"]
+    volumes: ["./otel/collector.yaml:/etc/otelcol/collector.yaml:ro"]
+    depends_on: [jaeger]
+
+  jaeger:
+    <<: *restart
+    image: jaegertracing/jaeger:2.5.0
+    ports: ["127.0.0.1:16686:16686"]
+
+  prometheus:
+    <<: *restart
+    image: prom/prometheus:v3.2.1
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=7d", "--web.enable-lifecycle"]
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports: ["127.0.0.1:9090:9090"]
+
+  grafana:
+    <<: *restart
+    image: grafana/grafana:11.5.2
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-dev-only-admin-password}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: [prometheus]
+
+  # ---- Python services (one image) -------------------------------------------------------------
+  ingest-service:
+    <<: *python
+    command: ["ingest"]
+    environment: {<<: *python-env, PORT: "8090", OTEL_SERVICE_NAME: ingest-service, REPLAY_SPEED: "${REPLAY_SPEED:-10}"}
+
+  delay-forecaster:
+    <<: *python
+    command: ["forecaster"]
+    environment: {<<: *python-env, PORT: "8091", OTEL_SERVICE_NAME: delay-forecaster, DEVICE: cpu}
+
+  risk-engine:
+    <<: *python
+    command: ["risk"]
+    environment: {<<: *python-env, PORT: "8092", OTEL_SERVICE_NAME: risk-engine, PATHS: "2000", RISK_THRESHOLD: "0.3"}
+
+  recovery-solver:
+    <<: *python
+    command: ["solver"]
+    environment: {<<: *python-env, PORT: "8093", OTEL_SERVICE_NAME: recovery-solver, SOLVE_DEADLINE: "60"}
+
+  notam-service:
+    <<: *python
+    command: ["notam"]
+    environment: {<<: *python-env, PORT: "8094", OTEL_SERVICE_NAME: notam-service, CONFIDENCE_MIN: "0.8"}
+
+  briefing-service:
+    <<: *python
+    command: ["briefing"]
+    environment: {<<: *python-env, PORT: "8095", OTEL_SERVICE_NAME: briefing-service}
+
+  # A worker: consumes the live feed and writes a graph snapshot every 15 minutes.
+  graph-builder:
+    <<: *python
+    command: ["graph-builder"]
+    environment: {<<: *python-env, PORT: "8096", OTEL_SERVICE_NAME: graph-builder, SNAPSHOT_EVERY: "${SNAPSHOT_EVERY:-15m}", HORIZON_HOURS: "6"}
+
+  # A job: trains the delay models on synthetic data and logs them to MLflow, then exits.
+  ml-pipeline:
+    image: ${REGISTRY:-crewops}/crewops-python:${TAG:-local}
+    build:
+      context: ../..
+      dockerfile: services/python/Dockerfile
+    restart: "no"
+    entrypoint: ["crewops", "ml", "train", "--data", "synthetic"]
+    environment: {<<: *python-env, OTEL_SERVICE_NAME: ml-pipeline}
+    volumes: ["lake:/data/lake"]
+    depends_on:
+      mlflow: {condition: service_started}
+      lake-init: {condition: service_completed_successfully}
+
+  # ---- Java services ---------------------------------------------------------------------------
+  roster-service:
+    <<: *restart
+    image: ${REGISTRY:-crewops}/roster-service:${TAG:-local}
+    build: {context: ../../services/java, dockerfile: roster-service/Dockerfile}
+    environment: {<<: *java-env}
+    depends_on: &java-deps
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      kafka-topics: {condition: service_completed_successfully}
+    healthcheck: *java-health
+
+  crew-ops-api:
+    <<: *restart
+    image: ${REGISTRY:-crewops}/crew-ops-api:${TAG:-local}
+    build: {context: ../../services/java, dockerfile: crew-ops-api/Dockerfile}
+    environment: {<<: *java-env, ROSTER_SERVICE_URL: "http://roster-service:8082", MLFLOW_URL: "http://mlflow:5000"}
+    depends_on:
+      <<: *java-deps
+      roster-service: {condition: service_healthy}
+    healthcheck: *java-health
+
+  notification-service:
+    <<: *restart
+    image: ${REGISTRY:-crewops}/notification-service:${TAG:-local}
+    build: {context: ../../services/java, dockerfile: notification-service/Dockerfile}
+    environment: {<<: *java-env, MONGO_URI: "mongodb://mongo:27017/crewops"}
+    depends_on:
+      mongo: {condition: service_healthy}
+      kafka-topics: {condition: service_completed_successfully}
+    healthcheck: *java-health
+
+  # The only public API entry: JWT check, rate limits in Redis, circuit breakers and retries per route.
+  api-gateway:
+    <<: *restart
+    image: ${REGISTRY:-crewops}/api-gateway:${TAG:-local}
+    build: {context: ../../services/java, dockerfile: api-gateway/Dockerfile}
+    environment:
+      REDIS_HOST: redis
+      OIDC_ISSUER_URI: http://localhost:8180/realms/crewops
+      OIDC_JWK_SET_URI: http://keycloak:8080/realms/crewops/protocol/openid-connect/certs
+      CREW_OPS_API_URI: http://crew-ops-api:8081
+      DELAY_FORECASTER_URI: http://delay-forecaster:8091
+      RISK_ENGINE_URI: http://risk-engine:8092
+      NOTAM_SERVICE_URI: http://notam-service:8094
+      BRIEFING_SERVICE_URI: http://briefing-service:8095
+      NOTIFICATION_SERVICE_URI: http://notification-service:8083
+      OTEL_EXPORT_ENABLED: "true"
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://otel-collector:4318/v1/traces
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      redis: {condition: service_healthy}
+      keycloak: {condition: service_healthy}
+      crew-ops-api: {condition: service_healthy}
+    healthcheck: *java-health
+
+  ops-console:
+    <<: *restart
+    image: ${REGISTRY:-crewops}/ops-console:${TAG:-local}
+    build: ../../frontend
+    environment:
+      AUTH_MODE: ${CONSOLE_AUTH_MODE:-oidc}
+      OIDC_AUTHORITY: http://localhost:8180/realms/crewops
+      OIDC_CLIENT_ID: crewops-console
+      LIVE_URL: /ws/notifications
+      GATEWAY_UPSTREAM: http://api-gateway:8080
+    ports: ["127.0.0.1:5173:8080"]
+    depends_on:
+      api-gateway: {condition: service_started}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  # ---- profile: replay ----------------------------------------------------------------------
+  # Plays one simulated disruption day (a storm at ORD) at 10x speed, then exits.
+  replay-day:
+    profiles: ["replay"]
+    image: ${REGISTRY:-crewops}/crewops-python:${TAG:-local}
+    restart: "no"
+    depends_on:
+      ingest-service: {condition: service_healthy}
+    entrypoint:
+      - python
+      - -c
+      - |
+        import json, os, urllib.request
+        body = {"seed": 7, "day": int(os.environ.get("REPLAY_DAY", "0")), "speed": float(os.environ.get("REPLAY_SPEED", "10")), "storm_hub": os.environ.get("STORM_HUB", "ORD")}
+        req = urllib.request.Request("http://ingest-service:8090/replay", json.dumps(body).encode(), {"Content-Type": "application/json"})
+        print(urllib.request.urlopen(req, timeout=30).read().decode())
+    environment:
+      REPLAY_SPEED: ${REPLAY_SPEED:-10}
+      REPLAY_DAY: ${REPLAY_DAY:-0}
+      STORM_HUB: ${STORM_HUB:-ORD}
+
+  # ---- profile: gpu -------------------------------------------------------------------------
+  # Needs an NVIDIA GPU and the NVIDIA Container Toolkit; downloads the model from Hugging Face on first start.
+  vllm:
+    profiles: ["gpu"]
+    <<: *restart
+    image: vllm/vllm-openai:v0.10.1
+    command: ["--model", "Qwen/Qwen2.5-0.5B-Instruct", "--served-model-name", "Qwen/Qwen2.5-0.5B-Instruct", "--max-model-len", "8192", "--gpu-memory-utilization", "0.85"]
+    environment:
+      HF_HUB_ENABLE_HF_TRANSFER: "0"
+    volumes: ["hf_cache:/root/.cache/huggingface"]
+    ports: ["127.0.0.1:8000:8000"]
+    ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 300s
+      retries: 20
+
+  # ---- profile: airflow (orchestrator) -------------------------------------------------------
+  orchestrator:
+    profiles: ["airflow"]
+    <<: *restart
+    image: apache/airflow:3.0.2-python3.12
+    command: ["standalone"]
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-crewops}:${POSTGRES_PASSWORD:-crewops}@postgres:5432/airflow
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      CREWOPS_INGEST_URL: http://ingest-service:8090
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+    volumes: ["../../orchestration/dags:/opt/airflow/dags:ro"]
+    ports: ["127.0.0.1:8088:8080"]
+    depends_on:
+      postgres: {condition: service_healthy}
+
+volumes:
+  postgres_data:
+  mongo_data:
+  redpanda_data:
+  minio_data:
+  grafana_data:
+  lake:
+  hf_cache:

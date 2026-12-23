@@ -23,6 +23,7 @@
     <module>roster-service</module>
     <module>crew-ops-api</module>
     <module>notification-service</module>
+    <module>api-gateway</module>
   </modules>
 
   <properties>
@@ -34,10 +35,31 @@
     <springdoc.version>3.3.0</springdoc.version>
     <jacoco.version>0.8.16</jacoco.version>
     <jacoco.minimum.line>0.90</jacoco.minimum.line>
+    <spring-cloud.version>2026.0.1</spring-cloud.version>
+    <resilience4j.version>2.4.0</resilience4j.version>
   </properties>
 
   <dependencyManagement>
     <dependencies>
+      <dependency>
+        <groupId>org.springframework.cloud</groupId>
+        <artifactId>spring-cloud-dependencies</artifactId>
+        <version>${spring-cloud.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>io.github.resilience4j</groupId>
+        <artifactId>resilience4j-bom</artifactId>
+        <version>${resilience4j.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>io.github.resilience4j</groupId>
+        <artifactId>resilience4j-spring-boot4</artifactId>
+        <version>${resilience4j.version}</version>
+      </dependency>
       <dependency>
         <groupId>dev.animesh.crewops</groupId>
         <artifactId>crewops-common</artifactId>

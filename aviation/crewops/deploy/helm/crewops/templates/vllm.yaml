@@ -1,0 +1,60 @@
+{{- /* Author: Animesh Kumar Dubey */ -}}
+{{- /* vLLM on the GPU pool. The pool is tainted nvidia.com/gpu and starts at zero nodes. */ -}}
+{{- if .Values.vllm.enabled }}
+{{- $c := dict "root" . "component" "vllm" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "crewops.name" $c }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+spec:
+  selector: {{- include "crewops.selector" $c | nindent 4 }}
+  ports: [{name: http, port: 8000, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "crewops.name" $c }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+spec:
+  replicas: {{ .Values.vllm.replicas }}
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {{- include "crewops.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "crewops.labels" $c | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.gpu.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.gpu.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: vllm
+          image: {{ .Values.vllm.image }}
+          args: [--model, {{ .Values.vllm.model | quote }}, --served-model-name, {{ .Values.vllm.model | quote }},
+                 --max-model-len, {{ .Values.vllm.maxModelLen | quote }}, --gpu-memory-utilization, "0.9"]
+          ports: [{name: http, containerPort: 8000}]
+          resources: {{- toYaml .Values.vllm.resources | nindent 12 }}
+          startupProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+            failureThreshold: 90
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 30
+          volumeMounts:
+            - {name: cache, mountPath: /root/.cache/huggingface}
+            - {name: shm, mountPath: /dev/shm}
+      volumes:
+        - name: cache
+          emptyDir: {sizeLimit: 40Gi}
+        - name: shm
+          emptyDir: {medium: Memory, sizeLimit: 2Gi}
+{{- end }}

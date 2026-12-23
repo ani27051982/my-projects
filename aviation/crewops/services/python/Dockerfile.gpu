@@ -1,0 +1,73 @@
+# syntax=docker/dockerfile:1.7
+# Author: Animesh Kumar Dubey
+#
+# CrewOps Python services on an NVIDIA GPU (training with the ml-pipeline, or the forecaster on a GPU node).
+# Same layout, user, entrypoint and services as the CPU Dockerfile; PyTorch is the CUDA 13 build from PyPI.
+# Build from the project folder (aviation/crewops):
+#
+#   docker build -f services/python/Dockerfile.gpu -t crewops-python:1.0.0-gpu .
+#   docker run --rm --gpus all -p 8080:8080 crewops-python:1.0.0-gpu forecaster
+#
+# Needs an NVIDIA driver that supports CUDA 13 on the host and the NVIDIA Container Toolkit.
+
+ARG CUDA_IMAGE=nvidia/cuda:13.0.1-runtime-ubuntu24.04
+
+FROM ${CUDA_IMAGE} AS base
+ENV DEBIAN_FRONTEND=noninteractive
+# Python 3.13 from the deadsnakes PPA (Ubuntu 24.04 ships 3.12)
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends software-properties-common ca-certificates gpg-agent \
+ && add-apt-repository -y ppa:deadsnakes/ppa \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends python3.13 python3.13-venv libgomp1 \
+ && apt-get purge -y software-properties-common gpg-agent && apt-get autoremove -y \
+ && rm -rf /var/lib/apt/lists/*
+
+FROM base AS build
+ARG TORCH_VERSION=2.15.0
+ARG TORCH_INDEX_URL=https://pypi.org/simple
+ARG EXTRAS=mlops
+ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1
+RUN python3.13 -m venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH
+RUN pip install --upgrade pip setuptools wheel \
+ && pip install --index-url "${TORCH_INDEX_URL}" "torch==${TORCH_VERSION}"
+WORKDIR /build
+COPY services/python/pyproject.toml ./pyproject.toml
+COPY services/python/src ./src
+RUN if [ -n "${EXTRAS}" ]; then pip install ".[${EXTRAS}]"; else pip install .; fi \
+ && python -c "import crewops.cli"
+
+FROM base AS runtime
+LABEL org.opencontainers.image.title="crewops-python-gpu" \
+      org.opencontainers.image.description="CrewOps Python services with CUDA PyTorch" \
+      org.opencontainers.image.authors="Animesh Kumar Dubey" \
+      org.opencontainers.image.licenses="MIT"
+RUN groupadd --system --gid 10001 crewops \
+ && useradd --system --uid 10001 --gid crewops --home-dir /opt/crewops --shell /usr/sbin/nologin crewops
+ENV PATH=/opt/venv/bin:$PATH \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    CREWOPS_HOME=/opt/crewops \
+    HOST=0.0.0.0 \
+    PORT=8080 \
+    LAKE_URI=/tmp/crewops-lake \
+    MLFLOW_DISABLE_TELEMETRY=true \
+    DO_NOT_TRACK=true \
+    MLFLOW_ALLOW_FILE_STORE=true \
+    MLFLOW_DISABLE_AGENT_HINT=1 \
+    NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility
+COPY --from=build /opt/venv /opt/venv
+COPY contracts /opt/crewops/contracts
+COPY rules /opt/crewops/rules
+COPY ml/data /opt/crewops/ml/data
+RUN mkdir -p /opt/crewops/ml/mlruns /opt/crewops/ml/results /opt/crewops/ml/artifacts /tmp/crewops-lake \
+ && chown -R 10001:10001 /opt/crewops/ml /tmp/crewops-lake
+WORKDIR /opt/crewops
+USER 10001:10001
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
+  CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ.get('PORT', '8080') + '/health/live', timeout=4)"]
+ENTRYPOINT ["crewops", "serve"]
+CMD ["--help"]

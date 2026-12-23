@@ -1,4 +1,5 @@
-"""FastAPI app for the ingest-service: start, watch and stop a replay of a simulated day."""
+"""FastAPI app for the ingest-service: start, watch and stop a replay of a simulated day, and poll the live
+METAR and NOTAM sources (each behind a circuit breaker; see crewops.ingest.sources)."""
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from crewops.common.telemetry import Metrics
 from crewops.common.web import base_app
 from crewops.data.network_sim import NetworkConfig, Storm, build_network, observations, simulate_day
 from crewops.ingest.replay import Replayer, timeline
+from crewops.ingest.sources import SourcePoller
 
 
 class ReplayRequest(BaseModel):
@@ -65,10 +67,11 @@ class ReplayService:
         return self.status()
 
 
-def create_app(bus: Bus | None = None, source: Source = simulated_source) -> FastAPI:
-    service = ReplayService(bus or MemoryBus(), source)
-    app = base_app("ingest-service", service.metrics)
-    app.state.service = service
+def create_app(bus: Bus | None = None, source: Source = simulated_source,
+               poller: SourcePoller | None = None) -> FastAPI:
+    service = ReplayService(bus or MemoryBus(), source, metrics=poller.metrics if poller is not None else None)
+    app = base_app("ingest-service", service.metrics, breakers=lambda: poller.breakers if poller else [])
+    app.state.service, app.state.poller = service, poller
 
     @app.post("/replay")
     def replay(req: ReplayRequest) -> dict[str, Any]:
@@ -85,4 +88,46 @@ def create_app(bus: Bus | None = None, source: Source = simulated_source) -> Fas
     def stop() -> dict[str, Any]:
         return service.stop()
 
+    @app.post("/sources/poll")
+    def poll() -> dict[str, Any]:
+        if poller is None:
+            raise HTTPException(status_code=404, detail="no live sources configured")
+        return poller.poll_once()
+
+    @app.get("/sources/status")
+    def sources_status() -> dict[str, Any]:
+        if poller is None:
+            return {"configured": False}
+        return {"configured": True, "stations": poller.stations, "last": poller.last}
+
     return app
+
+
+def build_poller(bus: Bus, env: dict[str, str] | None = None) -> SourcePoller:
+    """Sources from the environment: METAR_URL (default the Aviation Weather Center; empty turns it off),
+    NOTAM_URL (empty by default, so off) and AIRPORTS (comma-separated ICAO codes)."""
+    import os
+
+    from crewops.ingest.sources import AWC_URL, AwcMetarFetcher, HttpNotamFetcher
+
+    env = dict(os.environ) if env is None else env
+    metrics = Metrics("ingest-service")
+    metar_url = env.get("METAR_URL", AWC_URL)
+    notam_url = env.get("NOTAM_URL", "")
+    stations = env.get("AIRPORTS", "KATL,KORD,KDFW,KDEN,KJFK,KLGA,KEWR").split(",")
+    return SourcePoller(bus, stations, weather=AwcMetarFetcher(metar_url, metrics=metrics) if metar_url else None,
+                        notams=HttpNotamFetcher(notam_url, metrics=metrics) if notam_url else None, metrics=metrics)
+
+
+def build_default() -> FastAPI:
+    """App factory for `crewops serve ingest`. POLL_EVERY_S > 0 starts the live poller in the background."""
+    import os
+
+    from crewops.common.bus import bus_from_env
+
+    bus = bus_from_env()
+    poller = build_poller(bus)
+    every = float(os.environ.get("POLL_EVERY_S", "0"))
+    if every > 0:  # pragma: no cover - a background thread against the live sources
+        threading.Thread(target=poller.run, args=(threading.Event(), every), daemon=True, name="poller").start()
+    return create_app(bus, poller=poller)

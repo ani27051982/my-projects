@@ -65,6 +65,16 @@ class KafkaBus:  # pragma: no cover - exercised against a real broker in the int
         self.producer.flush(10)
 
 
+def bus_from_env() -> Bus:
+    """KafkaBus when KAFKA_BOOTSTRAP is set (as in Compose and Kubernetes), else an in-memory bus."""
+    import os
+
+    bootstrap = os.environ.get("KAFKA_BOOTSTRAP", "")
+    if bootstrap:  # pragma: no cover - needs a broker
+        return KafkaBus(bootstrap)
+    return MemoryBus()
+
+
 def consume_forever(bootstrap: str, group: str, topics: list[str], handle: Callable[[str, dict[str, Any]], None],
                     dlq: KafkaBus | None = None, stop: Callable[[], bool] = lambda: False) -> None:  # pragma: no cover
     """Consume with manual commits; a message that fails goes to <topic>.dlq with the error."""

@@ -42,6 +42,10 @@ spring:
       auto-offset-reset: earliest
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+  http:
+    clients:
+      connect-timeout: ${HTTP_CONNECT_TIMEOUT:2s}
+      read-timeout: ${HTTP_READ_TIMEOUT:5s}
   security:
     oauth2:
       resourceserver:
@@ -56,12 +60,67 @@ crewops:
     scenario-deadline: 60s
     idempotency-ttl: 24h
     sse-timeout: 30m
+    outbox:
+      enabled: true
+      batch-size: 100
+      send-timeout: 10s
+      poll-ms: ${OUTBOX_POLL_MS:1000}
+
+# Resilience4j: roster-service calls run as Retry(CircuitBreaker(TimeLimiter(Bulkhead(call)))); MLflow has a
+# breaker with a last-known fallback for reads. States: /actuator/circuitbreakers and resilience4j_* metrics.
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: ${BREAKER_WINDOW:20}
+        minimum-number-of-calls: ${BREAKER_MIN_CALLS:10}
+        failure-rate-threshold: ${BREAKER_FAILURE_RATE:50}
+        slow-call-duration-threshold: ${BREAKER_SLOW_CALL:3s}
+        slow-call-rate-threshold: 80
+        wait-duration-in-open-state: ${BREAKER_WAIT_OPEN:15s}
+        permitted-number-of-calls-in-half-open-state: 3
+        automatic-transition-from-open-to-half-open-enabled: true
+        record-exceptions:
+          - dev.animesh.crewops.ops.domain.UpstreamException
+          - java.util.concurrent.TimeoutException
+        ignore-exceptions:
+          - dev.animesh.crewops.ops.domain.DegradedException
+          - io.github.resilience4j.bulkhead.BulkheadFullException
+    instances:
+      roster-service:
+        base-config: default
+      mlflow:
+        base-config: default
+        wait-duration-in-open-state: ${MLFLOW_BREAKER_WAIT_OPEN:30s}
+  bulkhead:
+    instances:
+      roster-service:
+        max-concurrent-calls: ${ROSTER_BULKHEAD_MAX:20}
+        max-wait-duration: ${ROSTER_BULKHEAD_WAIT:100ms}
+  timelimiter:
+    instances:
+      roster-service:
+        timeout-duration: ${ROSTER_TIMEOUT:4s}
+        cancel-running-future: true
+  retry:
+    instances:
+      roster-service:
+        max-attempts: ${ROSTER_RETRY_ATTEMPTS:3}
+        wait-duration: 200ms
+        enable-exponential-backoff: true
+        exponential-backoff-multiplier: 2
+        retry-exceptions:
+          - dev.animesh.crewops.ops.domain.UpstreamException
+          - java.util.concurrent.TimeoutException
+        ignore-exceptions:
+          - dev.animesh.crewops.ops.domain.DegradedException
 
 management:
   endpoints:
     web:
       exposure:
-        include: health,info,prometheus
+        include: health,info,prometheus,circuitbreakers
   endpoint:
     health:
       probes:

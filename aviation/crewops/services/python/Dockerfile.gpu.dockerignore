@@ -1,0 +1,15 @@
+# Author: Animesh Kumar Dubey
+# Build context is the project folder (aviation/crewops). Allow-list: send only what the image copies.
+*
+!services/python/pyproject.toml
+!services/python/src
+!contracts
+!rules
+!ml/data
+**/__pycache__
+**/*.py[cod]
+**/*.egg-info
+**/.pytest_cache
+**/.ruff_cache
+**/.hypothesis
+**/.coverage

@@ -8,6 +8,8 @@ be downloaded on the build machine, so no real language model has been run again
 from __future__ import annotations
 
 import json
+import os
+import random
 import re
 import time
 from collections.abc import Callable
@@ -16,6 +18,16 @@ from typing import Any, Protocol
 import httpx
 
 from crewops.common.config import Settings
+from crewops.common.resilience import (
+    Bulkhead,
+    BulkheadFullError,
+    CircuitBreaker,
+    CircuitOpenError,
+    Policy,
+    Retry,
+    RetryableError,
+)
+from crewops.common.telemetry import Metrics
 from crewops.notam import prompts, standin
 
 Messages = list[dict[str, str]]
@@ -23,6 +35,14 @@ Messages = list[dict[str, str]]
 
 class LlmError(RuntimeError):
     """The backend gave no usable answer after its retries."""
+
+
+class LlmUnavailable(LlmError):
+    """No call was made: the circuit breaker is open or the bulkhead is full."""
+
+
+class TransientLlmError(LlmError, RetryableError):
+    """A failure worth another attempt (timeout, transport error, 429, 5xx, malformed answer)."""
 
 
 class ChatBackend(Protocol):
@@ -67,13 +87,18 @@ def complete_json(backend: ChatBackend, messages: Messages, json_schema: dict[st
 class LlmClient:
     """Any OpenAI-compatible chat-completions server (vLLM, llama.cpp server, Ollama, TGI, ...).
 
-    JSON-only output is requested with response_format json_schema; timeouts, 429 and 5xx answers
-    are retried with exponential back-off, other 4xx answers fail at once.
+    JSON-only output is requested with response_format json_schema. Every call is guarded:
+    retry (timeouts, transport errors, 429, 5xx and malformed answers, exponential back-off with full
+    jitter), then a circuit breaker (counts those same failures), then a bulkhead (caps calls in flight).
+    Other 4xx answers fail at once and do not trip the breaker. An open breaker or a full bulkhead raises
+    LlmUnavailable, a kind of LlmError, so callers fall back exactly as when the model gives no answer.
     """
 
     def __init__(self, base_url: str, model: str, timeout: float = 20.0, retries: int = 2, api_key: str | None = None,
                  transport: httpx.BaseTransport | None = None, backoff: float = 0.5,
-                 sleep: Callable[[float], None] = time.sleep) -> None:
+                 sleep: Callable[[float], None] = time.sleep, jitter: str = "full",
+                 breaker: CircuitBreaker | None = None, bulkhead: Bulkhead | None = None,
+                 metrics: Metrics | None = None, rng: random.Random | None = None) -> None:
         if not base_url:
             raise ValueError("LlmClient needs a base URL such as http://vllm:8000/v1")
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
@@ -82,6 +107,16 @@ class LlmClient:
         self.retries = retries
         self.backoff = backoff
         self.sleep = sleep
+        self.retry = Retry(max_attempts=retries + 1, base_delay=backoff, jitter=jitter, retry_on=(TransientLlmError,),
+                           name="llm", metrics=metrics, sleep=sleep, rng=rng or random.Random())
+        self.breaker = breaker or CircuitBreaker("llm", failure_threshold=5, reset_timeout=30.0,
+                                                 failure_on=(TransientLlmError,), metrics=metrics)
+        self.bulkhead = bulkhead or Bulkhead("llm", max_concurrent=16, max_wait=timeout, metrics=metrics)
+        self.guard = Policy(breaker=self.breaker, bulkhead=self.bulkhead)
+
+    @property
+    def breakers(self) -> list[CircuitBreaker]:
+        return [self.breaker]
 
     def payload(self, messages: Messages, json_schema: dict[str, Any] | None) -> dict[str, Any]:
         body: dict[str, Any] = {"model": self.model_id, "messages": messages, "temperature": 0, "max_tokens": 512}
@@ -92,29 +127,30 @@ class LlmClient:
             }
         return body
 
+    def _attempt(self, messages: Messages, json_schema: dict[str, Any] | None) -> str:
+        """One HTTP call. Raises TransientLlmError for what is worth retrying, LlmError for what is not."""
+        try:
+            response = self.http.post("/chat/completions", json=self.payload(messages, json_schema))
+        except httpx.TimeoutException:
+            raise TransientLlmError("timeout") from None
+        except httpx.TransportError as exc:
+            raise TransientLlmError(f"transport error: {exc}") from None
+        if response.status_code == 429 or response.status_code >= 500:
+            raise TransientLlmError(f"HTTP {response.status_code}")
+        if response.status_code >= 400:
+            raise LlmError(f"HTTP {response.status_code}: {response.text[:200]}")
+        try:
+            return str(response.json()["choices"][0]["message"]["content"])
+        except (ValueError, KeyError, IndexError, TypeError):
+            raise TransientLlmError("malformed chat-completions answer") from None
+
     def complete(self, messages: Messages, json_schema: dict[str, Any] | None = None) -> str:
-        last = "no attempt made"
-        for attempt in range(self.retries + 1):
-            if attempt:
-                self.sleep(self.backoff * 2 ** (attempt - 1))
-            try:
-                response = self.http.post("/chat/completions", json=self.payload(messages, json_schema))
-            except httpx.TimeoutException:
-                last = "timeout"
-                continue
-            except httpx.TransportError as exc:
-                last = f"transport error: {exc}"
-                continue
-            if response.status_code == 429 or response.status_code >= 500:
-                last = f"HTTP {response.status_code}"
-                continue
-            if response.status_code >= 400:
-                raise LlmError(f"HTTP {response.status_code}: {response.text[:200]}")
-            try:
-                return str(response.json()["choices"][0]["message"]["content"])
-            except (ValueError, KeyError, IndexError, TypeError):
-                last = "malformed chat-completions answer"
-        raise LlmError(f"no answer after {self.retries + 1} attempts ({last})")
+        try:
+            return self.retry.call(self.guard.call, self._attempt, messages, json_schema)
+        except TransientLlmError as exc:
+            raise LlmError(f"no answer after {self.retries + 1} attempts ({exc})") from exc
+        except (CircuitOpenError, BulkheadFullError) as exc:
+            raise LlmUnavailable(str(exc)) from exc
 
     def close(self) -> None:
         self.http.close()
@@ -171,13 +207,19 @@ class TransformersLlm:  # pragma: no cover - needs the model weights from Huggin
         return self._tokenizer.decode(output[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True)
 
 
-def make_backend(settings: Settings | None = None) -> ChatBackend:
+def make_backend(settings: Settings | None = None, metrics: Metrics | None = None) -> ChatBackend:
     """LLM_MODEL=stand-in (default) -> rules; LLM_MODEL=transformers:<name> -> local model;
-    any other model name -> the OpenAI-compatible server at LLM_BASE_URL."""
+    any other model name -> the OpenAI-compatible server at LLM_BASE_URL, behind retry, breaker and bulkhead."""
     settings = settings or Settings()
     model = settings.llm_model
     if model.startswith("transformers:"):
         return TransformersLlm(model.split(":", 1)[1] or "Qwen/Qwen2.5-0.5B-Instruct")
     if model in ("", "stand-in") and not settings.llm_base_url:
         return StandInLlm()
-    return LlmClient(settings.llm_base_url, model)
+    breaker = CircuitBreaker("llm", failure_threshold=settings.breaker_failures,
+                             reset_timeout=settings.breaker_reset_s, failure_on=(TransientLlmError,), metrics=metrics)
+    bulkhead = Bulkhead("llm", max_concurrent=settings.llm_max_concurrency, max_wait=settings.llm_timeout_s,
+                        metrics=metrics)
+    return LlmClient(settings.llm_base_url, model, timeout=settings.llm_timeout_s, retries=settings.llm_retries,
+                     api_key=os.environ.get("LLM_API_KEY") or None, breaker=breaker, bulkhead=bulkhead,
+                     metrics=metrics)

@@ -1,0 +1,53 @@
+# Author: Animesh Kumar Dubey
+# Azure Kubernetes Service. Endpoints come from `terraform output` in deploy/terraform/azure.
+# Secrets: Key Vault through the Secrets Store CSI driver. Pod identity: Microsoft Entra Workload ID.
+global:
+  imageRegistry: crewopsexample.azurecr.io/crewops
+
+config:
+  # Event Hubs' Kafka endpoint (SASL over TLS on 9093; the connection string lives in Key Vault).
+  kafkaBootstrap: crewops-example.servicebus.windows.net:9093
+  redisHost: crewops-example.eastus.redis.azure.net
+  redisPort: "10000"
+  postgresHost: crewops-example.postgres.database.azure.com
+  lakeUri: abfs://lake@crewopsexample.dfs.core.windows.net
+  mlflowTrackingUri: http://mlflow.mlops:5000
+  oidcIssuerUri: https://login.crewops.example.com/realms/crewops
+  otlpEndpoint: http://otel-collector.observability:4318
+
+externalSecrets:
+  enabled: true
+  provider: azure-csi
+  azure:
+    keyVaultName: crewops-example-kv
+    tenantId: 00000000-0000-0000-0000-000000000000   # placeholder
+    clientId: 00000000-0000-0000-0000-000000000000   # placeholder: the workload identity's client id
+
+serviceAccount:
+  annotations:
+    azure.workload.identity/client-id: 00000000-0000-0000-0000-000000000000   # placeholder
+  podLabels:
+    azure.workload.identity/use: "true"
+
+ingress:
+  # Application Gateway for Containers through its ingress class.
+  className: azure-alb-external
+  host: crewops.example.com
+  tls: {enabled: true, secretName: crewops-tls}
+  annotations:
+    alb.networking.azure.io/alb-name: crewops-alb
+    alb.networking.azure.io/alb-namespace: alb-system
+
+networkPolicy:
+  ingressControllerNamespace: alb-system
+  # The Application Gateway for Containers subnet from terraform.
+  loadBalancerCidrs: [10.30.8.0/24]
+
+serviceMonitor:
+  enabled: true
+
+keda:
+  enabled: true
+
+gpu:
+  nodeSelector: {agentpool: gpu}   # Standard_NC4as_T4_v3 pool (NVIDIA T4), 0 nodes by default

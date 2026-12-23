@@ -25,7 +25,8 @@ spec:
         - |
           set -e
           wget -q -O - http://{{ $gw }}:8080/actuator/health/readiness | grep -q UP
-          code=$(wget -q -S -O /dev/null http://{{ $gw }}:8080/api/v1/risks 2>&1 | awk '/HTTP\//{print $2}' | tail -1) || true
+          # Only the status lines: busybox's error line "wget: server returned error: HTTP/1.1 401 ..." is not one.
+          code=$(wget -q -S -O /dev/null http://{{ $gw }}:8080/api/v1/risks 2>&1 | awk '$1 ~ /^HTTP\//{print $2}' | tail -1) || true
           echo "without a token: ${code:-refused}"
           [ "${code:-401}" = "401" ]
       securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}

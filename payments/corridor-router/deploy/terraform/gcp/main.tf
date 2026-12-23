@@ -97,6 +97,10 @@ resource "google_container_cluster" "main" {
     services_secondary_range_name = "services"
   }
 
+  gateway_api_config {
+    channel = "CHANNEL_STANDARD"
+  }
+
   workload_identity_config {
     workload_pool = "${var.project_id}.svc.id.goog"
   }

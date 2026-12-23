@@ -25,19 +25,19 @@ Read the [shared stages](07-deploy-to-the-cloud.md) first; this page fills in th
    `gcloud auth configure-docker asia-south1-docker.pkg.dev`.
 4. **Install the add-ons:** External Secrets Operator with a `ClusterSecretStore` for Secret Manager using Workload Identity, and an OpenTelemetry Collector exporting to Cloud Trace. GKE installs the NVIDIA driver on the GPU pool itself; scale it with `terraform apply -var gpu_node_count=1` when you want vLLM.
 5. **Store the secrets** in `$(terraform output -raw app_secret_id)`:
-   - `REDIS_CONNECTION_STRING`: `<redis_host>:6378,ssl=true,password=<redis_auth_string>`
+   - `REDIS_CONNECTION_STRING`: `<redis_host>:6378,ssl=true,password=<redis_auth_string>`, and `REDIS_URL`: `rediss://:<redis_auth_string>@<redis_host>:6378`
    - `KAFKA_SASL_USERNAME`: the app service account's email
    - `KAFKA_SASL_PASSWORD`: that service account's key, base64-encoded, as Google's Managed Kafka guide describes
    - `KAFKA_SASL_JAAS_CONFIG`: `org.apache.kafka.common.security.plain.PlainLoginModule required username="<email>" password="<base64 key>";`
    - the other keys from the shared guide.
-6. **Reserve the address and certificate:** a global static IP named `corridor-router-ip` and a `ManagedCertificate` named `corridor-router-cert` for `payouts.<your-domain>`.
+6. **Add the certificate.** Terraform already turned the Gateway API on in the cluster. Put the certificate for `payouts.<your-domain>` in the Secret `corridor-router-tls`, or use Certificate Manager.
 7. **Install the chart** with [values-gcp.yaml](../deploy/helm/corridor-router/values-gcp.yaml), filling in the registry, `app_service_account_email`, `cloudsql_private_ip`, the Kafka bootstrap address (`gcloud managed-kafka clusters describe`) and your OIDC issuer.
-8. **Point DNS at the static IP** in Cloud DNS.
+8. **Point DNS at the gateway:** an A record in Cloud DNS to the address in `kubectl -n corridor get gateway`.
 9. **Check it** with the request in the shared guide.
 
 ## Google Cloud notes
 
-- Cloud Armor can sit in front of the load balancer through a `BackendConfig` for rate limits and IP rules.
+- Cloud Armor can sit in front of the load balancer through a `GCPBackendPolicy` for rate limits and IP rules.
 - Identity Platform can replace Keycloak for operators, with the same role-mapping note as on Azure.
 - Vertex AI can run the training job instead of the CronJob, logging to the same MLflow server.
 

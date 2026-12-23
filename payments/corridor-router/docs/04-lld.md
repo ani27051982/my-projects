@@ -2,7 +2,11 @@
 
 # Low-level design
 
-![Routing sequence as built](architecture/lld-routing-sequence.png)
+![Components](architecture/lld-components.png)
+
+The flow of one payout:
+
+![Payout flow](architecture/lld-routing-sequence.png)
 
 ## Route policy service (Python)
 
@@ -19,11 +23,16 @@
 | `health.py` | Thread-safe EWMA and one-sided CUSUM per route with ok, degraded and down states |
 | `guardrails.py` | Applies exclusions, down routes, the kill switch and the no-model fallback |
 | `reasons.py` | Rules and vLLM normalisers to ISO 20022 reason codes |
-| `fx.py` | scikit-learn FX spread forecaster (p50 and p90) and the published-table fallback |
+| `fx.py`, `fx_feed.py`, `fx_worker.py` | scikit-learn FX spread forecaster (p50 and p90); reads the published middle rate and the partners' quotes; stores the spreads every minute |
 | `onnx_export.py`, `onnx_runtime.py` | Builds the ONNX graph from the weights; runs it with ONNX Runtime |
 | `rollout.py` | Shadow and canary rollout of a candidate policy, by a hash of the payout id |
 | `online_features.py` | Feast feature server client and shared health with local fallback |
-| `worker.py` | Kafka consumer that updates health and pushes it to Feast |
+| `resilience.py` | `Guard`: a breaker and a time limit around Feast, vLLM and other calls |
+| `shared_state.py` | Kill switch and rollout kept in Redis, so every replica follows them |
+| `security.py` | Checks the caller's Keycloak token: role `route-caller` or `route-admin` |
+| `kafka.py`, `worker.py` | Kafka consumer that updates health and pushes it to Feast. It continues from the stored health after a restart, skips repeated events, sends unreadable ones to a dead-letter topic and commits only after the push |
+| `clickhouse.py`, `analytics.py` | Batches every event into ClickHouse; a repeated event counts once |
+| `dataset.py`, `weekly_report.py` | Parquet export without names or accounts; the Monday mail |
 | `registry.py` | MLflow logging, registration, approval and download |
 | `tune.py` | Ray Tune search scored by the doubly robust lower bound |
 | `telemetry.py` | Prometheus metrics and OpenTelemetry tracing |
@@ -44,32 +53,52 @@ Thompson sampling draws a residual reward for each route from the posterior and 
 | `GET /v1/policy` | Policy version, mode and the evaluation report |
 | `POST /v1/fx/forecast` | FX spread forecasts for candidate routes |
 | `GET /metrics` | Prometheus metrics |
-| `POST /v1/admin/kill-switch?enabled=` | Route by the rule until turned off (needs `X-Admin-Token`) |
-| `GET` and `POST /v1/admin/rollout`, `POST /v1/admin/rollout/promote` | Shadow, canary and promotion of the candidate (needs `X-Admin-Token`) |
+| `POST /v1/admin/kill-switch?enabled=` | Route by the rule until turned off (role `route-admin`) |
+| `GET` and `POST /v1/admin/rollout`, `POST /v1/admin/rollout/promote` | Shadow, canary and promotion of the candidate (role `route-admin`) |
+
+Every path except `/healthz` and `/metrics` needs a Keycloak service token.
+
+## Gateway (Java)
+
+| Class | Role |
+|---|---|
+| `IdentityFilter` | Drops identity headers that callers send, asks for an API key or a bearer token, adds a trace id |
+| `SecurityConfig` | Checks bearer tokens against Keycloak; admin paths need the `operator` role |
+| `RateLimitConfig` | 10 payouts a second and 50 reads a second per caller, counted in Redis under a hash of the key |
+| `AddressLimitFilter` | A wider limit per address, read from the trusted part of `X-Forwarded-For` |
+| `FallbackController` | A clear 503 with `Retry-After` when the payout API is failing; a POST is never repeated by the gateway |
 
 ## Payout API (Java)
 
 | Package | Role |
 |---|---|
 | `api` | `PayoutController`, request validation, `PayoutView` with masked accounts, problem JSON errors |
-| `security` | `ApiKeyFilter`: constant-time key comparison, merchant id on the request |
-| `payout` | Entities, repositories and `PayoutService` with request hashing for idempotency |
+| `security` | `ApiKeyFilter` with constant-time comparison, Keycloak tokens for merchants and operators |
+| `payout` | Entities, repositories, `PayoutService` with request hashing for idempotency, `HeldPayoutService` |
 | `compliance` | Name screening by token match, corridor limits, purpose codes |
-| `routing` | Route catalogue, `PolicyClient` and `RouteSelector` with the rule fallback |
-| `orchestration` | `RouteOrchestrator`: attempts, cascade, fees, decisions with propensities |
-| `partner` | `Pacs008Mapper` and `SimulatedPartnerAdapter` |
-| `events` | Kafka publisher of attempt outcomes and payout events, or a no-op when Kafka is off |
-| `webhook` | Outbox table, HMAC-SHA256 signing, retries with backoff, callback URL checks |
+| `saga` | `PayoutWorkflow` (durable steps), `PayoutSteps` (each step's own transaction), `SagaScheduler` (starts anything left behind) |
+| `routing` | Route catalogue, `PolicyClient` with a service token, `PolicyGuard` breaker, `RouteSelector` with the rule fallback |
+| `partner` | `Pacs008Mapper`, `HttpPartnerAdapter` (mTLS, signed messages, pacs.002 answers), `MessageSigner` (PKCS#12 or PKCS#11), `GuardedPartnerAdapter` (breaker and bulkhead per partner), `SimulatedPartnerAdapter` |
+| `outbox` | `OutboxWriter` in the same transaction as the change, `OutboxRelay` that claims rows with `SKIP LOCKED` and sends outside the transaction |
+| `webhook` | HMAC-SHA256 signing, a breaker per receiver, callback URL checks |
 | `review` | Review queue for low-confidence reason codes |
-| `admin` | Operator API: reason reviews, kill switch and rollout, behind Keycloak's `operator` role |
+| `admin` | Operator API: held payouts, reason reviews, kill switch and rollout, behind Keycloak's `operator` role |
+
+### When a partner does not answer
+
+![No answer](architecture/lld-no-answer.png)
+
+![Payout states](architecture/lld-payout-states.png)
 
 ### Endpoints
 
 | Method and path | Result |
 |---|---|
-| `POST /api/v1/payouts` | 201 with `Location`; 200 with `Idempotent-Replayed: true` on a replay; 409 on a key reused with another body |
+| `POST /api/v1/payouts` | 201 with `Location`; 202 when the payout is still running after 3 seconds; 200 with `Idempotent-Replayed: true` on a replay; 409 on a key reused with another body |
 | `GET /api/v1/payouts/{id}` | The payout with its decisions and attempts; 404 for another merchant's payout |
 | `GET /api/v1/routes?corridor=&amount=` | Routes allowed for a corridor and amount |
+| `GET /api/v1/admin/payouts/held` | Payouts whose partner never gave a clear answer |
+| `POST /api/v1/admin/payouts/{id}/resolve` | An operator records what the bank confirmed: `SETTLED` or `NOT_SENT` |
 | `GET /api/v1/admin/reason-reviews` | Open reviews (operator role) |
 | `POST /api/v1/admin/reason-reviews/{id}/resolve` | Confirm or correct the code; updates the attempt |
 | `POST /api/v1/admin/routing/kill-switch`, `GET` and `POST /api/v1/admin/routing/rollout` | Routing controls passed to the route policy |
@@ -78,6 +107,14 @@ Webhooks carry `X-Corridor-Signature: t=<unix seconds>,v1=<hex>`, where the hex 
 
 ### Data model
 
-`route` (catalogue with fee schedule and maximum amount), `payout` (unique merchant and idempotency key), `route_decision` (policy version, mode, propensities, chosen route) `attempt` (status, partner reference, ISO reason, fee, latency), `webhook_delivery` (outbox with attempts and next try) and `reason_review` (suggested and resolved code, who resolved it). The [target data model](architecture/target-data-model.png) adds policy versions, FX quotes and a reviewed reason mapping.
+![Tables and events](architecture/lld-tables-and-events.png)
+
+- `route`: catalogue with the fee schedule and the maximum amount.
+- `payout`: unique per merchant and idempotency key, with a version for safe updates.
+- `route_decision`: policy version, mode, propensities, chosen route and what the policy saw.
+- `attempt`: message id, status (from `PREPARED` to a final state), partner reference, ISO reason, fee, latency and status checks.
+- `outbox_event`: Kafka events and webhooks waiting to go out, with attempts and the next try.
+- `held_resolution` and `reason_review`: what an operator decided, and who.
+- The `dbos` schema holds the saga's finished steps.
 
 [Back to the project](../README.md)

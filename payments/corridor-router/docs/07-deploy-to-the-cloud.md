@@ -22,7 +22,7 @@ Install these on your machine:
 | Docker | Building and pushing the images |
 | The cloud's CLI: `aws`, `az` or `gcloud` | Signing in and getting cluster credentials |
 
-You also need a domain name you control for the public API, and a Keycloak realm (or another OIDC provider) for operators. The local realm in [infra/keycloak](../infra/keycloak/corridor-realm.json) shows the roles the API expects: `operator` for the admin API.
+You also need a domain name you control for the public API, and a Keycloak realm (or another OIDC provider) for operators. The local realm in [infra/keycloak](../infra/keycloak/corridor-realm.json) shows the clients and roles the platform expects: `operator` for the admin API, `merchant` for merchants that sign in, and `route-caller` and `route-admin` for the payout API's own client.
 
 ## Stage 1: create the infrastructure
 
@@ -39,17 +39,18 @@ Uncomment the `backend` block in `versions.tf` first if a team will share the st
 
 ## Stage 2: build and push the images
 
-The four images are the same on every cloud; only the registry changes.
+The five images are the same on every cloud; only the registry changes.
 
 ```bash
 cd payments/corridor-router/services
 REGISTRY=<registry from terraform output>
-TAG=0.2.0
+TAG=0.3.0
+docker build -t $REGISTRY/corridor-gateway:$TAG gateway-java
 docker build -t $REGISTRY/corridor-payout-api:$TAG payout-api-java
 docker build -t $REGISTRY/corridor-route-policy:$TAG route-policy
 docker build -t $REGISTRY/corridor-feature-server:$TAG -f route-policy/Dockerfile.features route-policy
 docker build -t $REGISTRY/corridor-trainer:$TAG -f route-policy/Dockerfile.train route-policy
-for image in corridor-payout-api corridor-route-policy corridor-feature-server corridor-trainer; do
+for image in corridor-gateway corridor-payout-api corridor-route-policy corridor-feature-server corridor-trainer; do
   docker push $REGISTRY/$image:$TAG
 done
 ```
@@ -60,9 +61,11 @@ For the Hugging Face reason model, build the route policy with `--build-arg WITH
 
 | Add-on | Why |
 |---|---|
-| An ingress controller | Public HTTPS for `/api` (each cloud guide names the one to use) |
+| A Gateway API controller | Public HTTPS for the gateway (each cloud guide names the class to use); on any other cluster, Envoy Gateway |
 | External Secrets Operator or the Secrets Store CSI driver | Copies secrets from the cloud's secret store into the `corridor-router-secrets` Secret |
-| An OpenTelemetry Collector | Receives traces on port 4318 and sends them to the cloud's tracing service |
+| An OpenTelemetry Collector | Receives traces and logs on port 4318 and sends them to the cloud's services; [the local configuration](../infra/observability) shows how it masks account numbers |
+| Prometheus Operator | Only for `monitoring.enabled: true`, which adds the scrape targets and alert rules |
+| KubeRay operator | Only for `rayCluster.enabled: true` |
 | The NVIDIA device plugin | Only if you scale the GPU pool up for vLLM |
 | MLflow | Tracking server for the model registry, with the bucket from Terraform for artifacts |
 
@@ -73,10 +76,14 @@ Create one secret in the cloud's secret store with these keys, and sync it into 
 | Key | Value |
 |---|---|
 | `DATABASE_PASSWORD` | From Terraform output (or the RDS-managed secret on AWS) |
-| `ROUTE_POLICY_ADMIN_TOKEN` | A long random string, for example `openssl rand -hex 32` |
+| `SERVICE_CLIENT_SECRET` | The secret of the `corridor-payout-api` client in Keycloak, which the payout API uses to call the route policy |
 | `WEBHOOK_SIGNING_SECRET` | A long random string; merchants verify webhooks with it |
 | `MERCHANT_KEYS_JSON` | `{"corridor":{"security":{"api-keys":{"<api key>":"<merchant id>"}}}}` |
 | `REDIS_CONNECTION_STRING` | Feast format, for example `host:6379,ssl=true,password=<token>` |
+| `REDIS_URL` | The same server for the gateway and the shared switches: `rediss://:<token>@host:6379` |
+| `PARTNER_SIGNING_PASSWORD` | Only with real partners: the password of the PKCS#12 file |
+| `CLICKHOUSE_PASSWORD`, `DATABASE_READ_URL` | Only with analytics and the training data export |
+| `SMTP_USER`, `SMTP_PASSWORD` | Only with the weekly report |
 | `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD`, `KAFKA_SASL_JAAS_CONFIG` | Only on Azure and Google Cloud (see their guides) |
 
 ## Stage 5: install the chart
@@ -101,7 +108,7 @@ curl -s https://payouts.<your-domain>/api/v1/payouts \
        "beneficiaryName":"Asha Rao","beneficiaryAccount":"DE89370400440532013000"}'
 ```
 
-A `201` with `decisions[0].policyVersion` starting with `bandit-` means the payout API, the route policy and the model are all working. The partners are still simulated: connecting real partners needs their contracts, mTLS certificates and message signing keys.
+A `201` with `decisions[0].policyVersion` starting with `bandit-` means the gateway, the payout API, the route policy and the model are all working. The partners are still simulated. To connect a real one, set `config.partners.mode: http`, its address in `config.partners.urls`, and two Secrets: the client certificate (`tlsSecret`) and the signing key (`signing.secret`).
 
 ## Model releases in the cloud
 

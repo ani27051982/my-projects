@@ -102,10 +102,6 @@ resource "azurerm_kubernetes_cluster" "main" {
     network_policy = "calico"
   }
 
-  web_app_routing {
-    dns_zone_ids = []
-  }
-
   key_vault_secrets_provider {
     secret_rotation_enabled = true
   }

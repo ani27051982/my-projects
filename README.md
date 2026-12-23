@@ -26,7 +26,7 @@ my-projects/
 ├── e-commerce/                          # domain folder with its own README
 │   └── commerce-disruption-platform/    # one project: code, tests, docs, Docker setup
 ├── payments/
-│   └── corridor-router/                 # contextual-bandit payout routing: Java, PyTorch, NumPy, vLLM
+│   └── corridor-router/                 # API gateway, crash-safe payout saga and learned routing: Java, PyTorch, Kafka
 ├── education/
 │   └── online-proctored-exam/           # exams and on-device proctoring: Java, Python, React, PyTorch
 └── .github/

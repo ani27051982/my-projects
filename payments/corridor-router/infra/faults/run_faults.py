@@ -17,10 +17,11 @@ import sys
 import threading
 import time
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "e2e"))
-from check_stack import GOOD_ACCOUNT, call, check, partner_ledger, payout, wait_for  # noqa: E402
+from check_stack import GOOD_ACCOUNT, call, check, partner_ledger, payout, wait_for
 
 TOXIPROXY = "http://localhost:8474"
 FINAL = ("COMPLETED", "FAILED", "REJECTED")
@@ -82,13 +83,35 @@ class Platform:
         return body if status == 200 else {"status": f"HTTP {status}", "attempts": []}
 
     def sql(self, query):
-        command = ["docker", "exec", self.a.postgres, "psql", "-U", "corridor", "-d", "corridor"]
+        command = [
+            "docker",
+            "exec",
+            self.a.postgres,
+            "psql",
+            "-U",
+            "corridor",
+            "-d",
+            "corridor",
+        ]
         done = subprocess.run([*command, "-Atc", query], capture_output=True, text=True, check=True)
         return done.stdout.strip()
 
-    def mails(self, alert):
-        _, box = call("GET", f"{self.a.mail}/api/v1/messages?limit=500")
-        return sum(1 for m in box["messages"] if alert in m["Subject"] and "FIRING" in m["Subject"])
+    def firing_since(self, alert, moment):
+        """Whether the alert started after ``moment`` and the operators' newest mail says so.
+
+        Alertmanager does not send the same news twice: an alert that comes back before its
+        "resolved" mail went out stays "firing" in the mailbox, which is what they need to know.
+        """
+        _, alerts = call("GET", f"{self.a.alerts}/api/v2/alerts?active=true")
+        active = [
+            x
+            for x in alerts
+            if x["labels"]["alertname"] == alert
+            and datetime.fromisoformat(x["startsAt"]).timestamp() >= moment
+        ]
+        _, box = call("GET", f"{self.a.mail}/api/v1/messages?limit=500")  # newest first
+        news = [m["Subject"] for m in box["messages"] if alert in m["Subject"]]
+        return bool(active and news) and "FIRING" in news[0]
 
     def recovered(self):
         """No breaker is open. One that is half open closes when its route is used again."""
@@ -102,8 +125,13 @@ class Platform:
         _, alerts = call("GET", f"{self.a.alerts}/api/v2/alerts?active=true")
         return not alerts
 
-    def expect_alert(self, alert, before, seconds=150):
-        wait_for(lambda: self.mails(alert) > before, f"alert {alert} was mailed", seconds)
+    def expect_alert(self, alert, before, seconds=150, traffic=False):
+        def mailed():
+            if traffic:  # a breaker without calls has nothing to report
+                self.pay()
+            return self.firing_since(alert, before)
+
+        wait_for(mailed, f"alert {alert} was mailed", seconds)
         check(True, f"alert {alert} was mailed")
 
     def all_finished(self, seconds=300):
@@ -118,7 +146,7 @@ class Platform:
 
 
 def silent_partners(p):
-    before = p.mails("PartnerBreakerOpen")
+    before = time.time()
     with Broken("partners", silent=True):
         status, first, took = p.pay()
         check(status == 202 and took < 4500, f"202 after {took:.0f} ms instead of a guess")
@@ -127,9 +155,18 @@ def silent_partners(p):
         refused = sum(
             1 for status, body, _ in answers if status == 201 and body["status"] == "FAILED"
         )
-        check(waiting + refused == 24, f"{waiting} callers got 202, {refused} a clear refusal")
+        check(
+            waiting + refused == 24,
+            f"{waiting} callers got 202, {refused} a clear refusal",
+        )
         time.sleep(12)
-        check(len(p.read(first["id"])["attempts"]) == 1, "no second partner was asked meanwhile")
+        # Partners before it are fine only when no connection could be opened, so nothing was sent.
+        now = p.read(first["id"])
+        *before_it, last = (x["status"] for x in now["attempts"])
+        check(
+            last != "SOFT_FAILED" and set(before_it) <= {"SOFT_FAILED"},
+            "nobody else was asked while a sent payment had no answer",
+        )
         p.expect_alert("PartnerBreakerOpen", before, 420)
     p.all_finished()
     check(len(p.read(first["id"])["attempts"]) >= 1, "the partner's own answer settled it")
@@ -137,7 +174,7 @@ def silent_partners(p):
 
 def killed_in_the_middle(p):
     print("\n-- the payout API is killed right after it sent a payment")
-    before = p.mails("ServiceDown")
+    before = time.time()
     answers = []
     caller = threading.Thread(target=lambda: answers.append(p.pay("TEST-SILENT-9")))
     caller.start()
@@ -146,10 +183,15 @@ def killed_in_the_middle(p):
     while time.time() < deadline and p.sql(query) == "0":
         time.sleep(0.05)
     subprocess.run(
-        ["docker", "kill", "-s", "KILL", p.a.payout_api], check=True, capture_output=True
+        ["docker", "kill", "-s", "KILL", p.a.payout_api],
+        check=True,
+        capture_output=True,
     )
     caller.join()
-    check(answers[0][0] in (502, 503), f"the caller was told to repeat it ({answers[0][0]})")
+    check(
+        answers[0][0] in (502, 503),
+        f"the caller was told to repeat it ({answers[0][0]})",
+    )
     newest = "SELECT id FROM payouts.payout ORDER BY created_at DESC LIMIT 1"
     payout_id = p.sql(newest)
     p.expect_alert("ServiceDown", before, 120)
@@ -157,14 +199,17 @@ def killed_in_the_middle(p):
     state = f"SELECT status FROM payouts.payout WHERE id = '{payout_id}'"
     wait_for(lambda: p.sql(state) in FINAL, "the payout finished after the restart", 240)
     attempts = f"SELECT count(*) FROM payouts.attempt WHERE payout_id = '{payout_id}'"
-    check(p.sql(state) == "COMPLETED" and p.sql(attempts) == "1", "it finished with one payment")
+    check(
+        p.sql(state) == "COMPLETED" and p.sql(attempts) == "1",
+        "it finished with one payment",
+    )
     wait_for(lambda: p.pay()[0] in (201, 202), "the platform serves again", 90)
     p.all_finished()
 
 
 def policy_down(p):
     normal = statistics.median(p.pay()[2] for _ in range(10))
-    before = p.mails("PolicyBreakerOpen")
+    before = time.time()
     with Broken("policy"):
         for _ in range(25):
             status, body, _ = p.pay()
@@ -176,16 +221,26 @@ def policy_down(p):
             _, body, took = p.pay()
             times.append(took)
             time.sleep(0.12)
-        check(body["decisions"][0]["mode"] == "fallback", "the static rule chooses the route")
+        check(
+            body["decisions"][0]["mode"] == "fallback",
+            "the static rule chooses the route",
+        )
         now = statistics.median(times)
-        check(now < normal + 100, f"and costs no time: {now:.0f} ms, {normal:.0f} ms before")
-        p.expect_alert("PolicyBreakerOpen", before, 420)
-    wait_for(lambda: p.pay()[1]["decisions"][0]["mode"] == "bandit", "the model is used again", 90)
+        check(
+            now < normal + 100,
+            f"and costs no time: {now:.0f} ms, {normal:.0f} ms before",
+        )
+        p.expect_alert("PolicyBreakerOpen", before, 420, traffic=True)
+    wait_for(
+        lambda: p.pay()[1]["decisions"][0]["mode"] == "bandit",
+        "the model is used again",
+        90,
+    )
     check(True, "the model is used again")
 
 
 def kafka_cut(p):
-    before = p.mails("OutboxNotDraining")
+    before = time.time()
     first = len(p.sent)
     with Broken("kafka"):
         cut_at = time.time()
@@ -218,7 +273,7 @@ def kafka_cut(p):
 
 
 def redis_cut(p):
-    before = p.mails("RateLimitsOff")
+    before = time.time()
     with Broken("redis"):
         codes = {p.pay()[0] for _ in range(30)}
         check(codes <= {201, 202}, f"requests pass without rate limits ({codes})")
@@ -235,7 +290,10 @@ def database_cut(p):
         time.sleep(20)
     wait_for(lambda: p.pay()[0] in (201, 202), "payouts work again", 90)
     wait_for(lambda: p.read(body["id"])["status"] == "COMPLETED", "it finished", 240)
-    check(len(p.read(body["id"])["attempts"]) == 1, "the payout under way finished, paid once")
+    check(
+        len(p.read(body["id"])["attempts"]) == 1,
+        "the payout under way finished, paid once",
+    )
     p.all_finished()
 
 

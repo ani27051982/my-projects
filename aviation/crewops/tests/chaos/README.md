@@ -32,7 +32,8 @@ OpenAI-compatible server that answers with the stand-in NOTAM rules, so the NOTA
 path (timeouts, retries, breaker).
 
 Without a replayed day there is no recovery plan to approve, so the Kafka scenario opens a recovery request
-instead. `CHAOS_REPLAY=1` replays a day first (CI does this) and approves a real plan.
+instead. `CHAOS_REPLAY=1` seeds roster-service with the simulated roster and replays a day first (CI does this),
+and the Kafka scenario approves a real plan.
 
 ## Doing it by hand
 

@@ -66,17 +66,16 @@ spec:
             - {name: REASON_NORMALISER, value: {{ .reasonNormaliser | quote }}}
             - {name: ROLLOUT_MODE, value: {{ .rollout.mode | quote }}}
             - {name: CANARY_PERCENT, value: {{ .rollout.canaryPercent | quote }}}
-            - name: ADMIN_TOKEN
-              valueFrom: {secretKeyRef: {name: {{ include "corridor.secretName" $ }}, key: ROUTE_POLICY_ADMIN_TOKEN}}
+            {{- include "corridor.redisUrlEnv" $ | nindent 12 }}
+            - {name: OIDC_ISSUER_URI, value: {{ $.Values.config.oidc.issuerUri | quote }}}
+            - {name: OIDC_JWK_SET_URI, value: {{ include "corridor.jwkSetUri" $ | quote }}}
             {{- if $.Values.featureServer.enabled }}
             - {name: FEATURE_SERVER_URL, value: {{ include "corridor.url" (dict "root" $ "component" "feature-server" "port" $.Values.featureServer.service.port) | quote }}}
             {{- end }}
             {{- if $.Values.vllm.enabled }}
             - {name: VLLM_URL, value: {{ include "corridor.url" (dict "root" $ "component" "vllm" "port" 8000) | quote }}}
             {{- end }}
-            {{- if $.Values.config.otel.enabled }}
-            - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ $.Values.config.otel.endpoint | quote }}}
-            {{- end }}
+            {{- include "corridor.otelEnv" $ | nindent 12 }}
             {{- if .modelFromRegistry.enabled }}
             - {name: MODEL_PATH, value: /models/champion/policy.npz}
             {{- if .modelFromRegistry.candidate }}

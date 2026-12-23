@@ -5,12 +5,15 @@ The Java payout service has already removed every route that compliance does
 not allow; the policy may only choose among the routes it receives. On top of
 that, routes whose partner is down are removed, a kill switch sends every
 decision to the static cheapest-price rule, and the model is skipped when no
-trained policy is loaded. A candidate policy can run in shadow or serve a
-canary share of payouts (app/rollout.py).
+trained policy is loaded. When every route is down they are all allowed again: a
+payout that may fail is better than one that surely does. A candidate policy can
+run in shadow or serve a canary share of payouts (app/rollout.py).
 """
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -21,10 +24,14 @@ from app.fx import FxSpreadForecaster
 from app.fx_feed import LiveSpread
 from app.health import RouteHealth
 from app.policy import NeuralLinearPolicy, Predictions
-from app.rollout import Rollout
+from app.rollout import Rollout, bucket
 from app.simulator import quoted_cost_bps
 
 RULES_VERSION = "rules-cheapest-quote"
+PROBE_VERSION = "probe"
+REST_SECONDS = 60.0  # how long a down route gets no traffic at all
+PROBE_PERCENT = 10  # share of small payouts that then try it
+PROBE_LIMIT = 1_000.0  # larger payouts never test a doubtful partner
 
 
 class HealthView(Protocol):
@@ -65,17 +72,26 @@ def choose_route(
     candidate: NeuralLinearPolicy | None = None,
     rollout: Rollout | None = None,
     live_spread: LiveSpread | None = None,
+    clock: Callable[[], float] = time.time,
 ) -> RouteChoice:
     status = health.lookup([r.route_id for r in candidates])
     dropped: list[dict[str, str]] = []
     routes: list[Route] = []
+    down: list[Route] = []
     for r in candidates:
         if r.route_id in exclude:
             dropped.append({"route_id": r.route_id, "reason": "already tried"})
         elif status[r.route_id].state == "down":
-            dropped.append({"route_id": r.route_id, "reason": "partner down"})
+            down.append(r)
         else:
             routes.append(r)
+    if routes:
+        dropped += [{"route_id": r.route_id, "reason": "partner down"} for r in down]
+        probe = _probe(ctx, down, request_id, status, clock())
+        if probe is not None and not kill_switch:
+            return RouteChoice(probe, {probe: 1.0}, {}, PROBE_VERSION, "probe", True, dropped)
+    else:
+        routes = down
     if not routes:
         raise NoRouteAvailable("no allowed route is available")
 
@@ -141,6 +157,17 @@ def choose_route(
         shadow=shadow,
         inputs=inputs,
     )
+
+
+def _probe(
+    ctx: Context, down: list[Route], request_id: str, status: dict[str, RouteHealth], now: float
+) -> str | None:
+    """A route that has rested long enough, for a small share of small payouts."""
+    due = [r.route_id for r in down if not status[r.route_id].resting(now, REST_SECONDS)]
+    share = bucket(f"probe-{request_id}")
+    if not due or ctx.amount > PROBE_LIMIT or share >= PROBE_PERCENT:
+        return None
+    return due[share % len(due)]
 
 
 def _predictions(routes: list[Route], preds: Predictions) -> dict[str, dict[str, float]]:

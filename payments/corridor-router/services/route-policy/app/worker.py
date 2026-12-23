@@ -81,7 +81,7 @@ class OutcomeWorker:
         self.seen: OrderedDict[str, None] = OrderedDict()
 
     def handle(self, msg: kafka.Message) -> str:
-        """Apply one event and say what became of it: applied, repeated or rejected."""
+        """Apply one event and say what became of it."""
         raw = msg.value() or b""
         try:
             event = json.loads(raw)
@@ -97,6 +97,9 @@ class OutcomeWorker:
             return "rejected"
         if event_id in self.seen:
             return "repeated"
+        if event.get("status") == "HARD_FAILED":
+            # A closed account or a wrong name says nothing about how well the partner works.
+            return "not about the partner"
         self._continue_from_feast(route_id)
         self.unpushed[route_id] = self.health.record(route_id, success, latency)
         self.seen[event_id] = None

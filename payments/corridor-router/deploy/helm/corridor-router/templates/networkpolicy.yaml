@@ -1,10 +1,6 @@
 {{/* Author: Animesh Kumar Dubey */}}
 {{- if .Values.networkPolicy.enabled }}
-{{- $api := dict "root" $ "component" "payout-api" }}
-{{- $policy := dict "root" $ "component" "route-policy" }}
-{{- $features := dict "root" $ "component" "feature-server" }}
-{{- $worker := dict "root" $ "component" "outcome-worker" }}
-# Deny all ingress to this release's pods unless a policy below allows it.
+# Nothing may reach this release's pods, except what the policies below allow.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -16,87 +12,66 @@ spec:
     matchLabels:
       {{- include "corridor.releaseSelectorLabels" . | nindent 6 }}
   policyTypes: [Ingress]
+{{- /* Who may call whom: component, port, callers inside the release. */}}
+{{- $doors := list
+  (dict "to" "gateway" "port" 8088 "public" true)
+  (dict "to" "payout-api" "port" 8080 "from" (list "gateway"))
+  (dict "to" "route-policy" "port" 8000 "from" (list "payout-api"))
+  (dict "to" "feature-server" "port" 6566 "from" (list "route-policy" "outcome-worker"))
+  (dict "to" "vllm" "port" 8000 "from" (list "route-policy" "weekly-report") "off" (not .Values.vllm.enabled))
+  (dict "to" "ray" "port" 10001 "from" (list "training" "ray") "off" (not .Values.rayCluster.enabled) "all" true) }}
+{{- range $door := $doors }}
+{{- if not $door.off }}
+{{- $ctx := dict "root" $ "component" $door.to }}
 ---
-# The payout API is the only public service: the ingress controller (and Prometheus) may reach it.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ include "corridor.componentName" $api }}
+  name: {{ include "corridor.componentName" $ctx }}
   labels:
-    {{- include "corridor.componentLabels" $api | nindent 4 }}
+    {{- include "corridor.componentLabels" $ctx | nindent 4 }}
 spec:
   podSelector:
     matchLabels:
-      {{- include "corridor.selectorLabels" $api | nindent 6 }}
+      {{- include "corridor.selectorLabels" $ctx | nindent 6 }}
   policyTypes: [Ingress]
   ingress:
     - from:
-        {{- toYaml .Values.networkPolicy.ingressFrom | nindent 8 }}
+        {{- if $door.public }}
+        {{- toYaml $.Values.networkPolicy.ingressFrom | nindent 8 }}
+        {{- end }}
+        {{- range $caller := $door.from }}
+        - podSelector:
+            matchLabels:
+              {{- include "corridor.selectorLabels" (dict "root" $ "component" $caller) | nindent 14 }}
+        {{- end }}
+      {{- if not $door.all }}
       ports:
+        - {protocol: TCP, port: {{ $door.port }}}
+      {{- end }}
+{{- end }}
+{{- end }}
+{{- with .Values.networkPolicy.prometheusFrom }}
+---
+# Prometheus may read metrics, on the ports that serve them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "corridor.fullname" $ }}-metrics
+  labels:
+    {{- include "corridor.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "corridor.releaseSelectorLabels" $ | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - {protocol: TCP, port: 9088}
         - {protocol: TCP, port: 8080}
----
-# The route policy is private: only the payout API may call it.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ include "corridor.componentName" $policy }}
-  labels:
-    {{- include "corridor.componentLabels" $policy | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels:
-      {{- include "corridor.selectorLabels" $policy | nindent 6 }}
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              {{- include "corridor.selectorLabels" $api | nindent 14 }}
-      ports:
         - {protocol: TCP, port: 8000}
----
-# The feature server is private: the route policy reads and the outcome worker writes.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ include "corridor.componentName" $features }}
-  labels:
-    {{- include "corridor.componentLabels" $features | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels:
-      {{- include "corridor.selectorLabels" $features | nindent 6 }}
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              {{- include "corridor.selectorLabels" $policy | nindent 14 }}
-        - podSelector:
-            matchLabels:
-              {{- include "corridor.selectorLabels" $worker | nindent 14 }}
-      ports:
-        - {protocol: TCP, port: 6566}
-{{- if .Values.vllm.enabled }}
-{{- $vllm := dict "root" $ "component" "vllm" }}
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ include "corridor.componentName" $vllm }}
-  labels:
-    {{- include "corridor.componentLabels" $vllm | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels:
-      {{- include "corridor.selectorLabels" $vllm | nindent 6 }}
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              {{- include "corridor.selectorLabels" $policy | nindent 14 }}
-      ports:
-        - {protocol: TCP, port: 8000}
+        - {protocol: TCP, port: 9100}
 {{- end }}
 {{- end }}

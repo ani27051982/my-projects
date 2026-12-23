@@ -82,6 +82,14 @@ def test_worker_counts_events_once_and_continues_from_saved_health():
     assert text.get_sample_value("corridor_worker_events_total", {"result": "repeated"}) == 1
 
 
+def test_a_refusal_about_the_beneficiary_does_not_count_against_the_partner():
+    feast = Feast()
+    consumer = FakeConsumer(Msg(event(status="HARD_FAILED", isoReason="AC04")), Msg(event()))
+    worker = OutcomeWorker(consumer, feast.client, FakeProducer())
+    drain(worker, consumer)
+    assert feast.stored["harbor-swift"]["observations"] == 1 and consumer.commits == 2
+
+
 def test_unreadable_events_go_to_the_dead_letters():
     feast, letters = Feast(), FakeProducer()
     consumer = FakeConsumer(

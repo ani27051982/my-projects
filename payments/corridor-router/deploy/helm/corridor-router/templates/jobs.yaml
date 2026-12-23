@@ -1,0 +1,111 @@
+{{/* Author: Animesh Kumar Dubey */}}
+{{/* Scheduled jobs: the weekly report and the nightly export of training data. */}}
+{{- if .Values.weeklyReport.enabled }}
+{{- $ctx := dict "root" $ "component" "weekly-report" }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "corridor.componentName" $ctx }}
+  labels:
+    {{- include "corridor.componentLabels" $ctx | nindent 4 }}
+spec:
+  schedule: {{ .Values.weeklyReport.schedule | quote }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            {{- include "corridor.componentLabels" $ctx | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          {{- include "corridor.podDefaults" $ | nindent 10 }}
+          containers:
+            - name: report
+              image: {{ include "corridor.image" (dict "root" $ "name" $.Values.images.routePolicy) | quote }}
+              imagePullPolicy: {{ $.Values.images.pullPolicy }}
+              command: ["python", "-m", "app.weekly_report", "--out", "/tmp/reports"]
+              securityContext:
+                {{- toYaml $.Values.containerSecurityContext | nindent 16 }}
+              env:
+                {{- include "corridor.clickhouseEnv" $ | nindent 16 }}
+                - {name: SMTP_HOST, value: {{ required "weeklyReport.smtp.host is required" .Values.weeklyReport.smtp.host | quote }}}
+                - {name: SMTP_PORT, value: {{ .Values.weeklyReport.smtp.port | quote }}}
+                - {name: REPORT_TO, value: {{ required "weeklyReport.to is required" .Values.weeklyReport.to | quote }}}
+                - {name: REPORT_FROM, value: {{ .Values.weeklyReport.from | quote }}}
+                {{- if .Values.weeklyReport.smtp.signIn }}
+                {{- range $key := list "SMTP_USER" "SMTP_PASSWORD" }}
+                - name: {{ $key }}
+                  valueFrom: {secretKeyRef: {name: {{ include "corridor.secretName" $ }}, key: {{ $key }}}}
+                {{- end }}
+                {{- end }}
+                {{- if .Values.vllm.enabled }}
+                - {name: VLLM_URL, value: {{ include "corridor.url" (dict "root" $ "component" "vllm" "port" 8000) | quote }}}
+                - {name: VLLM_MODEL, value: {{ .Values.vllm.model | quote }}}
+                {{- end }}
+              volumeMounts:
+                - {name: tmp, mountPath: /tmp}
+              resources:
+                {{- toYaml .Values.weeklyReport.resources | nindent 16 }}
+          volumes:
+            - {name: tmp, emptyDir: {}}
+{{- end }}
+{{- if .Values.trainingData.enabled }}
+{{- $ctx := dict "root" $ "component" "training-data" }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "corridor.componentName" $ctx }}
+  labels:
+    {{- include "corridor.componentLabels" $ctx | nindent 4 }}
+spec:
+  accessModes: {{ toYaml .Values.trainingData.accessModes | nindent 4 }}
+  {{- with .Values.trainingData.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests: {storage: {{ .Values.trainingData.size }}}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "corridor.componentName" $ctx }}
+  labels:
+    {{- include "corridor.componentLabels" $ctx | nindent 4 }}
+spec:
+  schedule: {{ .Values.trainingData.schedule | quote }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            {{- include "corridor.componentLabels" $ctx | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          {{- include "corridor.podDefaults" $ | nindent 10 }}
+          containers:
+            - name: export
+              image: {{ include "corridor.image" (dict "root" $ "name" $.Values.images.routePolicy) | quote }}
+              imagePullPolicy: {{ $.Values.images.pullPolicy }}
+              command: ["python", "-m", "app.dataset", "--out", "/data", "--days", "2"]
+              securityContext:
+                {{- toYaml $.Values.containerSecurityContext | nindent 16 }}
+              env:
+                # A read-only user is enough: postgresql://reader:...@host:5432/corridor?sslmode=require
+                - name: DATABASE_URL
+                  valueFrom: {secretKeyRef: {name: {{ include "corridor.secretName" $ }}, key: DATABASE_READ_URL}}
+                {{- include "corridor.clickhouseEnv" $ | nindent 16 }}
+              volumeMounts:
+                - {name: data, mountPath: /data}
+                - {name: tmp, mountPath: /tmp}
+              resources:
+                {{- toYaml .Values.trainingData.resources | nindent 16 }}
+          volumes:
+            - {name: data, persistentVolumeClaim: {claimName: {{ include "corridor.componentName" $ctx }}}}
+            - {name: tmp, emptyDir: {}}
+{{- end }}

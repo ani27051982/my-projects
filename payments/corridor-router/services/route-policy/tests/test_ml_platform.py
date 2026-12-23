@@ -2,6 +2,7 @@
 """FX forecaster, calibration, ONNX Runtime serving, rollout and shared health."""
 
 import json
+from dataclasses import replace
 
 import httpx
 import numpy as np
@@ -147,7 +148,7 @@ def _feast_transport(store: dict):
             store[df["route_id"][0]] = {k: v[0] for k, v in df.items()}
             return httpx.Response(200, json=None)
         ids = body["entities"]["route_id"]
-        names = ["route_id", "success_ewma", "cusum", "state_code", "observations"]
+        names = ["route_id", "success_ewma", "cusum", "state_code", "observations", "updated_at"]
         results = [{"values": ids}] + [
             {"values": [store.get(r, {}).get(n) for r in ids]} for n in names[1:]
         ]
@@ -187,3 +188,55 @@ def test_consumer_config_for_managed_kafka():
     )
     assert sasl["sasl.mechanism"] == "PLAIN" and sasl["sasl.username"] == "$ConnectionString"
     assert consumer_config("k", "g")["group.id"] == "g"
+
+
+class _Health:
+    """Routes that are down since a given time."""
+
+    def __init__(self, **down_since):
+        self.down_since = down_since
+
+    def lookup(self, route_ids):
+        return {
+            r: RouteHealth(r, 50, 0.1, state="down", updated_at=self.down_since[r.split("-")[0]])
+            if r.split("-")[0] in self.down_since
+            else RouteHealth(r)
+            for r in route_ids
+        }
+
+
+def _small_payouts(health, now, ctx, routes, policy, count=300, **kw):
+    return [
+        choose_route(ctx, routes, f"p-{i}", policy, health, clock=lambda: now, **kw)
+        for i in range(count)
+    ]
+
+
+def test_a_down_route_is_probed_by_a_few_small_payouts_after_its_rest(
+    trained, eur_context, eur_routes
+):
+    policy, _, _ = trained
+    small = replace(eur_context, amount=400.0)
+    health = _Health(atlas=1000.0, harbor=1050.0)
+    resting = _small_payouts(health, 1030, small, eur_routes, policy)
+    assert {c.route_id for c in resting} == {"summit-sepa"}
+    rested = _small_payouts(health, 1065, small, eur_routes, policy)
+    probes = [c for c in rested if c.mode == "probe"]
+    assert 10 < len(probes) < 60 and {c.route_id for c in probes} == {"atlas-swift"}
+    assert probes[0].propensities == {"atlas-swift": 1.0} and probes[0].explored
+    both = _small_payouts(health, 1200, small, eur_routes, policy)
+    assert {c.route_id for c in both if c.mode == "probe"} == {"atlas-swift", "harbor-swift"}
+    large = _small_payouts(health, 1200, eur_context, eur_routes, policy)
+    assert all(c.route_id == "summit-sepa" for c in large), "large payouts never test a partner"
+    stopped = _small_payouts(health, 1200, small, eur_routes, policy, kill_switch=True)
+    assert all(c.mode == "kill-switch" for c in stopped)
+
+
+def test_when_every_route_is_down_they_are_all_tried(trained, eur_context, eur_routes):
+    policy, _, _ = trained
+    health = _Health(atlas=1000.0, harbor=1000.0, summit=1000.0)
+    choice = choose_route(
+        eur_context, eur_routes, "p", policy, health, exclude=frozenset({"summit-sepa"})
+    )
+    assert choice.route_id in ("atlas-swift", "harbor-swift") and choice.mode == "bandit"
+    assert choice.dropped == [{"route_id": "summit-sepa", "reason": "already tried"}]

@@ -2,7 +2,7 @@
 # Amazon EKS. Fill the <...> values from `terraform output` in deploy/terraform/aws.
 images:
   registry: <account-id>.dkr.ecr.<region>.amazonaws.com
-  tag: "0.2.0"
+  tag: "0.3.0"
 serviceAccount:
   annotations:
     eks.amazonaws.com/role-arn: <app_role_arn>          # IRSA role: Secrets Manager read
@@ -24,6 +24,8 @@ config:
     trackingUri: http://mlflow.mlops:5000                # artifacts in the S3 bucket from Terraform
 secrets:
   existingSecret: corridor-router-secrets   # synced from Secrets Manager by External Secrets
+gateway:
+  autoscaling: {enabled: true, minReplicas: 2, maxReplicas: 10, targetCPUUtilizationPercentage: 70}
 payoutApi:
   autoscaling: {enabled: true, minReplicas: 3, maxReplicas: 12, targetCPUUtilizationPercentage: 70}
 routePolicy:
@@ -34,17 +36,12 @@ training:
 vllm:
   enabled: false                 # turn on with the GPU node group (g5.xlarge, NVIDIA A10G)
   nodeSelector: {workload: gpu}
-ingress:
+publicRoute:
   enabled: true
-  className: alb
-  host: payouts.<your-domain>
-  annotations:
-    alb.ingress.kubernetes.io/scheme: internet-facing
-    alb.ingress.kubernetes.io/target-type: ip
-    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
-    alb.ingress.kubernetes.io/certificate-arn: <acm_certificate_arn>
-    alb.ingress.kubernetes.io/wafv2-acl-arn: <waf_acl_arn>
-  tls: {enabled: false}          # the ALB terminates TLS with the ACM certificate
+  host: payouts.example.com        # your own domain
+  gatewayClassName: aws-alb      # AWS Load Balancer Controller with Gateway API support
+  annotations: {}                # certificate and WAF go in a LoadBalancerConfiguration resource
+  tls: {enabled: true, secretName: corridor-router-tls}
 networkPolicy:
   ingressFrom:
     - ipBlock: {cidr: 10.20.0.0/16}   # the VPC: the ALB sends traffic straight to pod IPs

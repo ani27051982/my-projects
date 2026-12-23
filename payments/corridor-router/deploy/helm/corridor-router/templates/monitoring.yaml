@@ -1,0 +1,42 @@
+{{/* Author: Animesh Kumar Dubey */}}
+{{- if .Values.monitoring.enabled }}
+# For the Prometheus Operator: what to scrape, and the same alert rules as in Docker Compose.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "corridor.fullname" . }}
+  labels:
+    {{- include "corridor.labels" . | nindent 4 }}
+    {{- with .Values.monitoring.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  {{- .Files.Get "files/alerts.yml" | nindent 2 }}
+{{- range $component, $scrape := dict
+  "gateway" (dict "port" "management" "path" "/actuator/prometheus")
+  "payout-api" (dict "port" "http" "path" "/actuator/prometheus")
+  "route-policy" (dict "port" "http" "path" "/metrics")
+  "outcome-worker" (dict "port" "metrics" "path" "/metrics") }}
+{{- $ctx := dict "root" $ "component" $component }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "corridor.componentName" $ctx }}
+  labels:
+    {{- include "corridor.componentLabels" $ctx | nindent 4 }}
+    {{- with $.Values.monitoring.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "corridor.selectorLabels" $ctx | nindent 6 }}
+  podMetricsEndpoints:
+    - port: {{ $scrape.port }}
+      path: {{ $scrape.path }}
+      relabelings:
+        # The alert rules know the services by these job names.
+        - {targetLabel: job, replacement: {{ $component }}}
+{{- end }}
+{{- end }}

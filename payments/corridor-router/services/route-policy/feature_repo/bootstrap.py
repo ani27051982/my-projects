@@ -18,6 +18,7 @@ SCHEMA = pa.schema(
         ("cusum", pa.float64()),
         ("state_code", pa.int64()),
         ("observations", pa.int64()),
+        ("updated_at", pa.float64()),
         ("event_timestamp", pa.timestamp("us", tz="UTC")),
     ]
 )

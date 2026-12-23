@@ -74,3 +74,56 @@ app.kubernetes.io/component: {{ .component }}
 {{- define "corridor.jwkSetUri" -}}
 {{- default (printf "%s/protocol/openid-connect/certs" (trimSuffix "/" .Values.config.oidc.issuerUri)) .Values.config.oidc.jwkSetUri }}
 {{- end }}
+
+{{- define "corridor.tokenUri" -}}
+{{- default (printf "%s/protocol/openid-connect/token" (trimSuffix "/" .Values.config.oidc.issuerUri)) .Values.config.oidc.tokenUri }}
+{{- end }}
+
+{{/* Kafka settings for the Python workers. Call with the root context. */}}
+{{- define "corridor.kafkaEnv" -}}
+- {name: KAFKA_BOOTSTRAP_SERVERS, value: {{ .Values.config.kafka.bootstrapServers | quote }}}
+- {name: KAFKA_SECURITY_PROTOCOL, value: {{ .Values.config.kafka.securityProtocol | quote }}}
+- {name: KAFKA_SASL_MECHANISM, value: {{ .Values.config.kafka.saslMechanism | quote }}}
+{{- if .Values.config.kafka.saslFromSecret }}
+{{- range $key := list "KAFKA_SASL_USERNAME" "KAFKA_SASL_PASSWORD" }}
+- name: {{ $key }}
+  valueFrom: {secretKeyRef: {name: {{ include "corridor.secretName" $ }}, key: {{ $key }}}}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- define "corridor.otelEnv" -}}
+- {name: OTEL_ENABLED, value: {{ .Values.config.otel.enabled | quote }}}
+- {name: OTEL_LOGS_ENABLED, value: {{ .Values.config.otel.enabled | quote }}}
+{{- if .Values.config.otel.enabled }}
+- {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ .Values.config.otel.endpoint | quote }}}
+{{- end }}
+{{- end }}
+
+{{- define "corridor.redisUrlEnv" -}}
+- name: REDIS_URL
+{{- if .Values.config.redis.fromSecret }}
+  valueFrom: {secretKeyRef: {name: {{ include "corridor.secretName" . }}, key: REDIS_URL}}
+{{- else }}
+  value: {{ .Values.config.redis.url | quote }}
+{{- end }}
+{{- end }}
+
+{{- define "corridor.clickhouseEnv" -}}
+- {name: CLICKHOUSE_URL, value: {{ required "config.clickhouse.url is required" .Values.config.clickhouse.url | quote }}}
+- {name: CLICKHOUSE_USER, value: {{ .Values.config.clickhouse.user | quote }}}
+- {name: CLICKHOUSE_DATABASE, value: {{ .Values.config.clickhouse.database | quote }}}
+- name: CLICKHOUSE_PASSWORD
+  valueFrom: {secretKeyRef: {name: {{ include "corridor.secretName" . }}, key: CLICKHOUSE_PASSWORD}}
+{{- end }}
+
+{{/* The parts every pod has. Call with the root context. */}}
+{{- define "corridor.podDefaults" -}}
+serviceAccountName: {{ include "corridor.serviceAccountName" . }}
+{{- with .Values.imagePullSecrets }}
+imagePullSecrets:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+securityContext:
+  {{- toYaml .Values.podSecurityContext | nindent 2 }}
+{{- end }}

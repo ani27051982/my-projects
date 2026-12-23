@@ -11,8 +11,8 @@ test('the dashboard shows the exam that was just taken', async ({ page }) => {
   await page.getByPlaceholder('password').fill('local-development-only'); // docker-compose.yml
   await page.getByRole('button', { name: 'Log in' }).click();
   await expect(page).not.toHaveURL(/login/);
-  await page.setViewportSize({ width: 1440, height: 1300 });
-  await page.goto(`${grafana}/d/proctoring-and-model?kiosk&from=now-30m&to=now`);
+  await page.setViewportSize({ width: 1440, height: 980 });
+  await page.goto(`${grafana}/d/proctoring-and-model?kiosk&from=now-6m&to=now`);
   const panels = page.locator('section[data-testid^="data-testid Panel header"]');
   await expect(panels.first()).toBeVisible();
   await page.waitForLoadState('networkidle');

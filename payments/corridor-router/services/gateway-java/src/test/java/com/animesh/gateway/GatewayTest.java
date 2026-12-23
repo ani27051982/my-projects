@@ -52,7 +52,7 @@ import reactor.core.publisher.Mono;
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = {
         "spring.cloud.gateway.server.webflux.httpclient.response-timeout=700ms", "gateway.limiter-check=PT0.2S",
         "management.server.port=0", "MAX_CONCURRENT_CALLS=60", "management.logging.export.otlp.enabled=true",
-        "management.tracing.export.enabled=true",
+        "management.tracing.export.enabled=true", "spring.data.redis.timeout=2s",
         "management.opentelemetry.logging.export.schedule-delay=PT0.2S",
         "resilience4j.circuitbreaker.instances.payout-api.wait-duration-in-open-state=60s"})
 @DirtiesContext

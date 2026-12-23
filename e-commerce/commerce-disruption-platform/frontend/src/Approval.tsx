@@ -1,6 +1,6 @@
 // Author: Animesh Kumar Dubey
 import { FormEvent, useState } from "react";
-import { ActionType, ApiError, Decision, DecisionBody } from "./api";
+import { ActionType, ApiError, DecisionBody, recordDecision } from "./api";
 
 export const ACTION_TYPES: { value: ActionType; label: string }[] = [
   { value: "reroute_inventory", label: "Reroute inventory" },
@@ -11,7 +11,12 @@ export const ACTION_TYPES: { value: ActionType; label: string }[] = [
 
 type Props = {
   caseId: string;
-  decide: (caseId: string, body: DecisionBody) => Promise<Decision>;
+  /** The investigation on screen. The service refuses the decision when there is a newer one. */
+  investigationId?: string;
+  /** What the simulation expects each option to cost, to start from. */
+  costs?: Partial<Record<ActionType, number>>;
+  /** Called when the case has changed: decided here, decided by someone else, or investigated again. */
+  onChanged: () => void;
 };
 
 type Problem = { message: string; violations: string[] };
@@ -24,25 +29,32 @@ export function describeFailure(failure: unknown): Problem {
     return plain("You created this case, so another approver has to decide it.");
   }
   if (failure.status === 403) return plain("Your account is not allowed to decide cases. The approver role is required.");
+  if (failure.code === "NEWER_INVESTIGATION_EXISTS") {
+    return plain("A newer investigation has finished. Read its result, which is shown now, and decide again.");
+  }
   if (failure.status === 409) return plain("A decision has already been recorded for this case.");
   if (failure.status === 422) return { message: "The decision does not meet policy:", violations: failure.violations };
   if (failure.status === 400) return plain("The decision was not accepted. Check the fields and retry.");
   return plain(`Could not record the decision (${failure.message}). Please retry.`);
 }
 
-const actionLabel = (value: string) => ACTION_TYPES.find((item) => item.value === value)?.label ?? value.replaceAll("_", " ");
-const amount = (value: number) => value.toLocaleString(undefined, { maximumFractionDigits: 2 });
-
 /** Lets an approver record the human decision on a case, as the checker. */
-export function Approval({ caseId, decide }: Props) {
+export function Approval({ caseId, investigationId, costs = {}, onChanged }: Props) {
+  const first = ACTION_TYPES.find((item) => costs[item.value] !== undefined)?.value ?? "reroute_inventory";
+  const costOf = (action: ActionType) => String(costs[action] ?? "");
   const [decision, setDecision] = useState<DecisionBody["decision"]>("APPROVED");
-  const [actionType, setActionType] = useState<ActionType>("reroute_inventory");
-  const [cost, setCost] = useState("");
+  const [actionType, setActionType] = useState<ActionType>(first);
+  const [cost, setCost] = useState(costOf(first));
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
-  const [recorded, setRecorded] = useState<Decision | null>(null);
+  const [seen, setSeen] = useState(investigationId);
   const approving = decision === "APPROVED";
+  if (seen !== investigationId) {
+    // Newer evidence is on screen, so the action and its cost start from that.
+    setSeen(investigationId);
+    choose(first);
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -51,31 +63,26 @@ export function Approval({ caseId, decide }: Props) {
     const body: DecisionBody = approving
       ? { decision, reason: reason.trim(), actionType, estimatedCost: Number(cost) }
       : { decision, reason: reason.trim() };
+    if (investigationId) body.investigationId = investigationId;
     try {
-      setRecorded(await decide(caseId, body));
+      await recordDecision(caseId, body);
+      onChanged();
     } catch (failure) {
       setProblem(describeFailure(failure));
+      if (failure instanceof ApiError && failure.status === 409) onChanged();
     } finally {
       setBusy(false);
     }
   }
 
-  if (recorded) {
-    return (
-      <section className="form-panel" aria-label="Case decision">
-        <div className="decision-result" role="status">
-          <p className="eyebrow">DECISION RECORDED · POLICY {recorded.policyVersion}</p>
-          <strong>{recorded.decision === "APPROVED" ? "Approved" : "Rejected"}</strong> by {recorded.checkerSubject} · {new Date(recorded.decidedAt).toLocaleString()}
-          {recorded.actionType && <p>{actionLabel(recorded.actionType)} · estimated cost {amount(recorded.estimatedCost ?? 0)}</p>}
-          <p>{recorded.reason}</p>
-        </div>
-      </section>
-    );
+  function choose(action: ActionType) {
+    setActionType(action);
+    setCost(costOf(action));
   }
 
   return (
-    <section className="form-panel" aria-label="Case decision">
-      <form onSubmit={submit}>
+    <div className="form-panel">
+      <form onSubmit={submit} aria-label="Your decision">
         <fieldset>
           <legend>Decision</legend>
           <label className="choice"><input type="radio" name={`decision-${caseId}`} value="APPROVED" checked={approving} onChange={() => setDecision("APPROVED")} /> Approve</label>
@@ -84,7 +91,7 @@ export function Approval({ caseId, decide }: Props) {
         {approving && (
           <>
             <label>Recovery action
-              <select value={actionType} onChange={(e) => setActionType(e.target.value as ActionType)}>
+              <select value={actionType} onChange={(e) => choose(e.target.value as ActionType)}>
                 {ACTION_TYPES.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
               </select>
             </label>
@@ -104,6 +111,6 @@ export function Approval({ caseId, decide }: Props) {
           {problem.violations.length > 0 && <ul className="violations">{problem.violations.map((item) => <li key={item}>{item}</li>)}</ul>}
         </div>
       )}
-    </section>
+    </div>
   );
 }

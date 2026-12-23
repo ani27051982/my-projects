@@ -1,5 +1,6 @@
 # Author: Animesh Kumar Dubey
 # Critical alerts are mailed at once, warnings are grouped for five minutes (alertmanager.yml).
+# A breaker tries again every few seconds, so "open in the last minute" keeps its alert from flickering.
 groups:
   - name: corridor-router
     rules:
@@ -24,13 +25,13 @@ groups:
           summary: "{{ $value }} open payouts do not move"
           action: "Look for errors of the payout saga in the logs."
       - alert: PartnerBreakerOpen
-        expr: max by (name) (resilience4j_circuitbreaker_state{name=~"partner-.*", state="open"}) == 1
+        expr: max by (name) (max_over_time(resilience4j_circuitbreaker_state{name=~"partner-.*", state="open"}[1m])) == 1
         labels: {severity: warning}
         annotations:
           summary: "Payments to {{ $labels.name }} are paused"
           action: "Routing uses other partners meanwhile. Check the partner's status page."
       - alert: PolicyBreakerOpen
-        expr: max(resilience4j_circuitbreaker_state{name="route-policy", state="open"}) == 1
+        expr: max(max_over_time(resilience4j_circuitbreaker_state{name="route-policy", state="open"}[1m])) == 1
         labels: {severity: warning}
         annotations:
           summary: "The routing model is not used; the cheapest healthy route is"

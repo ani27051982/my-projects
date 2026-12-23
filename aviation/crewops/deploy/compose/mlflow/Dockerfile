@@ -3,7 +3,8 @@
 # Runs stored in PostgreSQL, artifacts in MinIO through the S3 API.
 FROM python:3.13-slim
 ARG MLFLOW_VERSION=3.19.0
-RUN pip install --no-cache-dir "mlflow==${MLFLOW_VERSION}" "psycopg2-binary>=2.9" "boto3>=1.35" \
+# SQLAlchemy 2.1 opens postgresql:// URIs with psycopg 3 (the driver the Python services use too), not psycopg2.
+RUN pip install --no-cache-dir "mlflow==${MLFLOW_VERSION}" "psycopg[binary]>=3.2" "boto3>=1.35" \
  && useradd --system --uid 10001 --home-dir /mlflow --create-home mlflow
 USER 10001
 WORKDIR /mlflow

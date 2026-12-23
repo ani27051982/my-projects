@@ -132,7 +132,9 @@ services:
       - postgres_data:/var/lib/postgresql/data
       - ./postgres/init-databases.sh:/docker-entrypoint-initdb.d/10-databases.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d crewops"]
+      # Over TCP: while the image runs its init scripts, a temporary server answers on the socket only, and a
+      # socket check would report healthy just before that server stops and the real one starts.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d crewops"]
       interval: 5s
       timeout: 5s
       retries: 20

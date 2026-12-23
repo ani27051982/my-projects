@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crewops.example/contracts/events/flight.status.v1.json",
+  "title": "Flight status update",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "leg_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tail_no": {
+      "type": "string",
+      "minLength": 1
+    },
+    "flight_no": {
+      "type": "string",
+      "minLength": 1
+    },
+    "origin": {
+      "type": "string",
+      "minLength": 1
+    },
+    "dest": {
+      "type": "string",
+      "minLength": 1
+    },
+    "sched_dep": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "sched_arr": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "est_dep": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "est_arr": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "act_dep": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "act_arr": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "status": {
+      "enum": [
+        "SCHEDULED",
+        "DEPARTED",
+        "ARRIVED",
+        "CANCELLED"
+      ]
+    }
+  },
+  "required": [
+    "event_id",
+    "occurred_at",
+    "leg_id",
+    "tail_no",
+    "origin",
+    "dest",
+    "sched_dep",
+    "sched_arr",
+    "status"
+  ]
+}

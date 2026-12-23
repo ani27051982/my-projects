@@ -1,0 +1,20 @@
+{
+  "name": "legal_two_legs",
+  "rule_set": "part117.json",
+  "history": [],
+  "proposed": [
+    {
+      "dep": "2026-03-02T08:00:00-05:00",
+      "arr": "2026-03-02T10:00:00-05:00"
+    },
+    {
+      "dep": "2026-03-02T11:00:00-05:00",
+      "arr": "2026-03-02T13:00:00-05:00"
+    }
+  ],
+  "expect": {
+    "legal": true,
+    "violations": []
+  },
+  "why": "Report 07:00, 2 segments: limit 14 h, FDP 6 h, flight time 4 h."
+}

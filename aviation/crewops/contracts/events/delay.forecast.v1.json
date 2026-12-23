@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crewops.example/contracts/events/delay.forecast.v1.json",
+  "title": "Delay forecast for a run",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "model_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "baseline": {
+      "type": "boolean"
+    },
+    "forecasts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "leg_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "horizon_min": {
+            "enum": [
+              120,
+              240,
+              360
+            ]
+          },
+          "p10": {
+            "type": "number"
+          },
+          "p50": {
+            "type": "number"
+          },
+          "p90": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "leg_id",
+          "horizon_min",
+          "p10",
+          "p50",
+          "p90"
+        ]
+      }
+    }
+  },
+  "required": [
+    "event_id",
+    "occurred_at",
+    "run_id",
+    "model_version",
+    "forecasts"
+  ]
+}

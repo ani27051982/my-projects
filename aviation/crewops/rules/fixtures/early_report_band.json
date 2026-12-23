@@ -1,0 +1,26 @@
+{
+  "name": "early_report_band",
+  "rule_set": "part117.json",
+  "history": [],
+  "proposed": [
+    {
+      "dep": "2026-03-02T04:30:00-05:00",
+      "arr": "2026-03-02T06:30:00-05:00"
+    },
+    {
+      "dep": "2026-03-02T07:30:00-05:00",
+      "arr": "2026-03-02T09:30:00-05:00"
+    },
+    {
+      "dep": "2026-03-02T10:30:00-05:00",
+      "arr": "2026-03-02T12:45:00-05:00"
+    }
+  ],
+  "expect": {
+    "legal": false,
+    "violations": [
+      "FDP_MAX"
+    ]
+  },
+  "why": "Report 03:30 falls in the 9 h band; FDP 9.25 h."
+}

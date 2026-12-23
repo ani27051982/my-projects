@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crewops.example/contracts/events/notam.parsed.v1.json",
+  "title": "Validated NOTAM restriction",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "notam_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "station": {
+      "type": "string",
+      "minLength": 1
+    },
+    "runway": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "closure_start": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "closure_end": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "capacity_effect": {
+      "enum": [
+        "NONE",
+        "REDUCED",
+        "CLOSED"
+      ]
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "confirmed_by": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "event_id",
+    "occurred_at",
+    "notam_id",
+    "station",
+    "closure_start",
+    "closure_end",
+    "capacity_effect",
+    "confidence"
+  ]
+}

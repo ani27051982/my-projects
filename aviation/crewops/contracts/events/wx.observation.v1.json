@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crewops.example/contracts/events/wx.observation.v1.json",
+  "title": "Weather observation",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "station": {
+      "type": "string",
+      "minLength": 1
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "temp_c": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "wind_kt": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "gust_kt": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "visibility_mi": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "precip_in": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "raw": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "event_id",
+    "occurred_at",
+    "station",
+    "observed_at"
+  ]
+}

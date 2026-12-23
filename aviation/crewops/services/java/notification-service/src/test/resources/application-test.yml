@@ -1,0 +1,16 @@
+# Author: Animesh Kumar Dubey
+crewops:
+  notify:
+    service-token: test-token
+    relay:
+      enabled: false
+    sandbox:
+      fail-crews: C-FAIL
+management:
+  tracing:
+    export:
+      enabled: false
+logging:
+  level:
+    org.apache.kafka: WARN
+    org.mongodb.driver: WARN

@@ -1,0 +1,36 @@
+# Author: Animesh Kumar Dubey
+# Build from services/java (the build needs the parent pom and crewops-common):
+#   docker build -f roster-service/Dockerfile -t crewops/roster-service .
+
+# ---- build stage ----------------------------------------------------------------------------
+FROM maven:3.9-eclipse-temurin-25 AS build
+WORKDIR /src
+COPY pom.xml ./
+COPY crewops-common/pom.xml crewops-common/
+COPY roster-service/pom.xml roster-service/
+COPY crew-ops-api/pom.xml crew-ops-api/
+COPY notification-service/pom.xml notification-service/
+# Resolve dependencies in their own layer so code changes do not re-download them.
+RUN mvn -B -q -pl roster-service -am dependency:go-offline -Djacoco.skip=true || true
+COPY crewops-common/src crewops-common/src
+COPY roster-service/src roster-service/src
+RUN mvn -B -q -pl roster-service -am package -DskipTests -Djacoco.skip=true \
+ && cp roster-service/target/roster-service-*.jar /src/app.jar \
+ && java -Djarmode=tools -jar /src/app.jar extract --layers --launcher --destination /layers
+
+# ---- runtime stage --------------------------------------------------------------------------
+FROM eclipse-temurin:25-jre
+RUN groupadd --system --gid 10001 crewops \
+ && useradd --system --uid 10001 --gid crewops --home-dir /app --shell /usr/sbin/nologin crewops
+WORKDIR /app
+# Spring Boot layers, least to most frequently changed.
+COPY --from=build --chown=10001:10001 /layers/dependencies/ ./
+COPY --from=build --chown=10001:10001 /layers/spring-boot-loader/ ./
+COPY --from=build --chown=10001:10001 /layers/snapshot-dependencies/ ./
+COPY --from=build --chown=10001:10001 /layers/application/ ./
+USER 10001:10001
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError" \
+    PORT=8082
+EXPOSE 8082
+# Kubernetes probes: /actuator/health/liveness and /actuator/health/readiness
+ENTRYPOINT ["java", "org.springframework.boot.loader.launch.JarLauncher"]

@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crewops.example/contracts/events/roster.changed.v1.json",
+  "title": "Committed roster change",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "option_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "scenario_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "roster_version": {
+      "type": "integer"
+    },
+    "crew_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "enum": [
+              "SWAP",
+              "RESERVE",
+              "DEADHEAD",
+              "CANCEL"
+            ]
+          },
+          "pairing_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "crew_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "other_crew_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "other_pairing_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "leg_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "type"
+        ]
+      }
+    },
+    "approved_by": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "event_id",
+    "occurred_at",
+    "option_id",
+    "roster_version",
+    "crew_ids",
+    "changes"
+  ]
+}

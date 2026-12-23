@@ -23,8 +23,8 @@ behaviour, enables the proxy again and checks recovery:
 
 Only the Python standard library is used, and the HTTP helpers of tests/e2e/replay_day.py. Settings:
 GATEWAY_URL, KEYCLOAK_URL, TOXIPROXY_URL, CREWOPS_DEV_PASSWORD, COMPOSE_DIR, CHAOS_ONLY (comma-separated scenario
-names), CHAOS_REPLAY=1 (replay a day first, so the Kafka scenario can approve a real plan), CHAOS_REPORT (JSON
-report path, default chaos-report.json). Exit code 0 when every check passed.
+names), CHAOS_REPLAY=1 (seed the roster and replay a day first, so the Kafka scenario can approve a real plan),
+CHAOS_REPORT (JSON report path, default chaos-report.json). Exit code 0 when every check passed.
 """
 
 # Author: Animesh Kumar Dubey
@@ -198,6 +198,16 @@ class Chaos:
             self.check("setup", "stack, Toxiproxy and sign-in", False, str(error))
             return False
         if os.environ.get("CHAOS_REPLAY") == "1":
+            # The solver plans against the simulated roster, so roster-service has to hold the same one (as in the
+            # end-to-end run); otherwise an approval names crews and pairings it does not know and it answers 400.
+            seeded = compose("exec", "-T", "ingest-service", "crewops", "roster", "seed", check=False)
+            last = (seeded.stdout.strip().splitlines() or [""])[-1]
+            self.check(
+                "setup",
+                "roster-service seeded with the simulated roster",
+                seeded.returncode == 0 and '"seeded"' in last,
+                last[:160] if seeded.returncode == 0 else (seeded.stderr or seeded.stdout)[-200:],
+            )
             result = compose("--profile", "replay", "run", "--rm", "replay-day", check=False)
             self.check("setup", "replay started", result.returncode == 0, (result.stderr or result.stdout)[-200:])
         self.seed_board()

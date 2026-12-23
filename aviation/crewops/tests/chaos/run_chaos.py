@@ -250,7 +250,7 @@ class Chaos:
             def breaker_open() -> Any:
                 degraded()  # keep calls flowing so the breaker sees failures
                 state = self.gateway_breaker("crew-ops-api")
-                return state if state in ("OPEN", "FORCED_OPEN") else None
+                return {"state": state} if state in ("OPEN", "FORCED_OPEN") else None
 
             self.expect(name, "gateway breaker crew-ops-api is OPEN (/actuator/circuitbreakers)", breaker_open, 90)
         finally:
@@ -265,7 +265,7 @@ class Chaos:
         def breaker_closed() -> Any:
             self.gateway.call("GET", "/api/v1/scenarios?limit=5", self.dispatcher)
             state = self.gateway_breaker("crew-ops-api")
-            return state if state == "CLOSED" else None
+            return {"state": state} if state == "CLOSED" else None
 
         self.expect(name, "gateway breaker crew-ops-api is CLOSED again", breaker_closed, 90)
 
@@ -279,7 +279,8 @@ class Chaos:
             sid = urllib.parse.quote(str(item["scenario_id"]))
             status, detail = self.gateway.call("GET", f"/api/v1/scenarios/{sid}", self.dispatcher)
             if status == 200 and isinstance(detail, dict) and detail.get("options"):
-                return detail
+                # The detail keeps the id inside "scenario"; the list item has it at the top.
+                return {**detail, "scenario_id": str(item["scenario_id"])}
         return None
 
     def scenario_kafka(self) -> None:

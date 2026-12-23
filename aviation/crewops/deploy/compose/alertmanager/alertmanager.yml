@@ -1,0 +1,50 @@
+# Author: Animesh Kumar Dubey
+# Alertmanager for Compose: alerts from Prometheus (metrics) and Loki's ruler (logs), grouped per alert and
+# service. "page" alerts go out at once and to both receivers; "warn" alerts wait 5 minutes for company;
+# both repeat every 4 hours while they fire. Mail goes to Mailpit, a local mailbox with a web page at
+# http://localhost:8025 that delivers nothing anywhere. The webhook is a placeholder that only logs what it
+# receives (docker compose logs alert-webhook): point it at Slack, Microsoft Teams, PagerDuty or Opsgenie
+# when real people should be told.
+global:
+  resolve_timeout: 5m
+  smtp_smarthost: mailpit:1025
+  smtp_from: alerts@crewops.local
+  smtp_require_tls: false
+
+route:
+  receiver: ops-mail
+  group_by: [alertname, service, service_name]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: ['severity="page"']
+      receiver: ops-page
+      group_wait: 0s
+      group_interval: 1m
+    - matchers: ['severity="warn"']
+      receiver: ops-mail
+      group_wait: 5m
+    - matchers: ['severity="info"']
+      receiver: ops-mail
+      repeat_interval: 24h
+
+# A breaker that is open because its service is down says nothing new: keep only the ServiceDown alert.
+inhibit_rules:
+  - source_matchers: ['alertname="ServiceDown"']
+    target_matchers: ['alertname="CircuitBreakerOpen"']
+    equal: [service]
+
+receivers:
+  - name: ops-mail
+    email_configs:
+      - to: ops-controllers@crewops.local
+        send_resolved: true
+  - name: ops-page
+    email_configs:
+      - to: duty-officer@crewops.local
+        send_resolved: true
+    webhook_configs:
+      - url: http://alert-webhook:8080/alertmanager
+        send_resolved: true
+        max_alerts: 20

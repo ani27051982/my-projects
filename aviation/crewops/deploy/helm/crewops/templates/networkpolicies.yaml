@@ -1,7 +1,8 @@
 {{- /* Author: Animesh Kumar Dubey */ -}}
 {{- /*
   Default deny for every pod of the release, then only the listed flows:
-  the ingress controller reaches the gateway and the console; the gateway reaches the services it routes to;
+  the Gateway's data plane (or the ingress controller) reaches the api-gateway and the console;
+  the gateway reaches the services it routes to;
   roster-service only takes calls from crew-ops-api; Prometheus may scrape every metrics port.
   Kafka, PostgreSQL, Redis and MongoDB are managed services outside the cluster, so egress stays open.
 */ -}}
@@ -56,6 +57,11 @@ spec:
             matchLabels: {kubernetes.io/metadata.name: {{ $root.Values.networkPolicy.monitoringNamespace }}}
       ports: [{port: http}]
     {{- end }}
+    {{- if $root.Values.mesh.istioAmbient.enabled }}
+    # Istio ambient: ztunnel carries pod-to-pod traffic over HBONE (port 15008); the allow rules above still apply
+    # to the inner connection. Kubelet probes come from the node, rewritten by ztunnel.
+    - ports: [{port: 15008, protocol: TCP}]
+    {{- end }}
 {{- end }}
 {{- end }}
 {{- if .Values.vllm.enabled }}
@@ -76,5 +82,12 @@ spec:
             matchLabels: {{- include "crewops.selector" (dict "root" $root "component" .) | nindent 14 }}
         {{- end }}
       ports: [{port: http}]
+    {{- if include "crewops.inferencePool" $root }}
+    # With an InferencePool the internal Gateway's data plane sends the LLM calls.
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ $root.Values.networkPolicy.ingressControllerNamespace }}}
+      ports: [{port: http}]
+    {{- end }}
 {{- end }}
 {{- end }}

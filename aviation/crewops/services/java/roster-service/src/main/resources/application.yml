@@ -20,6 +20,12 @@ spring:
     password: ${DB_PASSWORD:crewops}
     hikari:
       maximum-pool-size: ${DB_POOL_SIZE:10}
+      # Fail fast when PostgreSQL is unreachable: a request gets 503 after this, never a hang.
+      connection-timeout: ${DB_CONNECT_TIMEOUT_MS:2000}
+      validation-timeout: 1000
+      data-source-properties:
+        connectTimeout: 2
+        socketTimeout: ${DB_SOCKET_TIMEOUT_S:30}
   flyway:
     schemas: roster
     default-schema: roster
@@ -29,6 +35,8 @@ spring:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
+      timeout: ${REDIS_TIMEOUT:500ms}
+      connect-timeout: ${REDIS_CONNECT_TIMEOUT:500ms}
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:9092}
     producer:
@@ -37,6 +45,8 @@ spring:
       acks: all
       properties:
         enable.idempotence: true
+        # The outbox relay must not sit for a minute on a send while Kafka is down.
+        max.block.ms: ${KAFKA_MAX_BLOCK_MS:5000}
     consumer:
       group-id: ${spring.application.name}
       auto-offset-reset: earliest
@@ -50,7 +60,9 @@ spring:
 
 crewops:
   roster:
-    service-token: ${SERVICE_TOKEN:local-dev-token}
+    service-token: ${SERVICE_TOKEN:}
+    # X-Service-Token is for local Compose only; elsewhere crew-ops-api sends a Keycloak service-account JWT.
+    service-token-enabled: ${SERVICE_TOKEN_ENABLED:false}
     duty-ttl: 24h
     as-of: ${ROSTER_AS_OF:}
     outbox:
@@ -67,6 +79,10 @@ management:
     health:
       probes:
         enabled: true
+      # Readiness goes DOWN while PostgreSQL is unreachable, so the pod leaves the load balancer.
+      group:
+        readiness:
+          include: readinessState,db
   tracing:
     sampling:
       probability: ${TRACE_SAMPLING:1.0}
@@ -81,7 +97,26 @@ management:
       export:
         otlp:
           endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+    logging:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:http://localhost:4318/v1/logs}
   logging:
     export:
       otlp:
-        enabled: false
+        enabled: ${OTEL_EXPORT_ENABLED:false}
+
+# Structured JSON logs on stdout (ECS by default; LOG_FORMAT=logstash also works, an empty value gives
+# plain text). trace_id, span_id and correlation_id come from the MDC on every line of a request.
+logging:
+  structured:
+    format:
+      console: ${LOG_FORMAT:ecs}
+    ecs:
+      service:
+        name: ${spring.application.name}
+        environment: ${DEPLOY_ENV:local}
+    json:
+      rename:
+        traceId: trace_id
+        spanId: span_id

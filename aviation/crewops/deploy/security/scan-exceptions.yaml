@@ -1,0 +1,17 @@
+# Author: Animesh Kumar Dubey
+# Vulnerabilities that CI's Grype scan may ignore for a while, each with a reason, an owner and an end date.
+# Grype has no end date for its ignore rules, so check_ignores.py does two things in CI:
+#   1. fails the build when any entry is past its "until" date (fix it or renew it with a new reason), and
+#   2. writes the Grype config (grype.generated.yaml) from the entries that are still valid.
+# Keep entries few and short-lived: 90 days at most. An entry may name a package, which narrows the ignore.
+#
+# Fields: id (CVE or GHSA), reason, owner, until (YYYY-MM-DD), and optionally package (name, version, type),
+# fix_state (fixed, not-fixed, wont-fix, unknown).
+#
+# Example (not active):
+#   - id: CVE-2099-00000
+#     package: {name: example-lib, type: java-archive}
+#     reason: Only reachable through the XML import, which CrewOps never calls; upgrade waits on Spring Boot 4.2.2
+#     owner: Animesh Kumar Dubey
+#     until: 2027-03-31
+ignore: []

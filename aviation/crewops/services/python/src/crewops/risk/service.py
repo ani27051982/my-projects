@@ -9,12 +9,16 @@ from jsonschema import ValidationError
 
 from crewops.common import contracts
 from crewops.common.bus import envelope
+from crewops.common.http_guards import LoadShedder, PriorityRules, shedder_from_env
 from crewops.common.telemetry import Metrics
 from crewops.common.web import base_app
 from crewops.risk.engine import RiskEngine
 from crewops.risk.publisher import RiskPublisher, read_latest
 
 FORECAST_TOPIC = "delay.forecast.v1"
+# Under overload the board reads (cheap, repeatable, cached by clients) go first; a run is NORMAL.
+SHED_RULES = PriorityRules(low=[("GET", r"^/")])
+DEFAULT_MAX_CONCURRENCY = 32
 
 
 class RiskService:
@@ -32,9 +36,13 @@ class RiskService:
                 "clusters": {k: len(v) for k, v in run.clusters.items()}, "elapsed_s": round(run.elapsed_s, 3)}
 
 
-def create_app(engine: RiskEngine, publisher: RiskPublisher, metrics: Metrics | None = None) -> FastAPI:
+def create_app(engine: RiskEngine, publisher: RiskPublisher, metrics: Metrics | None = None,
+               shedder: LoadShedder | None = None) -> FastAPI:
     service = RiskService(engine, publisher)
-    app = base_app("risk-engine", metrics or publisher.metrics, breakers=lambda: publisher.breakers)
+    metrics = metrics or publisher.metrics
+    shedder = shedder or shedder_from_env("risk-engine", DEFAULT_MAX_CONCURRENCY, metrics)
+    app = base_app("risk-engine", metrics, breakers=lambda: publisher.breakers, shedder=shedder,
+                   shed_rules=SHED_RULES)
     app.state.service = service
 
     @app.post("/runs")

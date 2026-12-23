@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import dev.animesh.crewops.ops.domain.ApprovalResult;
+import dev.animesh.crewops.ops.domain.RejectionResult;
 import dev.animesh.crewops.ops.domain.Scenario;
 import dev.animesh.crewops.ops.domain.ScenarioDetail;
 import dev.animesh.crewops.ops.service.ScenarioService;
@@ -31,6 +32,9 @@ public class ScenarioController {
     }
 
     public record ApproveRequest(String optionId) {
+    }
+
+    public record RejectRequest(String reason) {
     }
 
     private final ScenarioService scenarios;
@@ -63,6 +67,14 @@ public class ScenarioController {
                                                   Authentication auth) {
         ApprovalResult result = scenarios.approve(id, body.optionId(), idempotencyKey, auth.getName());
         return ResponseEntity.status(result.outcome().httpStatus()).body(result);
+    }
+
+    /** Rejects every plan of the scenario with a reason; Idempotency-Key is optional (draft 09). */
+    @PostMapping("/scenarios/{id}/reject")
+    public RejectionResult reject(@PathVariable String id, @RequestBody RejectRequest body,
+                                  @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
+                                  Authentication auth) {
+        return scenarios.reject(id, body.reason(), idempotencyKey, auth.getName());
     }
 
     @PostMapping("/scenarios/{id}/resolve")

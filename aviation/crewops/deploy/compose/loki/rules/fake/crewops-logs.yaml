@@ -1,0 +1,21 @@
+# Author: Animesh Kumar Dubey
+# Alerts from log lines (Loki ruler, LogQL). Metric alerts live in prometheus/alerts.yml; both go to Alertmanager.
+groups:
+  - name: crewops-logs
+    rules:
+      # ml-pipeline is a job with no metrics endpoint: the promotion gate's verdict is only in its log.
+      - alert: ModelGateFailed
+        expr: sum by (service_name) (count_over_time({service_name="ml-pipeline"} |~ "(?i)gate failed" [1h])) > 0
+        for: 0m
+        labels: {severity: warn, source: logs}
+        annotations:
+          summary: "The delay model's promotion gate failed; the champion was not replaced"
+          runbook: docs/runbook.md#model-gate-failed
+      # A burst of ERROR lines from one service, whatever the cause.
+      - alert: ErrorLogBurst
+        expr: sum by (service_name) (count_over_time({service_name=~".+"} | detected_level=~"(?i)error|fatal|critical" [5m])) > 50
+        for: 5m
+        labels: {severity: warn, source: logs}
+        annotations:
+          summary: "{{ $labels.service_name }} wrote more than 50 error lines in 5 minutes"
+          runbook: docs/runbook.md#logs

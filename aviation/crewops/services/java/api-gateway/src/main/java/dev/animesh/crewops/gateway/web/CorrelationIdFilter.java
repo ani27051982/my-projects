@@ -58,9 +58,16 @@ public class CorrelationIdFilter implements WebFilter, Ordered {
         }
         HttpStatusCode status = exchange.getResponse().getStatusCode();
         Route route = exchange.getAttribute(ServerWebExchangeUtils.GATEWAY_ROUTE_ATTR);
-        access.info("{} {} status={} route={} ms={} correlation_id={}",
-                exchange.getRequest().getMethod(), exchange.getRequest().getPath().value(),
-                status == null ? "-" : status.value(), route == null ? "-" : route.getId(),
-                (System.nanoTime() - start) / 1_000_000, id);
+        long ms = (System.nanoTime() - start) / 1_000_000;
+        // Key-value pairs become JSON fields in the structured log and attributes in OTLP.
+        access.atInfo().addKeyValue("correlation_id", id)
+                .addKeyValue("http_method", exchange.getRequest().getMethod().name())
+                .addKeyValue("url_path", exchange.getRequest().getPath().value())
+                .addKeyValue("http_status", status == null ? null : status.value())
+                .addKeyValue("route", route == null ? null : route.getId())
+                .addKeyValue("duration_ms", ms)
+                .log("{} {} status={} route={} ms={} correlation_id={}",
+                        exchange.getRequest().getMethod(), exchange.getRequest().getPath().value(),
+                        status == null ? "-" : status.value(), route == null ? "-" : route.getId(), ms, id);
     }
 }

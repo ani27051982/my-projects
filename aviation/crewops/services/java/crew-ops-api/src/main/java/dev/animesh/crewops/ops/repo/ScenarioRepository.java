@@ -56,6 +56,12 @@ public class ScenarioRepository {
                 .query(ScenarioRepository::scenario).optional();
     }
 
+    /** Locks the scenario row until the transaction ends, so two decisions on it run one after the other. */
+    public Optional<Scenario> findForUpdate(String scenarioId) {
+        return jdbc.sql("SELECT * FROM ops.scenario WHERE scenario_id = ? FOR UPDATE").param(scenarioId)
+                .query(ScenarioRepository::scenario).optional();
+    }
+
     public Optional<Scenario> findOpenByCluster(String clusterId) {
         return jdbc.sql("""
                         SELECT * FROM ops.scenario WHERE cluster_id = ? AND status IN ('REQUESTED', 'OPTIONS_READY')

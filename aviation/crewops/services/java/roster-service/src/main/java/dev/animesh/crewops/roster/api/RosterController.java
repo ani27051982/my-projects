@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.context.request.WebRequest;
 
@@ -19,6 +20,7 @@ import dev.animesh.crewops.roster.domain.ApplyRequest;
 import dev.animesh.crewops.roster.domain.ApplyResult;
 import dev.animesh.crewops.roster.domain.CrewViolation;
 import dev.animesh.crewops.roster.domain.DutyTotalsView;
+import dev.animesh.crewops.roster.domain.InvalidChangeException;
 import dev.animesh.crewops.roster.service.DutyTotals;
 import dev.animesh.crewops.roster.service.RosterService;
 
@@ -46,8 +48,16 @@ public class RosterController {
         this.dutyTotals = dutyTotals;
     }
 
+    /**
+     * The option id is the idempotency key of an apply: a repeated option id returns the first result.
+     * An Idempotency-Key header (draft 09) is accepted and must then be that option id.
+     */
     @PostMapping("/rosters/apply")
-    public ResponseEntity<?> apply(@Valid @RequestBody ApplyRequest request) {
+    public ResponseEntity<?> apply(@Valid @RequestBody ApplyRequest request,
+                                   @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey) {
+        if (idempotencyKey != null && !idempotencyKey.equals(request.optionId())) {
+            throw new InvalidChangeException("Idempotency-Key must be the option_id of the change");
+        }
         return switch (roster.apply(request)) {
             case ApplyResult.Applied a -> ResponseEntity.ok(new AppliedBody(true, a.rosterVersion()));
             case ApplyResult.VersionConflict c -> conflict(c);

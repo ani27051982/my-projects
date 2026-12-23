@@ -1,0 +1,32 @@
+{{- /* Author: Animesh Kumar Dubey */ -}}
+{{- /*
+  Istio ambient mode: the pods carry istio.io/dataplane-mode=ambient (services.yaml) and, with strictMtls, the
+  namespace accepts only mutual TLS. The api-gateway and the console stay PERMISSIVE, because the Gateway's data
+  plane (outside the mesh) sends them plain traffic; everything behind them is mTLS only.
+*/ -}}
+{{- if and .Values.mesh.istioAmbient.enabled .Values.mesh.istioAmbient.strictMtls }}
+{{- $root := . }}
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: default
+  labels: {{- include "crewops.labels" (dict "root" . "component" "mesh") | nindent 4 }}
+spec:
+  mtls:
+    mode: STRICT
+{{- range $name, $svc := .Values.services }}
+{{- if and $svc.enabled $svc.allowFromIngress }}
+---
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: {{ include "crewops.name" (dict "root" $root "component" $name) }}
+  labels: {{- include "crewops.labels" (dict "root" $root "component" $name) | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- include "crewops.selector" (dict "root" $root "component" $name) | nindent 6 }}
+  mtls:
+    mode: PERMISSIVE
+{{- end }}
+{{- end }}
+{{- end }}

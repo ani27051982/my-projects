@@ -2,6 +2,7 @@
 crewops:
   roster:
     service-token: test-token
+    service-token-enabled: true
     as-of: 2026-03-02T23:00:00Z
     outbox:
       enabled: false

@@ -14,12 +14,14 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param relay            delivery loop settings
  * @param ackEscalateAfter a SENT message not acknowledged after this long is escalated
  * @param sandbox          sandbox channel settings
+ * @param live             the console's live WebSocket feed
  */
 @ConfigurationProperties("crewops.notify")
 public record NotifyProperties(String serviceToken,
                                @DefaultValue Relay relay,
                                @DefaultValue("30m") Duration ackEscalateAfter,
-                               @DefaultValue Sandbox sandbox) {
+                               @DefaultValue Sandbox sandbox,
+                               @DefaultValue Live live) {
 
     /**
      * @param enabled     run the scheduled loop
@@ -35,6 +37,22 @@ public record NotifyProperties(String serviceToken,
                         @DefaultValue("5s") Duration baseBackoff,
                         @DefaultValue("10m") Duration maxBackoff,
                         @DefaultValue("60s") Duration lease) {
+    }
+
+    /**
+     * @param enabled         consume events for the live feed
+     * @param heartbeat       how often every socket gets {"type":"heartbeat"}
+     * @param allowedOrigins  Origin patterns allowed to open the socket
+     * @param sendTimeLimit   a socket slower than this to take a message is dropped
+     * @param bufferSizeLimit bytes buffered per socket before it is dropped
+     * @param roles           realm roles that may open the feed
+     */
+    public record Live(@DefaultValue("true") boolean enabled,
+                       @DefaultValue("15s") Duration heartbeat,
+                       @DefaultValue("*") List<String> allowedOrigins,
+                       @DefaultValue("5s") Duration sendTimeLimit,
+                       @DefaultValue("524288") int bufferSizeLimit,
+                       @DefaultValue({"controller", "scheduler", "viewer", "rules-owner", "ml-owner"}) List<String> roles) {
     }
 
     /** @param failCrews crews the sandbox channel pretends it cannot reach (for demos and tests) */

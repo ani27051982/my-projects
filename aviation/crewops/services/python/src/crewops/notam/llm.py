@@ -18,6 +18,7 @@ from typing import Any, Protocol
 import httpx
 
 from crewops.common.config import Settings
+from crewops.common.genai import GenAiCall, GenAiTelemetry
 from crewops.common.resilience import (
     Bulkhead,
     BulkheadFullError,
@@ -92,13 +93,17 @@ class LlmClient:
     jitter), then a circuit breaker (counts those same failures), then a bulkhead (caps calls in flight).
     Other 4xx answers fail at once and do not trip the breaker. An open breaker or a full bulkhead raises
     LlmUnavailable, a kind of LlmError, so callers fall back exactly as when the model gives no answer.
+
+    Each call is one OpenTelemetry GenAI span (`chat {model}`) with the request, response and token-usage
+    attributes of the pinned GenAI semantic conventions (crewops.common.genai); a no-op without an SDK.
     """
 
     def __init__(self, base_url: str, model: str, timeout: float = 20.0, retries: int = 2, api_key: str | None = None,
                  transport: httpx.BaseTransport | None = None, backoff: float = 0.5,
                  sleep: Callable[[float], None] = time.sleep, jitter: str = "full",
                  breaker: CircuitBreaker | None = None, bulkhead: Bulkhead | None = None,
-                 metrics: Metrics | None = None, rng: random.Random | None = None) -> None:
+                 metrics: Metrics | None = None, rng: random.Random | None = None,
+                 telemetry: GenAiTelemetry | None = None, provider: str = "vllm") -> None:
         if not base_url:
             raise ValueError("LlmClient needs a base URL such as http://vllm:8000/v1")
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
@@ -113,6 +118,7 @@ class LlmClient:
                                                  failure_on=(TransientLlmError,), metrics=metrics)
         self.bulkhead = bulkhead or Bulkhead("llm", max_concurrent=16, max_wait=timeout, metrics=metrics)
         self.guard = Policy(breaker=self.breaker, bulkhead=self.bulkhead)
+        self.telemetry = telemetry or GenAiTelemetry(provider)
 
     @property
     def breakers(self) -> list[CircuitBreaker]:
@@ -127,8 +133,10 @@ class LlmClient:
             }
         return body
 
-    def _attempt(self, messages: Messages, json_schema: dict[str, Any] | None) -> str:
+    def _attempt(self, messages: Messages, json_schema: dict[str, Any] | None, call: GenAiCall | None = None) -> str:
         """One HTTP call. Raises TransientLlmError for what is worth retrying, LlmError for what is not."""
+        if call is not None:
+            call.attempts += 1
         try:
             response = self.http.post("/chat/completions", json=self.payload(messages, json_schema))
         except httpx.TimeoutException:
@@ -140,17 +148,30 @@ class LlmClient:
         if response.status_code >= 400:
             raise LlmError(f"HTTP {response.status_code}: {response.text[:200]}")
         try:
-            return str(response.json()["choices"][0]["message"]["content"])
+            body = response.json()
+            content = str(body["choices"][0]["message"]["content"])
         except (ValueError, KeyError, IndexError, TypeError):
             raise TransientLlmError("malformed chat-completions answer") from None
+        if call is not None:
+            call.record_usage(body)
+        return content
 
     def complete(self, messages: Messages, json_schema: dict[str, Any] | None = None) -> str:
-        try:
-            return self.retry.call(self.guard.call, self._attempt, messages, json_schema)
-        except TransientLlmError as exc:
-            raise LlmError(f"no answer after {self.retries + 1} attempts ({exc})") from exc
-        except (CircuitOpenError, BulkheadFullError) as exc:
-            raise LlmUnavailable(str(exc)) from exc
+        url = self.http.base_url
+        with self.telemetry.chat(self.model_id, temperature=0, max_tokens=512,
+                                 output_type="json" if json_schema is not None else "text",
+                                 server_address=url.host or None, server_port=url.port) as call:
+            try:
+                return self.retry.call(self.guard.call, self._attempt, messages, json_schema, call)
+            except TransientLlmError as exc:
+                call.error(exc, "timeout" if "timeout" in str(exc) else type(exc).__name__)
+                raise LlmError(f"no answer after {self.retries + 1} attempts ({exc})") from exc
+            except CircuitOpenError as exc:
+                call.error(exc, "circuit_open")
+                raise LlmUnavailable(str(exc)) from exc
+            except BulkheadFullError as exc:
+                call.error(exc, "bulkhead_full")
+                raise LlmUnavailable(str(exc)) from exc
 
     def close(self) -> None:
         self.http.close()
@@ -222,4 +243,4 @@ def make_backend(settings: Settings | None = None, metrics: Metrics | None = Non
                         metrics=metrics)
     return LlmClient(settings.llm_base_url, model, timeout=settings.llm_timeout_s, retries=settings.llm_retries,
                      api_key=os.environ.get("LLM_API_KEY") or None, breaker=breaker, bulkhead=bulkhead,
-                     metrics=metrics)
+                     metrics=metrics, provider=os.environ.get("LLM_PROVIDER", "vllm"))

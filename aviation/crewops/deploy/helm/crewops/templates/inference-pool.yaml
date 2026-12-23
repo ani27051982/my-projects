@@ -1,0 +1,147 @@
+{{- /* Author: Animesh Kumar Dubey */ -}}
+{{- /*
+  vLLM with two or more replicas: an InferencePool (Gateway API Inference Extension v1, GA) picks the replica by
+  queue length and KV-cache use through its endpoint picker (EPP), behind an internal Gateway. The NOTAM and
+  briefing services then call the LLM at vllm.inferencePool.baseUrl. With one replica nothing here is rendered.
+*/ -}}
+{{- if include "crewops.inferencePool" . }}
+{{- $p := .Values.vllm.inferencePool }}
+{{- $vllm := include "crewops.name" (dict "root" . "component" "vllm") }}
+{{- $epp := include "crewops.name" (dict "root" . "component" "vllm-epp") }}
+{{- $c := dict "root" . "component" "vllm-epp" }}
+apiVersion: inference.networking.k8s.io/v1
+kind: InferencePool
+metadata:
+  name: {{ $vllm }}
+  labels: {{- include "crewops.labels" (dict "root" . "component" "vllm") | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- include "crewops.selector" (dict "root" . "component" "vllm") | nindent 6 }}
+  targetPorts:
+    - number: 8000
+  endpointPickerRef:
+    name: {{ $epp }}
+    port:
+      number: {{ $p.endpointPicker.port }}
+    failureMode: {{ $p.endpointPicker.failureMode }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $epp }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+---
+# The endpoint picker watches the pool and its pods.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $epp }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+  - apiGroups: [inference.networking.k8s.io, inference.networking.x-k8s.io]
+    resources: [inferencepools, inferenceobjectives, inferencemodelrewrites]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $epp }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $epp }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ $epp }}, namespace: {{ .Release.Namespace }}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $epp }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+spec:
+  selector: {{- include "crewops.selector" $c | nindent 4 }}
+  ports:
+    - {name: grpc-ext-proc, port: {{ $p.endpointPicker.port }}, targetPort: grpc, appProtocol: http2}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $epp }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {{- include "crewops.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "crewops.labels" $c | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $epp }}
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: epp
+          image: {{ $p.endpointPicker.image }}
+          args:
+            {{- range $p.endpointPicker.args }}
+            - {{ tpl . $ | quote }}
+            {{- end }}
+          ports:
+            - {name: grpc, containerPort: {{ $p.endpointPicker.port }}}
+            - {name: grpc-health, containerPort: 9003}
+          readinessProbe:
+            grpc: {port: 9003, service: inference-extension}
+            periodSeconds: 5
+          livenessProbe:
+            grpc: {port: 9003, service: inference-extension}
+            periodSeconds: 10
+          resources: {{- toYaml $p.endpointPicker.resources | nindent 12 }}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+{{- if $p.createGateway }}
+---
+# Internal only: a ClusterIP-style Gateway for the services' LLM calls (no public listener).
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ .Release.Name }}-llm
+  labels: {{- include "crewops.labels" (dict "root" . "component" "vllm") | nindent 4 }}
+spec:
+  gatewayClassName: {{ $p.gatewayClassName }}
+  listeners:
+    - {name: llm, protocol: HTTP, port: {{ $p.port }}, allowedRoutes: {namespaces: {from: Same}}}
+{{- end }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ .Release.Name }}-llm
+  labels: {{- include "crewops.labels" (dict "root" . "component" "vllm") | nindent 4 }}
+spec:
+  parentRefs:
+    - {name: {{ .Release.Name }}-llm}
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /v1}
+      backendRefs:
+        - {group: inference.networking.k8s.io, kind: InferencePool, name: {{ $vllm }}}
+      timeouts:
+        request: 300s
+{{- if .Values.networkPolicy.enabled }}
+---
+# The endpoint picker is called by the Gateway's data plane only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $epp }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "crewops.selector" $c | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressControllerNamespace }}}
+      ports: [{port: grpc}]
+{{- end }}
+{{- end }}

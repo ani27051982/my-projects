@@ -11,6 +11,14 @@
 #                       Container Toolkit and a model download of about 1 GB from Hugging Face); then set
 #                       LLM_BASE_URL=http://vllm:8000/v1 in .env so the NOTAM and briefing services use it
 #   --profile airflow   the orchestrator: Airflow 3 with the DAGs in orchestration/dags
+#   --profile chaos     failure tests: Toxiproxy between the services and PostgreSQL, Redpanda, Redis, MongoDB and
+#                       an LLM stand-in server. Start it with chaos.env so the services use the proxy addresses:
+#                         export COMPOSE_ENV_FILES=.env,chaos.env && docker compose up -d --wait
+#                       (chaos.env also switches the profile on). See tests/chaos/README.md.
+#
+# Logs, metrics, traces and alerts (always on): services send OTLP logs and traces to the OpenTelemetry Collector,
+# which writes logs to Loki and traces to Jaeger; Prometheus alerts and Loki's log alerts go to Alertmanager, which
+# mails them to Mailpit (http://localhost:8025) and posts them to a placeholder webhook. Grafana: http://localhost:3000.
 #
 # The api-gateway (8080) is the API's only entry; the console's nginx passes the console's own calls to it.
 name: crewops
@@ -18,33 +26,53 @@ name: crewops
 x-restart: &restart
   restart: unless-stopped
 
+# Containers that do not send OTLP logs themselves (data stores, Keycloak, nginx, jobs): Docker writes the Compose
+# service name into every JSON log line, and the collector's filelog receiver forwards only these lines to Loki,
+# so the services that do send OTLP are not stored twice.
+x-file-logs: &file-logs
+  labels: {crewops.logs: file}
+  logging:
+    driver: json-file
+    options: {labels: "com.docker.compose.service,crewops.logs", max-size: 10m, max-file: "3"}
+
 # Settings every Python service reads (services/python/src/crewops/common/config.py).
 x-python-env: &python-env
-  KAFKA_BOOTSTRAP: redpanda:9092
-  REDIS_URL: redis://redis:6379/0
-  POSTGRES_DSN: postgresql://${POSTGRES_USER:-crewops}:${POSTGRES_PASSWORD:-crewops}@postgres:5432/crewops
-  MONGO_URL: mongodb://mongo:27017/crewops
+  KAFKA_BOOTSTRAP: ${DEP_KAFKA:-redpanda:9092}
+  REDIS_URL: redis://${DEP_REDIS_HOST:-redis}:${DEP_REDIS_PORT:-6379}/0
+  POSTGRES_DSN: postgresql://${POSTGRES_USER:-crewops}:${POSTGRES_PASSWORD:-crewops}@${DEP_POSTGRES:-postgres:5432}/crewops
+  MONGO_URL: mongodb://${DEP_MONGO:-mongo:27017}/crewops
   LAKE_URI: /data/lake
   MODEL_URI: ${MODEL_URI:-}
   SHADOW_MODEL_URI: ${SHADOW_MODEL_URI:-}
   LLM_BASE_URL: ${LLM_BASE_URL:-}
   LLM_MODEL: ${LLM_MODEL:-stand-in}
+  LLM_TIMEOUT_S: ${LLM_TIMEOUT_S:-20}
+  LLM_RETRIES: ${LLM_RETRIES:-2}
+  BREAKER_FAILURES: ${PY_BREAKER_FAILURES:-5}
+  BREAKER_RESET_S: ${PY_BREAKER_RESET_S:-30}
   MLFLOW_TRACKING_URI: http://mlflow:5000
   MLFLOW_S3_ENDPOINT_URL: http://minio:9000
   AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-crewops}
   AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-dev-only-minio-password}
+  # Traces and logs over OTLP/HTTP; the services log JSON to stdout as well.
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+  OTEL_LOGS_EXPORTER: otlp
+  OTEL_RESOURCE_ATTRIBUTES: deployment.environment=compose
   OTEL_SERVICE_NAME: "" # set per service below
 
 # One image for every Python service; the command names the service (`crewops serve <name>`).
 x-python: &python
   <<: *restart
   image: ${REGISTRY:-crewops}/crewops-python:${TAG:-local}
-  build:
+  build: &python-build
     context: ../..
     dockerfile: services/python/Dockerfile
+    # otel: the OpenTelemetry SDK, so the services send their logs and traces over OTLP.
+    args: {EXTRAS: "${PYTHON_EXTRAS:-mlops,otel}"}
   volumes: ["lake:/data/lake"]
   depends_on: &python-deps
+    # Only with --profile chaos: the services then reach their stores through Toxiproxy.
+    toxiproxy: {condition: service_started, required: false}
     kafka-topics: {condition: service_completed_successfully}
     network-migrate: {condition: service_completed_successfully}
     lake-init: {condition: service_completed_successfully}
@@ -59,17 +87,28 @@ x-python: &python
 
 # Settings every Java service reads (each module's application.yml).
 x-java-env: &java-env
-  DB_URL: jdbc:postgresql://postgres:5432/crewops
+  DB_URL: jdbc:postgresql://${DEP_POSTGRES:-postgres:5432}/crewops
   DB_USER: ${POSTGRES_USER:-crewops}
   DB_PASSWORD: ${POSTGRES_PASSWORD:-crewops}
-  REDIS_HOST: redis
-  KAFKA_BOOTSTRAP: redpanda:9092
+  REDIS_HOST: ${DEP_REDIS_HOST:-redis}
+  REDIS_PORT: ${DEP_REDIS_PORT:-6379}
+  # Fail fast when Redis is away, so readers fall back (a stale risk board) instead of waiting a minute.
+  SPRING_DATA_REDIS_TIMEOUT: 1s
+  SPRING_DATA_REDIS_CONNECT_TIMEOUT: 1s
+  KAFKA_BOOTSTRAP: ${DEP_KAFKA:-redpanda:9092}
   # The issuer as the browser sees Keycloak (checked in every token) and where this container gets the keys.
   OIDC_ISSUER_URI: http://localhost:8180/realms/crewops
   SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://keycloak:8080/realms/crewops/protocol/openid-connect/certs
+  # Compose only: crew-ops-api calls roster-service with this shared token. In Kubernetes the chart can use
+  # Kubernetes service account tokens as a Keycloak client login instead (workloadIdentity in values.yaml).
   SERVICE_TOKEN: ${SERVICE_TOKEN:-dev-only-service-token}
+  ROSTER_AUTH_MODE: SERVICE_TOKEN     # crew-ops-api sends X-Service-Token (its default is Keycloak client credentials)
+  SERVICE_TOKEN_ENABLED: "true"       # roster-service accepts it (off by default outside Compose)
   OTEL_EXPORT_ENABLED: "true"
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://otel-collector:4318/v1/traces
+  OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://otel-collector:4318/v1/logs
+  OTEL_RESOURCE_ATTRIBUTES: deployment.environment=compose
 
 x-java-health: &java-health
   # The JRE image has bash but no curl or wget.
@@ -82,7 +121,7 @@ x-java-health: &java-health
 services:
   # ---- data stores --------------------------------------------------------------------------
   postgres:
-    <<: *restart
+    <<: [*restart, *file-logs]
     image: postgres:17-alpine
     environment:
       POSTGRES_DB: crewops
@@ -100,6 +139,7 @@ services:
 
   # The network schema (Python-owned part of contracts/database.sql). roster and ops migrate with Flyway.
   network-migrate:
+    <<: *file-logs
     image: postgres:17-alpine
     restart: "no"
     depends_on:
@@ -115,7 +155,7 @@ services:
     entrypoint: ["/bin/sh", "/migrate-network.sh"]
 
   mongo:
-    <<: *restart
+    <<: [*restart, *file-logs]
     image: mongo:8.0
     ports: ["127.0.0.1:27017:27017"]
     volumes: ["mongo_data:/data/db"]
@@ -126,7 +166,7 @@ services:
       retries: 20
 
   redis:
-    <<: *restart
+    <<: [*restart, *file-logs]
     image: redis:7.4-alpine
     command: ["redis-server", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
     ports: ["127.0.0.1:6379:6379"]
@@ -137,7 +177,7 @@ services:
       retries: 20
 
   redpanda:
-    <<: *restart
+    <<: [*restart, *file-logs]
     image: redpandadata/redpanda:v24.3.9
     command:
       - redpanda
@@ -148,8 +188,10 @@ services:
       - --reserve-memory=0M
       - --node-id=0
       - --check=false
-      - --kafka-addr=PLAINTEXT://0.0.0.0:9092,OUTSIDE://0.0.0.0:19092
-      - --advertise-kafka-addr=PLAINTEXT://redpanda:9092,OUTSIDE://localhost:19092
+      # CHAOS is the listener behind Toxiproxy (--profile chaos): it advertises the proxy, so every
+      # connection a client opens after the bootstrap also goes through the proxy.
+      - --kafka-addr=PLAINTEXT://0.0.0.0:9092,OUTSIDE://0.0.0.0:19092,CHAOS://0.0.0.0:29092
+      - --advertise-kafka-addr=PLAINTEXT://redpanda:9092,OUTSIDE://localhost:19092,CHAOS://toxiproxy:29092
     ports: ["127.0.0.1:19092:19092"]
     volumes: ["redpanda_data:/var/lib/redpanda/data"]
     healthcheck:
@@ -160,6 +202,7 @@ services:
 
   # One topic per schema in contracts/events, each with a .dlq twin.
   kafka-topics:
+    <<: *file-logs
     image: redpandadata/redpanda:v24.3.9
     restart: "no"
     depends_on:
@@ -174,7 +217,7 @@ services:
   # S3-compatible storage for MLflow artifacts and lake exports. MinIO's own images left Docker Hub,
   # so this uses Bitnami's archived build of the same server; set MINIO_IMAGE to use another.
   minio:
-    <<: *restart
+    <<: [*restart, *file-logs]
     image: ${MINIO_IMAGE:-bitnamilegacy/minio:2025.7.23}
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-crewops}
@@ -190,6 +233,7 @@ services:
 
   # The shared lake volume belongs to the services' user (10001).
   lake-init:
+    <<: *file-logs
     image: busybox:1.37
     restart: "no"
     volumes: ["lake:/data/lake"]
@@ -198,7 +242,7 @@ services:
   # ---- sign-in --------------------------------------------------------------------------------
   # Keycloak keeps nothing: a new container imports keycloak/crewops-realm.json again.
   keycloak:
-    <<: *restart
+    <<: [*restart, *file-logs]
     image: keycloak/keycloak:26.4
     command: ["start-dev", "--import-realm"]
     environment:
@@ -220,7 +264,7 @@ services:
 
   # ---- ML tracking and observability ---------------------------------------------------------
   mlflow:
-    <<: *restart
+    <<: [*restart, *file-logs]
     build: ./mlflow
     image: ${REGISTRY:-crewops}/crewops-mlflow:${TAG:-local}
     command:
@@ -236,40 +280,123 @@ services:
       postgres: {condition: service_healthy}
       minio: {condition: service_healthy}
 
+  # Traces and logs in; traces to Jaeger, logs to Loki, span metrics to Prometheus. Reads Docker's JSON log files
+  # (read-only) for the containers labelled crewops.logs=file. No health check: the image has no shell or client;
+  # its health endpoint is http://localhost:13133/.
   otel-collector:
     <<: *restart
-    image: otel/opentelemetry-collector-contrib:0.120.0
+    image: otel/opentelemetry-collector-contrib:0.167.0
     command: ["--config=/etc/otelcol/collector.yaml"]
-    volumes: ["./otel/collector.yaml:/etc/otelcol/collector.yaml:ro"]
-    depends_on: [jaeger]
+    user: "0:0" # to read /var/lib/docker/containers, which belongs to root
+    volumes:
+      - ./otel/collector.yaml:/etc/otelcol/collector.yaml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+    ports: ["127.0.0.1:4318:4318", "127.0.0.1:13133:13133"]
+    depends_on:
+      jaeger: {condition: service_started}
+      loki: {condition: service_started}
 
   jaeger:
-    <<: *restart
+    <<: [*restart, *file-logs]
     image: jaegertracing/jaeger:2.5.0
     ports: ["127.0.0.1:16686:16686"]
 
-  prometheus:
+  # Log store: OTLP in at /otlp, LogQL out, and a ruler for log alerts (loki/rules). 7 days kept.
+  loki:
     <<: *restart
+    image: grafana/loki:3.7.11
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ./loki/loki.yaml:/etc/loki/loki.yaml:ro
+      - ./loki/rules:/etc/loki/rules:ro
+      - loki_data:/loki
+    ports: ["127.0.0.1:3100:3100"]
+
+  prometheus:
+    <<: [*restart, *file-logs]
     image: prom/prometheus:v3.2.1
     command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=7d", "--web.enable-lifecycle"]
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
     ports: ["127.0.0.1:9090:9090"]
+    depends_on:
+      alertmanager: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+
+  # Groups, silences and routes alerts by severity: mail to Mailpit, "page" also to the placeholder webhook.
+  alertmanager:
+    <<: [*restart, *file-logs]
+    image: prom/alertmanager:v0.35.1
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager"]
+    volumes:
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_data:/alertmanager
+    ports: ["127.0.0.1:9093:9093"]
+    depends_on:
+      mailpit: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+
+  # A local mailbox: catches every alert mail and shows it at http://localhost:8025. It sends nothing onward.
+  mailpit:
+    <<: [*restart, *file-logs]
+    image: axllent/mailpit:v1.35.1
+    environment:
+      MP_MAX_MESSAGES: "2000"
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+    ports: ["127.0.0.1:8025:8025"]
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+
+  # Placeholder for a chat or paging webhook: it only prints what Alertmanager posts (docker compose logs
+  # alert-webhook). Replace the URL in alertmanager.yml with your real receiver.
+  alert-webhook:
+    <<: [*restart, *file-logs]
+    image: mendhak/http-https-echo:44
+    environment:
+      HTTP_PORT: "8080"
+      HTTPS_PORT: "8443"
+      LOG_IGNORE_PATH: /healthz
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
 
   grafana:
-    <<: *restart
+    <<: [*restart, *file-logs]
     image: grafana/grafana:11.5.2
     environment:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-dev-only-admin-password}
       GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafana_data:/var/lib/grafana
     ports: ["127.0.0.1:3000:3000"]
-    depends_on: [prometheus]
+    depends_on:
+      prometheus: {condition: service_started}
+      loki: {condition: service_started}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
 
   # ---- Python services (one image) -------------------------------------------------------------
   ingest-service:
@@ -310,10 +437,9 @@ services:
 
   # A job: trains the delay models on synthetic data and logs them to MLflow, then exits.
   ml-pipeline:
+    <<: *file-logs
     image: ${REGISTRY:-crewops}/crewops-python:${TAG:-local}
-    build:
-      context: ../..
-      dockerfile: services/python/Dockerfile
+    build: *python-build
     restart: "no"
     entrypoint: ["crewops", "ml", "train", "--data", "synthetic"]
     environment: {<<: *python-env, OTEL_SERVICE_NAME: ml-pipeline}
@@ -329,6 +455,7 @@ services:
     build: {context: ../../services/java, dockerfile: roster-service/Dockerfile}
     environment: {<<: *java-env}
     depends_on: &java-deps
+      toxiproxy: {condition: service_started, required: false}
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
       kafka-topics: {condition: service_completed_successfully}
@@ -348,8 +475,9 @@ services:
     <<: *restart
     image: ${REGISTRY:-crewops}/notification-service:${TAG:-local}
     build: {context: ../../services/java, dockerfile: notification-service/Dockerfile}
-    environment: {<<: *java-env, MONGO_URI: "mongodb://mongo:27017/crewops"}
+    environment: {<<: *java-env, MONGO_URI: "mongodb://${DEP_MONGO:-mongo:27017}/crewops"}
     depends_on:
+      toxiproxy: {condition: service_started, required: false}
       mongo: {condition: service_healthy}
       kafka-topics: {condition: service_completed_successfully}
     healthcheck: *java-health
@@ -360,7 +488,8 @@ services:
     image: ${REGISTRY:-crewops}/api-gateway:${TAG:-local}
     build: {context: ../../services/java, dockerfile: api-gateway/Dockerfile}
     environment:
-      REDIS_HOST: redis
+      REDIS_HOST: ${DEP_REDIS_HOST:-redis}
+      REDIS_PORT: ${DEP_REDIS_PORT:-6379}
       OIDC_ISSUER_URI: http://localhost:8180/realms/crewops
       OIDC_JWK_SET_URI: http://keycloak:8080/realms/crewops/protocol/openid-connect/certs
       CREW_OPS_API_URI: http://crew-ops-api:8081
@@ -370,16 +499,32 @@ services:
       BRIEFING_SERVICE_URI: http://briefing-service:8095
       NOTIFICATION_SERVICE_URI: http://notification-service:8083
       OTEL_EXPORT_ENABLED: "true"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://otel-collector:4318/v1/traces
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://otel-collector:4318/v1/logs
+      OTEL_RESOURCE_ATTRIBUTES: deployment.environment=compose
+      # Rate limits per user and breaker settings; the load and chaos runs change them in .env / chaos.env.
+      RATE_API_REPLENISH: ${RATE_API_REPLENISH:-20}
+      RATE_API_BURST: ${RATE_API_BURST:-40}
+      RATE_FORECAST_REPLENISH: ${RATE_FORECAST_REPLENISH:-10}
+      RATE_FORECAST_BURST: ${RATE_FORECAST_BURST:-20}
+      RATE_NOTAMS_REPLENISH: ${RATE_NOTAMS_REPLENISH:-10}
+      RATE_NOTAMS_BURST: ${RATE_NOTAMS_BURST:-20}
+      RETRY_ATTEMPTS: ${RETRY_ATTEMPTS:-2}
+      GATEWAY_RESPONSE_TIMEOUT: ${GATEWAY_RESPONSE_TIMEOUT:-5s}
+      BREAKER_WINDOW: ${BREAKER_WINDOW:-20}
+      BREAKER_MIN_CALLS: ${BREAKER_MIN_CALLS:-10}
+      BREAKER_WAIT_OPEN: ${BREAKER_WAIT_OPEN:-10s}
     ports: ["127.0.0.1:8080:8080"]
     depends_on:
+      toxiproxy: {condition: service_started, required: false}
       redis: {condition: service_healthy}
       keycloak: {condition: service_healthy}
       crew-ops-api: {condition: service_healthy}
     healthcheck: *java-health
 
   ops-console:
-    <<: *restart
+    <<: [*restart, *file-logs]
     image: ${REGISTRY:-crewops}/ops-console:${TAG:-local}
     build: ../../frontend
     environment:
@@ -418,11 +563,48 @@ services:
       REPLAY_DAY: ${REPLAY_DAY:-0}
       STORM_HUB: ${STORM_HUB:-ORD}
 
+  # ---- profile: chaos (failure tests) --------------------------------------------------------------
+  # Toxiproxy sits between the services and PostgreSQL, Redpanda, Redis, MongoDB and the LLM; tests/chaos cuts
+  # one link at a time through its API on http://localhost:8474. The services use the proxy addresses only
+  # when started with chaos.env (DEP_* and LLM_BASE_URL point here). Toxiproxy's image is on GHCR only. No health
+  # check: the image is built from scratch (no shell or client); it loads the proxies before it listens.
+  toxiproxy:
+    profiles: ["chaos"]
+    <<: [*restart, *file-logs]
+    image: ${TOXIPROXY_IMAGE:-ghcr.io/shopify/toxiproxy:2.13.0}
+    command: ["-host=0.0.0.0", "-config=/config/toxiproxy.json"]
+    volumes: ["./toxiproxy/toxiproxy.json:/config/toxiproxy.json:ro"]
+    ports: ["127.0.0.1:8474:8474"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      mongo: {condition: service_healthy}
+      redpanda: {condition: service_healthy}
+      llm-standin: {condition: service_healthy}
+
+  # An OpenAI-compatible chat-completions server that answers with the NOTAM and briefing stand-in rules, so the
+  # NOTAM service takes its real HTTP path (timeouts, retries, breaker) and the chaos test can cut it.
+  llm-standin:
+    profiles: ["chaos"]
+    <<: *restart
+    image: ${REGISTRY:-crewops}/crewops-python:${TAG:-local}
+    build: *python-build
+    entrypoint: ["python", "/chaos/llm_standin_server.py"]
+    environment:
+      PORT: "8000"
+      OTEL_SERVICE_NAME: llm-standin
+    volumes: ["../../tests/chaos:/chaos:ro"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
   # ---- profile: gpu -------------------------------------------------------------------------
   # Needs an NVIDIA GPU and the NVIDIA Container Toolkit; downloads the model from Hugging Face on first start.
   vllm:
     profiles: ["gpu"]
-    <<: *restart
+    <<: [*restart, *file-logs]
     image: vllm/vllm-openai:v0.10.1
     command: ["--model", "Qwen/Qwen2.5-0.5B-Instruct", "--served-model-name", "Qwen/Qwen2.5-0.5B-Instruct", "--max-model-len", "8192", "--gpu-memory-utilization", "0.85"]
     environment:
@@ -447,7 +629,7 @@ services:
   # ---- profile: airflow (orchestrator) -------------------------------------------------------
   orchestrator:
     profiles: ["airflow"]
-    <<: *restart
+    <<: [*restart, *file-logs]
     image: apache/airflow:3.0.2-python3.12
     command: ["standalone"]
     environment:
@@ -463,6 +645,8 @@ services:
       postgres: {condition: service_healthy}
 
 volumes:
+  loki_data:
+  alertmanager_data:
   postgres_data:
   mongo_data:
   redpanda_data:

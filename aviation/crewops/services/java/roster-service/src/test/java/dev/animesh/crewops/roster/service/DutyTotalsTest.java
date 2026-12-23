@@ -22,7 +22,7 @@ class DutyTotalsTest {
         RosterRepository repo = mock(RosterRepository.class);
         when(repo.crewExists("C1")).thenThrow(new IllegalStateException("db gone"));
         var totals = new DutyTotals(repo, mock(DutyBuilder.class), mock(RuleSetProvider.class),
-                mock(StringRedisTemplate.class), new RosterProperties("t", Duration.ofHours(24), null,
+                mock(StringRedisTemplate.class), new RosterProperties("t", false, Duration.ofHours(24), null,
                 new RosterProperties.Outbox(true, 1, Duration.ofSeconds(1))), Clock.systemUTC());
 
         assertThatCode(() -> totals.refreshQuietly(List.of("C1"))).doesNotThrowAnyException();

@@ -2,7 +2,8 @@
 # Author: Animesh Kumar Dubey
 # Installs the chart in the current kind cluster with values-kind.yaml and checks that it works: every pod
 # ready, helm test (the gateway is ready and refuses a call without a token), the gateway's health through a
-# port-forward, and the network policy that keeps roster-service away from everything but crew-ops-api.
+# port-forward, the network policy that keeps roster-service away from everything but crew-ops-api, the
+# Gateway API routes, and the logs path (a log line sent to the release's collector is found in its Loki).
 # The images api-gateway:ci, crew-ops-api:ci, roster-service:ci, notification-service:ci and
 # ops-console:ci must already be loaded into the cluster (kind load docker-image ...).
 set -euo pipefail
@@ -12,6 +13,11 @@ RELEASE=crewops
 k() { kubectl --namespace "$NS" "$@"; }
 show_state() { k get pods,svc,events --sort-by=.lastTimestamp | tail -60; k logs --tail=40 --prefix -l app.kubernetes.io/instance="$RELEASE" || true; }
 trap show_state ERR
+
+# Gateway API CRDs (standard channel) so the Gateway and HTTPRoutes can be applied; no controller is installed.
+GATEWAY_API_VERSION="${GATEWAY_API_VERSION:-v1.5.0}"
+kubectl apply --server-side -f "https://github.com/kubernetes-sigs/gateway-api/releases/download/$GATEWAY_API_VERSION/standard-install.yaml"
+kubectl wait --for=condition=Established crd/httproutes.gateway.networking.k8s.io crd/gateways.gateway.networking.k8s.io --timeout=60s
 
 kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
 # Throwaway credentials for the in-release data stores. CI only.
@@ -53,4 +59,30 @@ if k run "probe-$RANDOM" --rm -i --quiet --restart=Never --image=busybox:1.37 --
   echo "roster-service answered a stranger; the network policy should refuse it" >&2
   exit 1
 fi
+
+echo "The Gateway API routes exist"
+k get gateway "$RELEASE"
+k get httproute "$RELEASE-api-gateway" "$RELEASE-ops-console" -o name
+
+echo "A log line sent to the collector is found in Loki"
+k port-forward "svc/$RELEASE-otel-collector" 14318:4318 >/tmp/pf-collector.log 2>&1 &
+pf_collector=$!
+k port-forward "svc/$RELEASE-loki" 13100:3100 >/tmp/pf-loki.log 2>&1 &
+pf_loki=$!
+trap 'kill $pf $pf_collector $pf_loki 2>/dev/null || true' EXIT
+for _ in $(seq 1 30); do
+  curl -fs http://127.0.0.1:13100/ready | grep -q ready && break
+  sleep 3
+done
+marker="kind-smoke-$RANDOM$RANDOM"
+now=$(date +%s%N)
+curl -fs -X POST http://127.0.0.1:14318/v1/logs -H 'Content-Type: application/json' -d "{\"resourceLogs\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"kind-smoke\"}}]},\"scopeLogs\":[{\"logRecords\":[{\"timeUnixNano\":\"$now\",\"severityText\":\"INFO\",\"body\":{\"stringValue\":\"$marker\"}}]}]}]}"
+found=""
+for _ in $(seq 1 20); do
+  if curl -fsG http://127.0.0.1:13100/loki/api/v1/query_range --data-urlencode "query={service_name=\"kind-smoke\"} |= \"$marker\"" \
+    | grep -q "$marker"; then found=yes; break; fi
+  sleep 3
+done
+[ -n "$found" ] || { echo "the log line did not reach Loki" >&2; exit 1; }
+echo "Loki has the line $marker"
 echo "The chart works in kind."

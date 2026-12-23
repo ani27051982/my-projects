@@ -22,13 +22,19 @@ serviceAccount:
   annotations:
     iam.gke.io/gcp-service-account: crewops-workload@crewops-example.iam.gserviceaccount.com
 
-ingress:
-  className: gce
+# Gateway API through the GKE Gateway controller (global external Application Load Balancer), a reserved
+# static IP and a Google-managed certificate (Certificate Manager map, see docs/cloud-gcp.md).
+gatewayApi:
+  enabled: true
+  gatewayClassName: gke-l7-global-external-managed
   host: crewops.example.com
-  tls: {enabled: false}   # Google-managed certificate through the ManagedCertificate below
+  addresses:
+    - {type: NamedAddress, value: crewops-ip}
   annotations:
-    networking.gke.io/managed-certificates: crewops-cert
-    kubernetes.io/ingress.global-static-ip-name: crewops-ip
+    networking.gke.io/certmap: crewops-certmap
+  tls:
+    enabled: true
+    secretName: ""   # the certificate map on the Gateway serves the certificate
 
 networkPolicy:
   ingressControllerNamespace: kube-system   # GCLB health checks and traffic reach pods through NEGs

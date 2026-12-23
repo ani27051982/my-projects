@@ -1,10 +1,13 @@
 // Author: Animesh Kumar Dubey
 package dev.animesh.crewops.ops.client;
 
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
+
+import org.slf4j.MDC;
 
 import io.github.resilience4j.bulkhead.Bulkhead;
 import io.github.resilience4j.bulkhead.BulkheadFullException;
@@ -12,6 +15,7 @@ import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.timelimiter.TimeLimiter;
+import io.micrometer.context.ContextSnapshotFactory;
 
 import dev.animesh.crewops.ops.domain.DegradedException;
 import dev.animesh.crewops.ops.domain.UpstreamException;
@@ -29,6 +33,8 @@ import dev.animesh.crewops.ops.domain.UpstreamException;
  * </ul>
  */
 public class ResilientRosterGateway implements RosterGateway {
+
+    private static final ContextSnapshotFactory SNAPSHOTS = ContextSnapshotFactory.builder().build();
 
     private final RosterGateway delegate;
     private final CircuitBreaker breaker;
@@ -60,7 +66,7 @@ public class ResilientRosterGateway implements RosterGateway {
 
     private <T> T call(Supplier<T> supplier, boolean retryable) {
         Callable<T> timed = () -> timeLimiter.executeFutureSupplier(
-                () -> executor.submit(() -> bulkhead.executeSupplier(supplier)));
+                () -> executor.submit(inThisContext(() -> bulkhead.executeSupplier(supplier))));
         Callable<T> guarded = CircuitBreaker.decorateCallable(breaker, timed);
         if (retryable) {
             guarded = Retry.decorateCallable(retry, guarded);
@@ -81,5 +87,30 @@ public class ResilientRosterGateway implements RosterGateway {
         } catch (Exception e) {
             throw new UpstreamException("roster-service call failed", e);
         }
+    }
+
+    /**
+     * The call runs on another thread: carry the trace (current observation) and the logging MDC
+     * (trace_id, correlation_id) over, so roster-service's span joins the request's trace and the
+     * correlation id is sent on.
+     */
+    private static <T> Callable<T> inThisContext(Callable<T> task) {
+        Callable<T> traced = SNAPSHOTS.captureAll().wrap(task);
+        Map<String, String> mdc = MDC.getCopyOfContextMap();
+        return () -> {
+            Map<String, String> before = MDC.getCopyOfContextMap();
+            if (mdc != null) {
+                MDC.setContextMap(mdc);
+            }
+            try {
+                return traced.call();
+            } finally {
+                if (before == null) {
+                    MDC.clear();
+                } else {
+                    MDC.setContextMap(before);
+                }
+            }
+        };
     }
 }

@@ -4,20 +4,30 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import Body, FastAPI, HTTPException
+from fastapi import Body, FastAPI, Header, HTTPException
+from fastapi.responses import JSONResponse
 from jsonschema import ValidationError
 
 from crewops.common.bus import envelope
+from crewops.common.http_guards import LoadShedder, PriorityRules, shedder_from_env
+from crewops.common.idempotency import IdempotencyStore, respond
 from crewops.common.web import base_app
 from crewops.solver.worker import SolveWorker
 
+# A recovery solve request is never shed; health and metrics are exempt anyway; every read is LOW.
+SHED_RULES = PriorityRules(critical=[("POST", r"^/solve$")], low=[("GET", r"^/")])
+DEFAULT_MAX_CONCURRENCY = 16
 
-def create_app(worker: SolveWorker) -> FastAPI:
-    app = base_app("recovery-solver", worker.metrics, breakers=lambda: worker.breakers)
-    app.state.worker = worker
 
-    @app.post("/solve")
-    def solve(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+def create_app(worker: SolveWorker, shedder: LoadShedder | None = None,
+               idempotency: IdempotencyStore | None = None) -> FastAPI:
+    shedder = shedder or shedder_from_env("recovery-solver", DEFAULT_MAX_CONCURRENCY, worker.metrics)
+    idempotency = idempotency or IdempotencyStore("recovery-solver", worker.redis, metrics=worker.metrics)
+    app = base_app("recovery-solver", worker.metrics, breakers=lambda: [*worker.breakers, idempotency.redis],
+                   shedder=shedder, shed_rules=SHED_RULES)
+    app.state.worker, app.state.idempotency = worker, idempotency
+
+    def run(body: dict[str, Any]) -> dict[str, Any]:
         try:
             out = worker.handle(envelope(body))
         except ValidationError as exc:
@@ -25,6 +35,12 @@ def create_app(worker: SolveWorker) -> FastAPI:
         if out is None:
             return {"skipped": True, "reason": "duplicate or another solve holds the cluster lock"}
         return out
+
+    @app.post("/solve")
+    def solve(body: dict[str, Any] = Body(...),
+              idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")) -> JSONResponse:
+        """recovery.requested.v1 body. With an Idempotency-Key, a repeated request gets the first answer back."""
+        return respond(idempotency, idempotency_key, body, lambda: run(body))
 
     return app
 

@@ -146,13 +146,18 @@ CREATE TABLE ops.recovery_option (
 CREATE TABLE ops.decision (
   decision_id     TEXT PRIMARY KEY,
   scenario_id     TEXT NOT NULL REFERENCES ops.scenario(scenario_id),
-  option_id       TEXT NOT NULL REFERENCES ops.recovery_option(option_id),
+  option_id       TEXT REFERENCES ops.recovery_option(option_id),  -- NULL when every plan was rejected
   decided_by      TEXT NOT NULL,
   decided_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   idempotency_key TEXT NOT NULL UNIQUE,
-  outcome         TEXT NOT NULL,  -- APPLIED | REJECTED_GUARD | REJECTED_VERSION
-  detail          JSONB
+  outcome         TEXT NOT NULL,  -- APPLIED | REJECTED_GUARD | REJECTED_VERSION | REJECTED
+  detail          JSONB,
+  reason          TEXT,           -- the controller's reason for REJECTED
+  CONSTRAINT decision_option_or_reason
+    CHECK ((outcome = 'REJECTED' AND option_id IS NULL AND reason IS NOT NULL)
+        OR (outcome <> 'REJECTED' AND option_id IS NOT NULL))
 );
+CREATE INDEX decision_scenario ON ops.decision (scenario_id);
 CREATE TABLE ops.audit_event (
   id        BIGSERIAL PRIMARY KEY,
   at        TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -163,6 +168,17 @@ CREATE TABLE ops.audit_event (
   prev_hash TEXT NOT NULL,
   hash      TEXT NOT NULL
 );
+-- Transactional outbox of crew-ops-api (Flyway V2): recovery.requested.v1 and rules.changed.v1 are written
+-- in the same transaction as the scenario or approval and published by OpsOutboxRelay.
+CREATE TABLE ops.outbox_event (
+  id         BIGSERIAL PRIMARY KEY,
+  topic      TEXT NOT NULL,
+  msg_key    TEXT NOT NULL,
+  payload    TEXT NOT NULL,   -- kept byte-for-byte as EventJson wrote it
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  sent_at    TIMESTAMPTZ
+);
+CREATE INDEX outbox_unsent ON ops.outbox_event (id) WHERE sent_at IS NULL;
 CREATE TABLE ops.change_request (
   request_id   TEXT PRIMARY KEY,
   kind         TEXT NOT NULL,    -- RULE_SET | MODEL_PROMOTION

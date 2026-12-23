@@ -22,17 +22,21 @@ serviceAccount:
   # EKS Pod Identity associates the IAM role with this service account (see terraform); no annotation needed.
   annotations: {}
 
-ingress:
-  className: alb
+# Gateway API through the AWS Load Balancer Controller (GA Gateway API support; controllerName gateway.k8s.aws/alb).
+# The platform creates the GatewayClass "aws-alb" and a LoadBalancerConfiguration "crewops-alb" (internet-facing,
+# the ACM certificate and the WAF web ACL, see docs/cloud-aws.md). Envoy Gateway behind an NLB is the alternative.
+gatewayApi:
+  enabled: true
+  gatewayClassName: aws-alb
   host: crewops.example.com
-  tls: {enabled: false}   # TLS ends at the ALB with an ACM certificate
-  annotations:
-    alb.ingress.kubernetes.io/scheme: internet-facing
-    alb.ingress.kubernetes.io/target-type: ip
-    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
-    alb.ingress.kubernetes.io/ssl-redirect: "443"
-    alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:us-east-1:111111111111:certificate/placeholder
-    alb.ingress.kubernetes.io/wafv2-acl-arn: arn:aws:wafv2:us-east-1:111111111111:regional/webacl/crewops/placeholder
+  tls:
+    enabled: true
+    secretName: ""   # TLS ends at the ALB with the ACM certificate the controller finds for the host
+  infrastructure:
+    parametersRef:
+      group: gateway.k8s.aws
+      kind: LoadBalancerConfiguration
+      name: crewops-alb
 
 networkPolicy:
   ingressControllerNamespace: kube-system   # the AWS Load Balancer Controller targets pod IPs

@@ -14,45 +14,58 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
 /** A programmable roster-service on a random local port: each path answers with a scripted reply. */
-final class RosterStandIn implements AutoCloseable {
+public final class RosterStandIn implements AutoCloseable {
 
-    record Reply(int status, String body, long delayMs) {
-        static Reply ok(String body) {
+    public record Reply(int status, String body, long delayMs) {
+        public static Reply ok(String body) {
             return new Reply(200, body, 0);
         }
 
-        static Reply status(int status) {
+        public static Reply status(int status) {
             return new Reply(status, "{}", 0);
         }
     }
 
+    /** One request as the stand-in saw it. */
+    public record Seen(String path, com.sun.net.httpserver.Headers headers, String body) {
+        String header(String name) {
+            return headers.getFirst(name);
+        }
+    }
+
+    public final java.util.List<Seen> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final HttpServer server;
     private final Map<String, IntFunction<Reply>> script = new ConcurrentHashMap<>();
     private final Map<String, AtomicInteger> hits = new ConcurrentHashMap<>();
 
-    RosterStandIn() throws IOException {
+    public RosterStandIn() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         server.createContext("/", this::handle);
         server.start();
     }
 
-    String url() {
+    public int port() {
+        return server.getAddress().getPort();
+    }
+
+    public String url() {
         return "http://127.0.0.1:" + server.getAddress().getPort();
     }
 
     /** The reply for the n-th call (1-based) to the path. */
-    void on(String path, IntFunction<Reply> reply) {
+    public void on(String path, IntFunction<Reply> reply) {
         script.put(path, reply);
     }
 
-    int hits(String path) {
+    public int hits(String path) {
         return hits.getOrDefault(path, new AtomicInteger()).get();
     }
 
     private void handle(HttpExchange ex) throws IOException {
         String path = ex.getRequestURI().getPath();
-        ex.getRequestBody().readAllBytes();
+        String requestBody = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+        seen.add(new Seen(path, ex.getRequestHeaders(), requestBody));
         int n = hits.computeIfAbsent(path, k -> new AtomicInteger()).incrementAndGet();
         Reply reply = script.getOrDefault(path, i -> Reply.status(404)).apply(n);
         if (reply.delayMs() > 0) {

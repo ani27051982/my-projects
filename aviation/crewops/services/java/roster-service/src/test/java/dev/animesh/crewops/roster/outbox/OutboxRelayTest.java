@@ -36,7 +36,7 @@ class OutboxRelayTest {
     private OutboxRelay relay(boolean enabled) {
         PlatformTransactionManager ptm = mock(PlatformTransactionManager.class);
         when(ptm.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
-        var props = new RosterProperties("t", Duration.ofHours(24), null,
+        var props = new RosterProperties("t", false, Duration.ofHours(24), null,
                 new RosterProperties.Outbox(enabled, 10, Duration.ofMillis(200)));
         return new OutboxRelay(repo, kafka, new TransactionTemplate(ptm), props, meters);
     }

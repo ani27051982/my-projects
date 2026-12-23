@@ -1,0 +1,47 @@
+{{- /* Author: Animesh Kumar Dubey */ -}}
+{{- /*
+  Chaos Mesh experiments for test clusters (chaosMesh.enabled, off by default). Chaos Mesh 2.8 supports
+  Kubernetes 1.35 to 1.37 and must be installed first. Each experiment targets one component of this release.
+*/ -}}
+{{- if .Values.chaosMesh.enabled }}
+{{- $root := . }}
+{{- range .Values.chaosMesh.experiments }}
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: {{ .kind }}
+metadata:
+  name: {{ printf "%s-%s" $root.Release.Name .name | trunc 63 | trimSuffix "-" }}
+  labels: {{- include "crewops.labels" (dict "root" $root "component" "chaos") | nindent 4 }}
+spec:
+  action: {{ .action }}
+  mode: {{ .mode | default "one" }}
+  {{- with .value }}
+  value: {{ . | quote }}
+  {{- end }}
+  selector:
+    namespaces: [{{ $root.Release.Namespace }}]
+    labelSelectors: {{- include "crewops.selector" (dict "root" $root "component" .component) | nindent 6 }}
+  {{- if eq .kind "NetworkChaos" }}
+  direction: {{ .direction | default "to" }}
+  {{- if eq .action "partition" }}
+  externalTargets: {{- toYaml (.externalTargets | default (list $root.Values.config.postgresHost)) | nindent 4 }}
+  {{- else if .externalTargets }}
+  externalTargets: {{- toYaml .externalTargets | nindent 4 }}
+  {{- end }}
+  {{- if eq .action "delay" }}
+  delay:
+    latency: {{ .latency | default "1s" | quote }}
+    jitter: {{ .jitter | default "0ms" | quote }}
+    correlation: "0"
+  {{- end }}
+  {{- if eq .action "loss" }}
+  loss:
+    loss: {{ .loss | default "50" | quote }}
+    correlation: "0"
+  {{- end }}
+  {{- end }}
+  {{- with .duration }}
+  duration: {{ . | quote }}
+  {{- end }}
+{{- end }}
+{{- end }}

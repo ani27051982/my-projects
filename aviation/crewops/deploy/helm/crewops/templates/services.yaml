@@ -13,6 +13,7 @@
 {{- $gpu := dig "enabled" false ($svc.gpu | default dict) }}
 {{- $useKeda := and $root.Values.keda.enabled (hasKey $svc "keda") }}
 {{- $image := $svc.image | default $root.Values.pythonImage }}
+{{- $wi := and $root.Values.workloadIdentity.enabled (eq $name "crew-ops-api") }}
 {{- if $gpu }}
 {{- $tag := printf "%s%s" ($svc.gpu.image.tag | default $root.Values.global.imageTag | default $root.Chart.AppVersion) $svc.gpu.tagSuffix }}
 {{- $image = dict "repository" $svc.gpu.image.repository "tag" $tag }}
@@ -50,10 +51,13 @@ spec:
         {{- with $root.Values.serviceAccount.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
+        {{- if $root.Values.mesh.istioAmbient.enabled }}
+        istio.io/dataplane-mode: ambient
+        {{- end }}
       annotations:
         checksum/config: {{ include (print $root.Template.BasePath "/config.yaml") $root | sha256sum }}
     spec:
-      serviceAccountName: {{ $root.Release.Name }}
+      serviceAccountName: {{ ternary (include "crewops.name" $c) $root.Release.Name $wi }}
       automountServiceAccountToken: false
       enableServiceLinks: false
       {{- with $root.Values.global.imagePullSecrets }}
@@ -99,8 +103,9 @@ spec:
             {{- if eq $svc.kind "java" }}
             - name: DB_PASSWORD
               valueFrom: {secretKeyRef: {name: {{ $root.Values.runtimeSecret.name }}, key: db-password, optional: true}}
+            # The shared X-Service-Token is only used in Docker Compose; kept optional for older Secrets.
             - name: SERVICE_TOKEN
-              valueFrom: {secretKeyRef: {name: {{ $root.Values.runtimeSecret.name }}, key: service-token}}
+              valueFrom: {secretKeyRef: {name: {{ $root.Values.runtimeSecret.name }}, key: service-token, optional: true}}
             {{- end }}
             {{- if eq $svc.kind "python" }}
             - name: POSTGRES_DSN
@@ -120,6 +125,22 @@ spec:
               valueFrom: {secretKeyRef: {name: {{ $root.Values.runtimeSecret.name }}, key: {{ trimPrefix "@secret:" $value }}}}
             {{- else }}
             - {name: {{ $key }}, value: {{ tpl (toString $value) $root | quote }}}
+            {{- end }}
+            {{- end }}
+            {{- if eq $name "crew-ops-api" }}
+            {{- $ra := $root.Values.rosterAuth }}
+            # Keycloak client credentials for the calls to roster-service.
+            - {name: ROSTER_AUTH_MODE, value: CLIENT_CREDENTIALS}
+            - {name: OIDC_TOKEN_URI, value: {{ $ra.tokenUri | default (printf "%s/protocol/openid-connect/token" (trimSuffix "/" $root.Values.config.oidcIssuerUri)) | quote }}}
+            - {name: ROSTER_CLIENT_ID, value: {{ $ra.clientId | quote }}}
+            {{- with $ra.scope }}
+            - {name: ROSTER_CLIENT_SCOPE, value: {{ . | quote }}}
+            {{- end }}
+            {{- if $wi }}
+            - {name: ROSTER_CLIENT_ASSERTION_FILE, value: /var/run/secrets/crewops/keycloak/token}
+            {{- else }}
+            - name: ROSTER_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: {{ $root.Values.runtimeSecret.name }}, key: roster-client-secret, optional: true}}
             {{- end }}
             {{- end }}
           {{- $resources := $svc.resources | default $d.resources }}
@@ -159,6 +180,9 @@ spec:
             {{- if eq $svc.kind "python" }}
             - {name: ml, mountPath: /opt/crewops/ml/mlruns}
             {{- end }}
+            {{- if $wi }}
+            - {name: keycloak-token, mountPath: /var/run/secrets/crewops/keycloak, readOnly: true}
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {sizeLimit: 1Gi}
@@ -169,6 +193,16 @@ spec:
         {{- if eq $svc.kind "python" }}
         - name: ml
           emptyDir: {sizeLimit: 2Gi}
+        {{- end }}
+        {{- if $wi }}
+        # A short-lived token for Keycloak only (its audience is the realm), refreshed by the kubelet.
+        - name: keycloak-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ $root.Values.workloadIdentity.audience | quote }}
+                  expirationSeconds: {{ $root.Values.workloadIdentity.tokenExpirationSeconds }}
+                  path: token
         {{- end }}
 {{- if and $hpa.enabled (not $useKeda) }}
 ---

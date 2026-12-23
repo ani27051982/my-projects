@@ -67,7 +67,8 @@ def normalise_legs(legs: pd.DataFrame) -> pd.DataFrame:
 
 def normalise_weather(weather: pd.DataFrame | None) -> pd.DataFrame:
     if weather is None or len(weather) == 0:
-        return pd.DataFrame({c: pd.Series(dtype=float) for c in WEATHER_COLUMNS}).astype({"station": object})
+        empty = pd.DataFrame({c: pd.Series(dtype=float) for c in WEATHER_COLUMNS})
+        return empty.astype({"station": object, "observed_at": "datetime64[ns, UTC]"})
     w = weather.copy()
     for col in WEATHER_COLUMNS:
         if col not in w.columns:

@@ -72,8 +72,8 @@ class NotamService:
 
     @property
     def breakers(self) -> list[CircuitBreaker]:
-        """The LLM breaker (remote backends only) and the Redis cache breaker."""
-        return breakers_of(self.backend, self.cache.redis)
+        """The LLM breaker (remote backends only), the Redis cache breaker and the MongoDB breaker (if guarded)."""
+        return breakers_of(self.backend, self.cache.redis, self.repo, self.review)
 
     # Parsing ------------------------------------------------------------------------------------
     def _ask(self, text: str) -> dict[str, Any]:

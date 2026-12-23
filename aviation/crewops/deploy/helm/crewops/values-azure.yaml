@@ -29,9 +29,10 @@ serviceAccount:
   podLabels:
     azure.workload.identity/use: "true"
 
-ingress:
-  # Application Gateway for Containers through its ingress class.
-  className: azure-alb-external
+# Gateway API through Application Gateway for Containers (its ALB controller; GatewayClass azure-alb-external).
+gatewayApi:
+  enabled: true
+  gatewayClassName: azure-alb-external
   host: crewops.example.com
   tls: {enabled: true, secretName: crewops-tls}
   annotations:

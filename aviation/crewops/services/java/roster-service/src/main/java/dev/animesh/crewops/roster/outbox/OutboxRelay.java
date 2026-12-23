@@ -7,9 +7,11 @@ import java.util.concurrent.TimeoutException;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import io.micrometer.core.instrument.Counter;
@@ -49,7 +51,12 @@ public class OutboxRelay {
     @Scheduled(fixedDelayString = "${crewops.roster.outbox.poll-ms:1000}")
     public void poll() {
         if (props.outbox().enabled()) {
-            relay();
+            try {
+                relay();
+            } catch (DataAccessException | TransactionException e) {
+                // PostgreSQL is unreachable; the rows are safe in the table and the next poll tries again.
+                log.warn("outbox relay paused, database unavailable: {}", e.getMessage());
+            }
         }
     }
 

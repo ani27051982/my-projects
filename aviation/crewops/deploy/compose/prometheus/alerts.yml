@@ -1,6 +1,7 @@
 # Author: Animesh Kumar Dubey
-# Alerts from the design: a service down, a circuit breaker open, a stale risk board, a slow solver,
-# dead letters piling up, and the delay model's coverage outside 70 to 90%.
+# Metric alerts from the design, evaluated by Prometheus and sent to Alertmanager (alertmanager/alertmanager.yml).
+# Severity: page (someone looks now) or warn (look within the shift). Log alerts are in loki/rules/.
+# The same file ships in the Helm chart (deploy/helm/crewops/files/prometheus-alerts.yml); CI checks they match.
 groups:
   - name: crewops
     rules:
@@ -10,33 +11,95 @@ groups:
         labels: {severity: page}
         annotations:
           summary: "{{ $labels.service }} is not answering its metrics endpoint"
+          runbook: docs/runbook.md#alerts
       - alert: CircuitBreakerOpen
         expr: (max by (service, name) (resilience4j_circuitbreaker_state{state="open"}) == 1) or (max by (service, name) (crewops_circuit_breaker_state) == 1)
         for: 1m
         labels: {severity: warn}
         annotations:
           summary: "Breaker {{ $labels.name }} in {{ $labels.service }} is open"
+          runbook: docs/runbook.md#circuit-breaker-open
+      - alert: HighServerErrorRate
+        expr: |
+          (
+            sum by (service) (rate(http_server_requests_seconds_count{job="java", status=~"5.."}[5m]))
+            /
+            sum by (service) (rate(http_server_requests_seconds_count{job="java"}[5m]))
+          ) > 0.05
+          and sum by (service) (rate(http_server_requests_seconds_count{job="java"}[5m])) > 0.2
+        for: 5m
+        labels: {severity: page}
+        annotations:
+          summary: "More than 5% of requests to {{ $labels.service }} end in a 5xx answer"
+          runbook: docs/runbook.md#high-5xx
+      - alert: KafkaConsumerLagHigh
+        # Newer Redpanda reports lag itself; v24.3 gives the committed offsets, so lag = end offset - committed;
+        # the Java consumers also report their own lag.
+        expr: |
+          (max by (redpanda_group) (redpanda_kafka_consumer_group_lag_max) > 1000)
+          or
+          (
+            max by (redpanda_group, redpanda_topic) (
+              sum by (redpanda_topic, redpanda_partition) (redpanda_kafka_max_offset{redpanda_namespace="kafka"})
+              - on (redpanda_topic, redpanda_partition) group_right
+              sum by (redpanda_group, redpanda_topic, redpanda_partition) (redpanda_kafka_consumer_group_committed_offset)
+            ) > 1000
+          )
+          or
+          (max by (service, client_id) (kafka_consumer_fetch_manager_records_lag_max) > 1000)
+        for: 10m
+        labels: {severity: warn}
+        annotations:
+          summary: "A consumer group is more than 1,000 messages behind for 10 minutes"
+          runbook: docs/runbook.md#kafka-lag
       - alert: SolverSlow
         expr: histogram_quantile(0.95, sum by (le) (rate(crewops_step_seconds_bucket{step="solve"}[10m]))) > 60
         for: 10m
         labels: {severity: warn}
         annotations:
           summary: "Recovery solves take more than 60 s at p95"
+          runbook: docs/runbook.md#alerts
       - alert: DeadLettersGrowing
         expr: sum by (topic) (increase(crewops_events_total{outcome="dlq"}[15m])) > 0
         for: 15m
         labels: {severity: warn}
         annotations:
           summary: "Messages on {{ $labels.topic }} are going to the dead-letter topic"
+          runbook: docs/runbook.md#alerts
       - alert: RiskBoardStale
         expr: max(crewops_value{name="board_stale"}) == 1
         for: 20m
         labels: {severity: warn}
         annotations:
           summary: "The risk board has been stale for over one 15-minute cycle"
+          runbook: docs/runbook.md#risk-board-stale
+      - alert: LlmReviewRateHigh
+        expr: |
+          (
+            sum(rate(crewops_events_total{topic="notam.parsed.v1", outcome="review"}[30m]))
+            /
+            sum(rate(crewops_events_total{topic="notam.parsed.v1", outcome=~"accepted|review"}[30m]))
+          ) > 0.3
+          and sum(rate(crewops_events_total{topic="notam.parsed.v1"}[30m])) > 0.01
+        for: 15m
+        labels: {severity: warn}
+        annotations:
+          summary: "More than 30% of NOTAMs go to people for review: the LLM is down, slow or unsure"
+          runbook: docs/runbook.md#llm-review-rate-high
       - alert: ForecastCoverageOutOfBand
         expr: (crewops_value{name="forecast_coverage"} < 0.70) or (crewops_value{name="forecast_coverage"} > 0.90)
         for: 1d
         labels: {severity: warn}
         annotations:
           summary: "p10 to p90 coverage left the 70 to 90% band; consider rolling back the champion"
+          runbook: docs/runbook.md#alerts
+
+  - name: observability
+    rules:
+      - alert: LogsNotReachingLoki
+        expr: sum(rate(otelcol_exporter_send_failed_log_records_total[5m])) > 0
+        for: 10m
+        labels: {severity: warn}
+        annotations:
+          summary: "The OpenTelemetry Collector cannot deliver logs to Loki"
+          runbook: docs/runbook.md#logs

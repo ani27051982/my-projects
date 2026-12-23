@@ -31,7 +31,8 @@ public class SecurityConfig {
                         .requestMatchers("/actuator/health/**", "/actuator/info", "/actuator/prometheus", "/actuator/circuitbreakers",
                                 "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/**").hasAnyRole(ALL_ROLES)
-                        .requestMatchers(HttpMethod.POST, "/api/v1/scenarios/*/approve", "/api/v1/scenarios/*/resolve")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/scenarios/*/approve", "/api/v1/scenarios/*/reject",
+                                "/api/v1/scenarios/*/resolve")
                         .hasRole("controller")
                         .requestMatchers(HttpMethod.POST, "/api/v1/scenarios").hasAnyRole("controller", "scheduler")
                         .requestMatchers(HttpMethod.POST, "/api/v1/change-requests/*/approve")

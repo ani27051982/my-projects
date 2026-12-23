@@ -31,7 +31,10 @@ config:
   # Empty: the NOTAM and briefing services use their stand-in. With vllm.enabled the chart points them at it.
   llmBaseUrl: ""
   llmModel: stand-in
+  # Where every service sends OTLP traces and logs. With observability.otelCollector.enabled the chart points
+  # it at its own collector instead.
   otlpEndpoint: http://otel-collector.observability:4318
+  environment: production
   extra: {}
 
 # The Secret every pod reads credentials from. Keys: db-password, postgres-dsn, mongo-url, redis-url,
@@ -71,21 +74,55 @@ podSecurity:
 
 topologySpread: true
 
-ingress:
+# The way in: Kubernetes Gateway API (Gateway + HTTPRoutes). Community Ingress NGINX stopped getting fixes in
+# March 2026, so Ingress is only a fallback (ingress.enabled below, off by default). API paths go to the
+# api-gateway, everything else to the console. Gateway API 1.5+ CRDs and a controller must be installed:
+# Envoy Gateway (className eg), the AWS Load Balancer Controller (gateway.k8s.aws/alb), Application Gateway for
+# Containers on Azure, or the GKE Gateway controller (see docs/cloud-*.md).
+gatewayApi:
   enabled: true
-  className: nginx
+  # Create a Gateway for this release, or attach the routes to one the platform team owns (create: false).
+  createGateway: true
+  gatewayClassName: eg
+  # Used when createGateway is false (or to add more parents).
+  parentRefs: []
+  #  - {name: shared-gateway, namespace: gateway-system, sectionName: https}
+  host: crewops.example.com
+  tls:
+    enabled: true
+    # A Secret with the certificate (cert-manager can fill it). Empty when the controller brings its own
+    # (GKE pre-shared or Certificate Manager certificates through options, ACM on AWS).
+    secretName: crewops-tls
+    options: {}
+  # Optional infrastructure settings for the Gateway (labels, annotations, or a controller's parametersRef),
+  # and fixed addresses (e.g. a reserved static IP).
+  infrastructure: {}
+  addresses: []
+  annotations: {}
+  # Paths that go to the api-gateway; everything else goes to the console.
+  gatewayPaths: [/api, /notams, /briefings, /risk, /forecast, /ws]
+  # Optionally create the GatewayClass too (usually the platform team's job).
+  gatewayClass:
+    create: false
+    controllerName: gateway.envoyproxy.io/gatewayclass-controller
+    parametersRef: {}
+
+# Fallback for clusters without Gateway API. Off by default; do not enable both.
+ingress:
+  enabled: false
+  className: ""
   host: crewops.example.com
   annotations: {}
   tls:
     enabled: true
     secretName: crewops-tls
-  # Paths that go to the api-gateway; everything else goes to the console.
   gatewayPaths: [/api, /notams, /briefings, /risk, /forecast, /ws]
 
 networkPolicy:
   enabled: true
-  # Where the ingress controller runs; only it reaches the gateway and the console from outside.
-  ingressControllerNamespace: ingress-nginx
+  # Where the Gateway's data plane (or the ingress controller) runs; only it reaches the api-gateway and the
+  # console from outside. Envoy Gateway runs its proxies in envoy-gateway-system.
+  ingressControllerNamespace: envoy-gateway-system
   # Prometheus namespace allowed to scrape metrics ports.
   monitoringNamespace: monitoring
   # Cloud load balancers that send traffic straight to pod IPs (ALB, GCLB, Application Gateway for
@@ -299,6 +336,29 @@ vllm:
   resources:
     requests: {cpu: "2", memory: 12Gi, nvidia.com/gpu: 1}
     limits: {cpu: "4", memory: 16Gi, nvidia.com/gpu: 1}
+  # With two or more replicas, route by each replica's queue and KV-cache use instead of round robin:
+  # Gateway API Inference Extension (InferencePool v1, GA) with its endpoint picker (EPP), behind an internal
+  # Gateway. Needs the inference.networking.k8s.io CRDs and a Gateway controller that supports InferencePool.
+  # Only rendered when replicas > 1; the services then call the LLM through that internal Gateway.
+  inferencePool:
+    enabled: true
+    # The internal Gateway the LLM route attaches to (created here when createGateway is true).
+    createGateway: true
+    gatewayClassName: eg
+    port: 8000
+    # The internal Gateway's address as the services reach it, e.g. http://<gateway service>.<namespace>:8000/v1
+    # (Envoy Gateway names that Service itself). Empty keeps the services on the vLLM Service (round robin).
+    baseUrl: ""
+    endpointPicker:
+      image: registry.k8s.io/gateway-api-inference-extension/epp:v1.0.0   # check for the current v1.x tag
+      port: 9002
+      failureMode: FailOpen
+      # Flags of the EPP image; check them against the image's version.
+      args: ["--pool-name", "{{ .Release.Name }}-vllm", "--pool-namespace", "{{ .Release.Namespace }}",
+             "--grpc-port", "9002", "--grpc-health-port", "9003", "--zap-encoder", "json"]
+      resources:
+        requests: {cpu: 100m, memory: 128Mi}
+        limits: {cpu: "1", memory: 512Mi}
 
 # Where GPU pods go: the tainted GPU pool that starts at zero nodes.
 gpu:
@@ -311,3 +371,121 @@ devInfra:
   enabled: false
   topics: [briefing.ready.v1, delay.forecast.v1, flight.status.v1, network.snapshot.v1, notam.parsed.v1, notam.raw.v1,
            recovery.options.v1, recovery.requested.v1, risk.items.v1, roster.changed.v1, rules.changed.v1, wx.observation.v1]
+
+# ---- logs, alerts and the collector -------------------------------------------------------------------------
+# Every service logs JSON to stdout and sends OTLP traces and logs to config.otlpEndpoint. In a cloud the usual
+# choice is the managed services (CloudWatch Logs and Amazon Managed Prometheus / Azure Monitor / Cloud Logging and
+# Cloud Monitoring, see docs/cloud-*.md); these templates run the same open-source pieces as Docker Compose inside
+# the release instead, for kind, test clusters, or clouds where you prefer them. All off by default.
+observability:
+  # The OpenTelemetry Collector: OTLP in, traces to tracesEndpoint, logs to Loki (or logsEndpoint).
+  otelCollector:
+    enabled: false
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    replicas: 1
+    # Where traces go (an OTLP gRPC endpoint: Jaeger, Tempo, or a cloud's OTLP endpoint). Empty: traces are dropped.
+    tracesEndpoint: ""
+    tracesInsecure: true   # plain gRPC inside the cluster; false for a TLS endpoint
+    # Where logs go when the in-release Loki is off (an OTLP/HTTP endpoint).
+    logsEndpoint: ""
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {cpu: "1", memory: 512Mi}
+  # Loki 3.7 as one process (filesystem storage on a volume). For production, use the grafana/loki chart in
+  # simple-scalable mode with object storage, or the cloud's log service.
+  loki:
+    enabled: false
+    image: grafana/loki:3.7.11
+    retention: 168h
+    persistence:
+      enabled: true
+      size: 20Gi
+      storageClassName: ""
+    resources:
+      requests: {cpu: 200m, memory: 512Mi}
+      limits: {cpu: "2", memory: 2Gi}
+  # Alertmanager: receives Prometheus alerts and Loki's log alerts, routes by severity.
+  alertmanager:
+    enabled: false
+    image: prom/alertmanager:v0.35.1
+    resources:
+      requests: {cpu: 50m, memory: 64Mi}
+      limits: {cpu: 500m, memory: 256Mi}
+    # Mail for every alert; "page" alerts also go to the webhook. Placeholders: put real addresses and a real
+    # webhook (Slack, Teams, PagerDuty, Opsgenie) here, and the SMTP password in the runtime Secret
+    # (key alertmanager-smtp-password), never in values.
+    smtp:
+      smarthost: smtp.example.com:587
+      from: alerts@crewops.example.com
+      username: ""
+      requireTls: true
+    mailTo: ops-controllers@example.com
+    pageMailTo: duty-officer@example.com
+    pageWebhookUrl: https://hooks.example.com/crewops-page   # placeholder
+  # Prometheus Operator rules: the same alert rules as Docker Compose (files/prometheus-alerts.yml).
+  prometheusRule:
+    enabled: false
+    labels: {}
+
+# ---- failure tests in a cluster ----------------------------------------------------------------------------------
+# Chaos Mesh experiments (PodChaos, NetworkChaos). Off by default; for test clusters only. Chaos Mesh 2.8 supports
+# Kubernetes 1.35 to 1.37 and must be installed in the cluster (its CRDs and controller). Each experiment runs once
+# for its duration; delete it, or set enabled: false and upgrade, to stop it early.
+chaosMesh:
+  enabled: false
+  experiments:
+    # Kill one risk-engine pod: the board must stay readable (last board, marked stale) and a new pod take over.
+    - name: risk-engine-pod-kill
+      kind: PodChaos
+      action: pod-kill
+      component: risk-engine
+      mode: one
+    # Cut crew-ops-api from the outside world (PostgreSQL, Kafka, Redis are managed services) for 2 minutes:
+    # the api-gateway must answer 503 DEGRADED and its breaker must open, then close after.
+    - name: crew-ops-api-partition
+      kind: NetworkChaos
+      action: partition
+      component: crew-ops-api
+      mode: all
+      direction: to
+      externalTargets: []   # e.g. the PostgreSQL host; empty partitions all egress outside the release
+      duration: 2m
+    # 3 s of latency on notam-service's calls (the LLM): NOTAMs must go to the review queue, never be lost.
+    - name: notam-service-llm-delay
+      kind: NetworkChaos
+      action: delay
+      component: notam-service
+      mode: all
+      direction: to
+      latency: 3s
+      jitter: 500ms
+      duration: 5m
+
+# ---- service mesh ------------------------------------------------------------------------------------------------
+# Istio ambient mode (sidecar-free): mutual TLS between every CrewOps pod without changing the pods. Off by
+# default. Needs Istio installed with the ambient profile. The chart labels the pods; you may label the namespace
+# instead (istio.io/dataplane-mode=ambient). With strictMtls, plain-text calls between pods are refused.
+mesh:
+  istioAmbient:
+    enabled: false
+    strictMtls: true
+
+# ---- how crew-ops-api signs in to roster-service ------------------------------------------------------------
+# crew-ops-api gets a Keycloak access token with the client-credentials grant (client crew-ops-api, whose service
+# account has the scheduler role) and roster-service checks it. The shared X-Service-Token is for Docker Compose only.
+rosterAuth:
+  # Empty: <config.oidcIssuerUri>/protocol/openid-connect/token
+  tokenUri: ""
+  clientId: crew-ops-api
+  scope: ""
+
+# Workload identity: instead of a client secret (runtime Secret key roster-client-secret), crew-ops-api proves who it
+# is with its own Kubernetes service account token, a short-lived projected token whose audience is the realm's
+# issuer, sent as a JWT client assertion. Keycloak supports Kubernetes service account tokens as client login since
+# 26.6 (a Kubernetes identity provider in the realm, and client crew-ops-api set to federated JWT authentication for
+# system:serviceaccount:<namespace>:<release>-crew-ops-api). Recommended wherever Keycloak is 26.6 or later.
+workloadIdentity:
+  enabled: false
+  # The realm's issuer, which is also the token's audience.
+  audience: https://login.example.com/realms/crewops
+  tokenExpirationSeconds: 600

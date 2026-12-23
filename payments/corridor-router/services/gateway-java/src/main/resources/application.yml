@@ -1,0 +1,155 @@
+# Author: Animesh Kumar Dubey
+server:
+  port: ${SERVER_PORT:8088}
+spring:
+  application:
+    name: corridor-gateway
+  # Carries the trace id across reactive threads, into log lines and the X-Trace-Id header.
+  reactor:
+    context-propagation: auto
+  data:
+    redis:
+      url: ${REDIS_URL:redis://localhost:6380}
+      # A slow Redis must not slow the callers: after this the request passes without being counted.
+      timeout: 200ms
+      connect-timeout: 500ms
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${OIDC_ISSUER_URI:http://localhost:8081/realms/corridor}
+          jwk-set-uri: ${OIDC_JWK_SET_URI:${OIDC_ISSUER_URI:http://localhost:8081/realms/corridor}/protocol/openid-connect/certs}
+          audiences: ${OIDC_AUDIENCE:corridor-api}
+  cloud:
+    gateway:
+      server:
+        webflux:
+          httpclient:
+            connect-timeout: 1000
+            # Above the 3 seconds that the payout API may wait for a partner.
+            response-timeout: 10s
+          default-filters:
+            - RemoveResponseHeader=Server
+            - AddResponseHeader=X-Content-Type-Options, nosniff
+            - AddResponseHeader=Cache-Control, no-store
+            - name: RequestSize
+              args:
+                maxSize: 64KB
+            - name: RequestRateLimiter
+              args:
+                key-resolver: "#{@addressKey}"
+                redis-rate-limiter.replenishRate: ${LIMIT_ADDRESS_RATE:500}
+                redis-rate-limiter.burstCapacity: ${LIMIT_ADDRESS_BURST:1000}
+          routes:
+            # Sending money: a strict limit and never a retry, because only the caller may repeat it.
+            - id: payouts-write
+              uri: ${PAYOUT_API_URL:http://localhost:8080}
+              predicates:
+                - Path=/api/v1/payouts
+                - Method=POST
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@callerKey}"
+                    redis-rate-limiter.replenishRate: ${LIMIT_PAYOUTS_RATE:10}
+                    redis-rate-limiter.burstCapacity: ${LIMIT_PAYOUTS_BURST:20}
+                - name: CircuitBreaker
+                  args:
+                    name: payout-api
+                    fallbackUri: forward:/fallback/payouts
+            - id: admin
+              uri: ${PAYOUT_API_URL:http://localhost:8080}
+              predicates:
+                - Path=/api/v1/admin/**
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@callerKey}"
+                    redis-rate-limiter.replenishRate: ${LIMIT_READS_RATE:50}
+                    redis-rate-limiter.burstCapacity: ${LIMIT_READS_BURST:100}
+                - name: CircuitBreaker
+                  args:
+                    name: payout-api
+                    fallbackUri: forward:/fallback/reads
+            # Reading is safe to repeat, so this is the only route with retries.
+            - id: reads
+              uri: ${PAYOUT_API_URL:http://localhost:8080}
+              predicates:
+                - Path=/api/v1/payouts/*,/api/v1/routes
+                - Method=GET
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@callerKey}"
+                    redis-rate-limiter.replenishRate: ${LIMIT_READS_RATE:50}
+                    redis-rate-limiter.burstCapacity: ${LIMIT_READS_BURST:100}
+                - name: CircuitBreaker
+                  args:
+                    name: payout-api
+                    fallbackUri: forward:/fallback/reads
+                - name: Retry
+                  args:
+                    retries: 2
+                    methods: GET
+                    statuses: BAD_GATEWAY,SERVICE_UNAVAILABLE,GATEWAY_TIMEOUT
+                    backoff:
+                      firstBackoff: 50ms
+                      maxBackoff: 200ms
+                      factor: 2
+resilience4j:
+  circuitbreaker:
+    instances:
+      payout-api:
+        sliding-window-size: 20
+        minimum-number-of-calls: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        automatic-transition-from-open-to-half-open-enabled: true
+  timelimiter:
+    instances:
+      payout-api:
+        timeout-duration: 11s
+management:
+  # Health and metrics have their own port, which the outside never reaches.
+  server:
+    port: ${MANAGEMENT_PORT:9088}
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  health:
+    redis:
+      enabled: false
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+  tracing:
+    sampling:
+      probability: ${TRACE_SAMPLING:1.0}
+    export:
+      enabled: ${OTEL_ENABLED:false}
+  logging:
+    export:
+      otlp:
+        enabled: ${OTEL_LOGS_ENABLED:false}
+  opentelemetry:
+    resource-attributes:
+      service.name: corridor-gateway
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/traces
+    logging:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/logs
+  otlp:
+    metrics:
+      export:
+        enabled: false

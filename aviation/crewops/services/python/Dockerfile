@@ -28,8 +28,11 @@ RUN pip install --upgrade pip setuptools wheel \
 WORKDIR /build
 COPY services/python/pyproject.toml ./pyproject.toml
 COPY services/python/src ./src
+# Ray's wheel carries ray/jars (its Java worker and an older Jackson and Guava inside one jar). Ray starts Java workers
+# only when a JVM is on the PATH and this image has none, so the jars could never run here; they are left out.
 # torch is already satisfied (2.15.0+cpu matches ==2.15.0), so this does not pull the CUDA build
 RUN if [ -n "${EXTRAS}" ]; then pip install ".[${EXTRAS}]"; else pip install .; fi \
+ && rm -rf /opt/venv/lib/python*/site-packages/ray/jars \
  && python -c "import crewops.cli"
 
 FROM ${PYTHON_IMAGE} AS runtime

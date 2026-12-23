@@ -11,7 +11,7 @@ cd "$(dirname "$0")"
 NS=crewops
 RELEASE=crewops
 k() { kubectl --namespace "$NS" "$@"; }
-show_state() { k get pods,svc,events --sort-by=.lastTimestamp | tail -60; k logs --tail=40 --prefix -l app.kubernetes.io/instance="$RELEASE" || true; }
+show_state() { k get pods,svc; k get events --sort-by=.lastTimestamp | tail -60;k logs --tail=40 --prefix -l app.kubernetes.io/instance="$RELEASE" || true; }
 trap show_state ERR
 
 # Gateway API CRDs (standard channel) so the Gateway and HTTPRoutes can be applied; no controller is installed.

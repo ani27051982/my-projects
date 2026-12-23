@@ -347,24 +347,9 @@ class Chaos:
         if topic and needle:
 
             def delivered() -> Any:
-                result = compose(
-                    "exec",
-                    "-T",
-                    "redpanda",
-                    "rpk",
-                    "topic",
-                    "consume",
-                    topic,
-                    "-o",
-                    "-20",
-                    "-n",
-                    "20",
-                    "--fetch-max-wait",
-                    "2s",
-                    check=False,
-                    timeout=60,
-                )
-                return needle in result.stdout
+                # Every record up to the topic's end when the read starts (replay_day's helper): asking rpk for the
+                # last 20 records waits forever on a topic that holds fewer.
+                return any(needle in json.dumps(record) for record in topic_messages(topic, 500))
 
             self.expect(name, f"the outbox delivers the event to {topic} after the restore", delivered, 120)
         else:

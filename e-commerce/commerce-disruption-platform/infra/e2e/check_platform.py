@@ -253,8 +253,14 @@ def operations() -> None:
     rules = call("GET", "http://localhost:9090/api/v1/rules").body["data"]["groups"]
     broken = [x["name"] for group in rules for x in group["rules"] if x["health"] == "err"]
     check(rules and not broken, "every alert rule can be evaluated")
-    states = {x["name"]: x["state"] for group in rules for x in group["rules"]}
-    check(states["ServiceDown"] != "firing", "and none says that a running service is down")
+
+    # Right after the start Prometheus may still remember a service that had sent nothing yet.
+    def nothing_is_down() -> bool:
+        answer = call("GET", "http://localhost:9090/api/v1/rules").body["data"]["groups"]
+        states = {x["name"]: x["state"] for group in answer for x in group["rules"]}
+        return states["ServiceDown"] == "inactive"
+
+    wait_for(nothing_is_down, "and none says that a running service is down", 90)
     folder = ROOT / "infra/observability/grafana/dashboards"
     panels = json.loads((folder / "commerce-platform.json").read_text())["panels"]
     drawn = [t["expr"] for p in panels if p["type"] == "timeseries" for t in p["targets"]]

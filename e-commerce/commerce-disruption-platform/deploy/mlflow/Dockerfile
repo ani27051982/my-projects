@@ -4,7 +4,8 @@
 # (artifact store). Build and push it as <registry>/commerce/mlflow (see docs/07-cloud-deployment.md).
 FROM ghcr.io/mlflow/mlflow:v3.19.0
 
-RUN pip install --no-cache-dir \
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir --upgrade "setuptools>=84" "wheel>=0.46.2" && pip install --no-cache-dir \
       "psycopg2-binary>=2.9,<3" \
       "boto3>=1.35,<2" \
       "azure-storage-blob>=12.20,<13" \

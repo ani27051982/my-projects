@@ -40,6 +40,7 @@ config:
   # Key in the Secret holding the whole Redis URL (for URLs with a password, e.g. Azure Managed
   # Redis). When set, REDIS_URL comes from the Secret and redisUrl is ignored.
   redisUrlSecretKey: ""
+  qdrantUrl: http://qdrant:6333
   kafka:
     bootstrapServers: kafka:9092
     # For the investigation worker. The API takes the same through apiJava.extraEnv.

@@ -29,7 +29,7 @@ class CorrectRequest(BaseModel):
 
 
 def create_app(service: NotamService) -> FastAPI:
-    app = base_app("notam-service", service.metrics)
+    app = base_app("notam-service", service.metrics, breakers=lambda: service.breakers)
     app.state.service = service
 
     @app.post("/notams/parse")
@@ -74,6 +74,7 @@ def build_service(settings: Settings | None = None, bus: Bus | None = None) -> N
     import redis
     from pymongo import MongoClient
 
+    from crewops.common.telemetry import Metrics
     from crewops.notam.cache import NotamCache
     from crewops.notam.llm import make_backend
     from crewops.notam.store import NotamRepository, ReviewQueue
@@ -84,11 +85,14 @@ def build_service(settings: Settings | None = None, bus: Bus | None = None) -> N
     repo, review = NotamRepository(db), ReviewQueue(db)
     repo.ensure_indexes()
     review.ensure_indexes()
-    backend = make_backend(settings)
+    metrics = Metrics("notam-service")
+    backend = make_backend(settings, metrics)
     cache = NotamCache(redis.Redis.from_url(settings.redis_url, socket_timeout=1), settings.prompt_version,
-                       backend.model_id)
-    return NotamService(backend, repo, review, bus=bus, cache=cache, settings=settings)
+                       backend.model_id, metrics=metrics)
+    return NotamService(backend, repo, review, bus=bus, cache=cache, settings=settings, metrics=metrics)
 
 
-def build_default() -> FastAPI:  # pragma: no cover - uvicorn --factory crewops.notam.app:build_default
-    return create_app(build_service())
+def build_default() -> FastAPI:  # pragma: no cover - needs MongoDB; crewops serve notam
+    from crewops.common.bus import bus_from_env
+
+    return create_app(build_service(bus=bus_from_env()))

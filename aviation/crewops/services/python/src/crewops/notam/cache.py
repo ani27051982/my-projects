@@ -1,7 +1,9 @@
 """Redis read-through cache for parsed NOTAMs: notam:parsed:{sha256}.
 
 The hash covers the normalised text, the prompt version and the model id, so a new prompt or model
-never gets an old answer. The cache is never the only copy, and a Redis outage only means a miss.
+never gets an old answer. The cache is never the only copy, and a Redis outage only means a miss:
+calls go through a circuit breaker, so while Redis is down the cache misses at once instead of waiting
+for a socket timeout on every NOTAM.
 """
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
@@ -12,6 +14,8 @@ import logging
 import random
 from typing import Any, Protocol
 
+from crewops.common.resilience import guard_redis
+from crewops.common.telemetry import Metrics
 from crewops.notam.schema import ParsedNotam
 
 log = logging.getLogger(__name__)
@@ -34,8 +38,8 @@ def text_hash(text: str, prompt_version: str, model_id: str) -> str:
 
 class NotamCache:
     def __init__(self, redis: RedisLike | None, prompt_version: str, model_id: str,
-                 rng: random.Random | None = None) -> None:
-        self.redis = redis
+                 rng: random.Random | None = None, metrics: Metrics | None = None) -> None:
+        self.redis = guard_redis(redis, metrics, name="redis-notam-cache")
         self.prompt_version = prompt_version
         self.model_id = model_id
         self.rng = rng or random.Random()

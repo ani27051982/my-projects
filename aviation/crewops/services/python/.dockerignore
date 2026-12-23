@@ -1,0 +1,17 @@
+# Author: Animesh Kumar Dubey
+# For builds whose context is the project folder (aviation/crewops), as the Dockerfiles here expect.
+# BuildKit reads Dockerfile.dockerignore / Dockerfile.gpu.dockerignore beside each Dockerfile; this copy is for
+# tools that only look for .dockerignore. Allow-list: send only what the images copy.
+*
+!services/python/pyproject.toml
+!services/python/src
+!contracts
+!rules
+!ml/data
+**/__pycache__
+**/*.py[cod]
+**/*.egg-info
+**/.pytest_cache
+**/.ruff_cache
+**/.hypothesis
+**/.coverage

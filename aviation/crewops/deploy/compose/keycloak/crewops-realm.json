@@ -1,0 +1,245 @@
+{
+  "realm": "crewops",
+  "displayName": "CrewOps (development only)",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "resetPasswordAllowed": false,
+  "bruteForceProtected": true,
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 36000,
+  "revokeRefreshToken": true,
+  "refreshTokenMaxReuse": 0,
+  "attributes": {
+    "_comment": "Author: Animesh Kumar Dubey. For Docker Compose and kind only. Every user shares the throwaway password CREWOPS_DEV_PASSWORD; never import this realm anywhere real."
+  },
+  "roles": {
+    "realm": [
+      {
+        "name": "controller",
+        "description": "Approves or rejects recovery plans (crew-ops-api)"
+      },
+      {
+        "name": "scheduler",
+        "description": "Opens recovery scenarios from the risk board"
+      },
+      {
+        "name": "viewer",
+        "description": "Reads the console"
+      },
+      {
+        "name": "rules-owner",
+        "description": "Approves duty-rule set changes"
+      },
+      {
+        "name": "ml-owner",
+        "description": "Promotes delay models"
+      },
+      {
+        "name": "dispatcher",
+        "description": "Duty dispatcher: controller and viewer rights",
+        "composite": true,
+        "composites": {
+          "realm": [
+            "controller",
+            "viewer"
+          ]
+        }
+      },
+      {
+        "name": "crew",
+        "description": "A crew member: acknowledges messages (notification-service)"
+      }
+    ]
+  },
+  "defaultRoles": [],
+  "clients": [
+    {
+      "clientId": "crewops-console",
+      "name": "CrewOps console",
+      "description": "Author: Animesh Kumar Dubey. The browser console: no secret, code flow with PKCE only.",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": true,
+      "redirectUris": [
+        "http://localhost:5173/*",
+        "http://localhost:8080/*",
+        "http://crewops.localtest.me/*"
+      ],
+      "webOrigins": [
+        "http://localhost:5173",
+        "http://localhost:8080",
+        "http://crewops.localtest.me"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:5173/*##http://localhost:8080/*##http://crewops.localtest.me/*"
+      }
+    },
+    {
+      "clientId": "crewops-e2e",
+      "name": "CrewOps end-to-end checks (development only)",
+      "description": "Author: Animesh Kumar Dubey. Lets tests/e2e get a token with a test user's password. Never enable outside a laptop or CI.",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": true,
+      "redirectUris": [],
+      "webOrigins": []
+    }
+  ],
+  "users": [
+    {
+      "username": "dispatcher-1",
+      "enabled": true,
+      "firstName": "Dana",
+      "lastName": "Dispatcher",
+      "email": "dispatcher-1@example.test",
+      "emailVerified": true,
+      "realmRoles": [
+        "dispatcher"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${CREWOPS_DEV_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "controller-1",
+      "enabled": true,
+      "firstName": "Casey",
+      "lastName": "Controller",
+      "email": "controller-1@example.test",
+      "emailVerified": true,
+      "realmRoles": [
+        "controller"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${CREWOPS_DEV_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "controller-2",
+      "enabled": true,
+      "firstName": "Chris",
+      "lastName": "Controller",
+      "email": "controller-2@example.test",
+      "emailVerified": true,
+      "realmRoles": [
+        "controller"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${CREWOPS_DEV_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "scheduler-1",
+      "enabled": true,
+      "firstName": "Sam",
+      "lastName": "Scheduler",
+      "email": "scheduler-1@example.test",
+      "emailVerified": true,
+      "realmRoles": [
+        "scheduler"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${CREWOPS_DEV_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "viewer-1",
+      "enabled": true,
+      "firstName": "Vic",
+      "lastName": "Viewer",
+      "email": "viewer-1@example.test",
+      "emailVerified": true,
+      "realmRoles": [
+        "viewer"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${CREWOPS_DEV_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "rules-owner-1",
+      "enabled": true,
+      "firstName": "Robin",
+      "lastName": "Rules",
+      "email": "rules-owner-1@example.test",
+      "emailVerified": true,
+      "realmRoles": [
+        "rules-owner"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${CREWOPS_DEV_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "ml-owner-1",
+      "enabled": true,
+      "firstName": "Morgan",
+      "lastName": "Models",
+      "email": "ml-owner-1@example.test",
+      "emailVerified": true,
+      "realmRoles": [
+        "ml-owner"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${CREWOPS_DEV_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "crew-1",
+      "enabled": true,
+      "firstName": "Kim",
+      "lastName": "Crew",
+      "email": "crew-1@example.test",
+      "emailVerified": true,
+      "realmRoles": [
+        "crew"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${CREWOPS_DEV_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    }
+  ]
+}

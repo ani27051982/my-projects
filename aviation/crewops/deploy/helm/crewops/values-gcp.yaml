@@ -1,0 +1,45 @@
+# Author: Animesh Kumar Dubey
+# GKE Standard with Dataplane V2. Endpoints come from `terraform output` in deploy/terraform/gcp.
+# Secrets: Secret Manager through External Secrets Operator. Pod identity: GKE Workload Identity.
+global:
+  imageRegistry: us-central1-docker.pkg.dev/crewops-example/crewops
+
+config:
+  kafkaBootstrap: bootstrap.crewops.us-central1.managedkafka.crewops-example.cloud.goog:9092
+  redisHost: 10.0.0.3   # Memorystore private IP (placeholder)
+  postgresHost: 10.0.0.5   # Cloud SQL private IP (placeholder)
+  lakeUri: gs://crewops-lake-example
+  mlflowTrackingUri: http://mlflow.mlops:5000
+  oidcIssuerUri: https://login.crewops.example.com/realms/crewops
+  otlpEndpoint: http://otel-collector.observability:4318
+
+externalSecrets:
+  enabled: true
+  provider: eso
+  secretStoreRef: {kind: ClusterSecretStore, name: gcp-secret-manager}
+
+serviceAccount:
+  annotations:
+    iam.gke.io/gcp-service-account: crewops-workload@crewops-example.iam.gserviceaccount.com
+
+ingress:
+  className: gce
+  host: crewops.example.com
+  tls: {enabled: false}   # Google-managed certificate through the ManagedCertificate below
+  annotations:
+    networking.gke.io/managed-certificates: crewops-cert
+    kubernetes.io/ingress.global-static-ip-name: crewops-ip
+
+networkPolicy:
+  ingressControllerNamespace: kube-system   # GCLB health checks and traffic reach pods through NEGs
+  # Google Front End and health-check ranges.
+  loadBalancerCidrs: [130.211.0.0/22, 35.191.0.0/16]
+
+serviceMonitor:
+  enabled: false   # Managed Service for Prometheus uses PodMonitoring instead
+
+keda:
+  enabled: true
+
+gpu:
+  nodeSelector: {cloud.google.com/gke-accelerator: nvidia-l4}   # g2-standard-8 pool, 0 nodes by default

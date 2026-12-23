@@ -11,7 +11,7 @@ from crewops.briefing.store import BriefingStore
 from crewops.briefing.writer import BriefingWriter
 from crewops.common.bus import Bus
 from crewops.common.telemetry import Metrics
-from crewops.notam.llm import LlmError
+from crewops.notam.llm import LlmError, LlmUnavailable
 
 READY_TOPIC = "briefing.ready.v1"
 INPUT_TOPICS = ("risk.items.v1", "recovery.options.v1", "notam.parsed.v1", "wx.observation.v1")
@@ -58,7 +58,8 @@ class BriefingService:
         self.drafts = drafts
 
     def create(self, facts: FactSheet, audience: str = "dispatcher") -> dict[str, Any]:
-        """A draft that fails the grounding check is regenerated once, then replaced by the template."""
+        """A draft that fails the grounding check is regenerated once, then replaced by the template.
+        While the LLM circuit is open no second draft is asked for: the template answers at once."""
         rejected: list[str] = []
         attempts = 0
         text: str | None = None
@@ -66,6 +67,10 @@ class BriefingService:
             attempts += 1
             try:
                 draft = self.writer.draft(facts, audience)
+            except LlmUnavailable as exc:
+                rejected.append(f"llm: {exc}")
+                self.metrics.count(READY_TOPIC, "llm_unavailable")
+                break
             except LlmError as exc:
                 rejected.append(f"llm: {exc}")
                 continue

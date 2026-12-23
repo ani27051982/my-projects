@@ -8,10 +8,11 @@ from typing import Any
 
 from crewops.common.bus import Bus
 from crewops.common.config import Settings
+from crewops.common.resilience import CircuitBreaker, breakers_of
 from crewops.common.telemetry import Metrics
 from crewops.notam import prompts
 from crewops.notam.cache import NotamCache
-from crewops.notam.llm import ChatBackend, LlmError, complete_json
+from crewops.notam.llm import ChatBackend, LlmError, LlmUnavailable, complete_json
 from crewops.notam.schema import ParsedNotam, llm_json_schema
 from crewops.notam.store import NotamRepository, ReviewQueue
 from crewops.notam.validator import NotamValidator
@@ -69,6 +70,11 @@ class NotamService:
         self.validator = NotamValidator(self.settings.confidence_min)
         self.metrics = metrics or Metrics("notam-service")
 
+    @property
+    def breakers(self) -> list[CircuitBreaker]:
+        """The LLM breaker (remote backends only) and the Redis cache breaker."""
+        return breakers_of(self.backend, self.cache.redis)
+
     # Parsing ------------------------------------------------------------------------------------
     def _ask(self, text: str) -> dict[str, Any]:
         started = time.perf_counter()
@@ -90,6 +96,8 @@ class NotamService:
             try:
                 raw = self._ask(text)
             except LlmError as exc:  # never dropped: a person reads it
+                if isinstance(exc, LlmUnavailable):
+                    self.metrics.count(PARSED_TOPIC, "llm_unavailable")
                 return self._queue(notam_id, station, text, None, [f"llm: {exc}"], False)
         result = self.validator.validate(raw, text)
         if result.parsed is not None and not cached:

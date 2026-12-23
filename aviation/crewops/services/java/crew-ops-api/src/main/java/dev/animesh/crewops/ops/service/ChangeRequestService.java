@@ -10,7 +10,6 @@ import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import dev.animesh.crewops.ops.client.MlflowClient;
 import dev.animesh.crewops.ops.domain.BadRequestException;
 import dev.animesh.crewops.ops.domain.ChangeRequest;
 import dev.animesh.crewops.ops.domain.ChangeRequestKind;
@@ -27,19 +26,17 @@ import dev.animesh.crewops.ops.repo.ChangeRequestRepository;
 @Service
 public class ChangeRequestService {
 
-    static final String CHAMPION = "champion";
-
     private final ChangeRequestRepository repo;
     private final RecoveryRequestPublisher publisher;
-    private final MlflowClient mlflow;
+    private final ModelRegistry models;
     private final AuditLog audit;
     private final Clock clock;
 
-    public ChangeRequestService(ChangeRequestRepository repo, RecoveryRequestPublisher publisher, MlflowClient mlflow,
+    public ChangeRequestService(ChangeRequestRepository repo, RecoveryRequestPublisher publisher, ModelRegistry models,
                                 AuditLog audit, Clock clock) {
         this.repo = repo;
         this.publisher = publisher;
-        this.mlflow = mlflow;
+        this.models = models;
         this.audit = audit;
         this.clock = clock;
     }
@@ -84,7 +81,7 @@ public class ChangeRequestService {
         String[] parts = ChangeRequest.split(request.subject());
         switch (request.kind()) {
             case RULE_SET -> publisher.rulesChanged(parts[0], ruleSetVersion(parts[1]), approver);
-            case MODEL_PROMOTION -> mlflow.setAlias(parts[0], CHAMPION, parts[1]);
+            case MODEL_PROMOTION -> models.promote(parts[0], parts[1]);
         }
         audit.append(approver, "CHANGE_APPROVED", requestId, Map.of("kind", request.kind().name(),
                 "subject", request.subject(), "requested_by", request.requestedBy()));

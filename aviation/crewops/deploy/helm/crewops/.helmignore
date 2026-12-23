@@ -1,0 +1,6 @@
+# Author: Animesh Kumar Dubey
+.DS_Store
+.git/
+*.swp
+*.tmp
+*.orig

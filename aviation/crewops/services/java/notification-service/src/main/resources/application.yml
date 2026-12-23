@@ -45,11 +45,36 @@ crewops:
     sandbox:
       fail-crews: ${SANDBOX_FAIL_CREWS:}
 
+# Outbound sends run as CircuitBreaker(Bulkhead(channel.deliver)). A DeliveryException means "this crew
+# member could not be reached" and does not count against the breaker; any other exception (the provider
+# is down) does. While the breaker is open or the bulkhead is full, messages stay PENDING and are tried
+# again later without using up one of their tries; after the last try they become UNDELIVERED (the
+# dead-letter state the duty officer sees). States: /actuator/circuitbreakers and resilience4j_* metrics.
+resilience4j:
+  circuitbreaker:
+    instances:
+      crew-channel:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: ${CHANNEL_BREAKER_WINDOW:20}
+        minimum-number-of-calls: ${CHANNEL_BREAKER_MIN_CALLS:10}
+        failure-rate-threshold: ${CHANNEL_BREAKER_FAILURE_RATE:50}
+        wait-duration-in-open-state: ${CHANNEL_BREAKER_WAIT_OPEN:30s}
+        permitted-number-of-calls-in-half-open-state: 3
+        automatic-transition-from-open-to-half-open-enabled: true
+        ignore-exceptions:
+          - dev.animesh.crewops.notify.channel.DeliveryException
+          - io.github.resilience4j.bulkhead.BulkheadFullException
+  bulkhead:
+    instances:
+      crew-channel:
+        max-concurrent-calls: ${CHANNEL_BULKHEAD_MAX:10}
+        max-wait-duration: ${CHANNEL_BULKHEAD_WAIT:50ms}
+
 management:
   endpoints:
     web:
       exposure:
-        include: health,info,prometheus
+        include: health,info,prometheus,circuitbreakers
   endpoint:
     health:
       probes:

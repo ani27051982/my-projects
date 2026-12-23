@@ -24,3 +24,10 @@ class Settings:
     paths: int = field(default_factory=lambda: int(_env("PATHS", "2000")))
     solve_deadline_s: int = field(default_factory=lambda: int(_env("SOLVE_DEADLINE", "60")))
     confidence_min: float = field(default_factory=lambda: float(_env("CONFIDENCE_MIN", "0.8")))
+    # Resilience: LLM calls, circuit breakers and the model registry
+    llm_timeout_s: float = field(default_factory=lambda: float(_env("LLM_TIMEOUT_S", "20")))
+    llm_retries: int = field(default_factory=lambda: int(_env("LLM_RETRIES", "2")))
+    llm_max_concurrency: int = field(default_factory=lambda: int(_env("LLM_MAX_CONCURRENCY", "16")))
+    breaker_failures: int = field(default_factory=lambda: int(_env("BREAKER_FAILURES", "5")))
+    breaker_reset_s: float = field(default_factory=lambda: float(_env("BREAKER_RESET_S", "30")))
+    model_load_timeout_s: float = field(default_factory=lambda: float(_env("MODEL_LOAD_TIMEOUT_S", "120")))

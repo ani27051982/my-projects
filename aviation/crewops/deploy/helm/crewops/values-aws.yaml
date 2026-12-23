@@ -1,0 +1,53 @@
+# Author: Animesh Kumar Dubey
+# Amazon EKS. Endpoints come from `terraform output` in deploy/terraform/aws; replace the placeholders.
+# Secrets: AWS Secrets Manager through External Secrets Operator. Pod identity: EKS Pod Identity.
+global:
+  imageRegistry: 111111111111.dkr.ecr.us-east-1.amazonaws.com/crewops   # placeholder account id
+
+config:
+  kafkaBootstrap: b-1.crewops.example.kafka.us-east-1.amazonaws.com:9098   # MSK, IAM auth
+  redisHost: master.crewops.example.use1.cache.amazonaws.com
+  postgresHost: crewops.cluster-example.us-east-1.rds.amazonaws.com
+  lakeUri: s3://crewops-lake-example
+  mlflowTrackingUri: http://mlflow.mlops:5000
+  oidcIssuerUri: https://login.crewops.example.com/realms/crewops
+  otlpEndpoint: http://adot-collector.observability:4318
+
+externalSecrets:
+  enabled: true
+  provider: eso
+  secretStoreRef: {kind: ClusterSecretStore, name: aws-secrets-manager}
+
+serviceAccount:
+  # EKS Pod Identity associates the IAM role with this service account (see terraform); no annotation needed.
+  annotations: {}
+
+ingress:
+  className: alb
+  host: crewops.example.com
+  tls: {enabled: false}   # TLS ends at the ALB with an ACM certificate
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:us-east-1:111111111111:certificate/placeholder
+    alb.ingress.kubernetes.io/wafv2-acl-arn: arn:aws:wafv2:us-east-1:111111111111:regional/webacl/crewops/placeholder
+
+networkPolicy:
+  ingressControllerNamespace: kube-system   # the AWS Load Balancer Controller targets pod IPs
+  # The VPC range from terraform (the ALB lives in the public subnets).
+  loadBalancerCidrs: [10.20.0.0/16]
+
+serviceMonitor:
+  enabled: true
+
+keda:
+  enabled: true
+  authenticationRef: keda-msk-iam
+
+gpu:
+  nodeSelector: {eks.amazonaws.com/nodegroup: gpu}   # g6.xlarge (NVIDIA L4) node group, 0 nodes by default
+
+vllm:
+  enabled: false   # switch on only after the GPU node group is scaled up

@@ -1,0 +1,87 @@
+{{- /* Author: Animesh Kumar Dubey */ -}}
+{{- /*
+  Single-copy PostgreSQL, Redis, Redpanda and MongoDB for kind and CI: no persistence, throwaway passwords.
+  Never for real data. Their pods carry their own instance label, so the release's default-deny policy
+  leaves them reachable from the services.
+*/ -}}
+{{- if .Values.devInfra.enabled }}
+{{- $root := . }}
+{{- $stores := list
+  (dict "name" "postgres" "image" "postgres:17-alpine" "port" 5432 "args" (list) "env" (dict "POSTGRES_DB" "crewops" "POSTGRES_USER" "crewops" "POSTGRES_PASSWORD" "crewops"))
+  (dict "name" "redis" "image" "redis:7.4-alpine" "port" 6379 "args" (list "redis-server" "--save" "" "--appendonly" "no") "env" (dict))
+  (dict "name" "kafka" "image" "redpandadata/redpanda:v24.3.9" "port" 9092 "args" (list "redpanda" "start" "--overprovisioned" "--smp=1" "--memory=512M" "--reserve-memory=0M" "--node-id=0" "--check=false" "--kafka-addr=0.0.0.0:9092" "--advertise-kafka-addr=kafka:9092") "env" (dict))
+  (dict "name" "mongo" "image" "mongo:8.0" "port" 27017 "args" (list) "env" (dict))
+}}
+{{- range $stores }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .name }}
+  labels: {app.kubernetes.io/name: {{ .name }}, app.kubernetes.io/instance: {{ $root.Release.Name }}-dev-infra}
+spec:
+  selector: {app.kubernetes.io/name: {{ .name }}, app.kubernetes.io/instance: {{ $root.Release.Name }}-dev-infra}
+  ports: [{name: tcp, port: {{ .port }}, targetPort: {{ .port }}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .name }}
+  labels: {app.kubernetes.io/name: {{ .name }}, app.kubernetes.io/instance: {{ $root.Release.Name }}-dev-infra}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: {{ .name }}, app.kubernetes.io/instance: {{ $root.Release.Name }}-dev-infra}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: {{ .name }}, app.kubernetes.io/instance: {{ $root.Release.Name }}-dev-infra}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: {{ .name }}
+          image: {{ .image }}
+          {{- with .args }}
+          args: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .env }}
+          env:
+            {{- range $k, $v := . }}
+            - {name: {{ $k }}, value: {{ $v | quote }}}
+            {{- end }}
+          {{- end }}
+          ports: [{containerPort: {{ .port }}}]
+          readinessProbe: {tcpSocket: {port: {{ .port }}}, periodSeconds: 3}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: "1", memory: 1Gi}
+{{- end }}
+---
+# The topics from contracts/events with their .dlq twins (CI checks this list against the schema files).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-kafka-topics
+  labels: {app.kubernetes.io/name: kafka-topics, app.kubernetes.io/instance: {{ $root.Release.Name }}-dev-infra}
+spec:
+  backoffLimit: 30
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: kafka-topics, app.kubernetes.io/instance: {{ $root.Release.Name }}-dev-infra}
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      containers:
+        - name: topics
+          image: redpandadata/redpanda:v24.3.9
+          command: [/bin/sh, -c]
+          args:
+            - |
+              set -e
+              for t in {{ join " " .Values.devInfra.topics }}; do
+                for name in "$t" "$t.dlq"; do
+                  rpk topic create "$name" --brokers kafka:9092 -p 3 -r 1 -c retention.ms=604800000 || rpk topic describe "$name" --brokers kafka:9092 >/dev/null
+                done
+              done
+{{- end }}

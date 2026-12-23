@@ -3,6 +3,8 @@ crewops:
   ops:
     roster-service-token: test-token
     scenario-deadline: 60s
+    outbox:
+      poll-ms: 200
 management:
   tracing:
     export:

@@ -22,7 +22,7 @@ class BriefingRequest(BaseModel):
 
 def create_app(service: BriefingService, collector: FactCollector | None = None) -> FastAPI:
     collector = collector or FactCollector()
-    app = base_app("briefing-service", service.metrics)
+    app = base_app("briefing-service", service.metrics, breakers=lambda: service.writer.breakers)
     app.state.service, app.state.collector = service, collector
 
     @app.post("/briefings")
@@ -51,14 +51,18 @@ def build_service(settings: Settings | None = None, bus: Bus | None = None) -> B
 
     from crewops.briefing.store import BriefingStore
     from crewops.briefing.writer import BriefingWriter
+    from crewops.common.telemetry import Metrics
     from crewops.notam.llm import make_backend
 
     settings = settings or Settings()
     client: MongoClient = MongoClient(settings.mongo_url, serverSelectionTimeoutMS=5000, tz_aware=True)
     store = BriefingStore(client.get_default_database(default="crewops"))
     store.ensure_indexes()
-    return BriefingService(BriefingWriter(make_backend(settings)), store, bus=bus)
+    metrics = Metrics("briefing-service")
+    return BriefingService(BriefingWriter(make_backend(settings, metrics)), store, bus=bus, metrics=metrics)
 
 
-def build_default() -> FastAPI:  # pragma: no cover - uvicorn --factory crewops.briefing.app:build_default
-    return create_app(build_service())
+def build_default() -> FastAPI:  # pragma: no cover - needs MongoDB; crewops serve briefing
+    from crewops.common.bus import bus_from_env
+
+    return create_app(build_service(bus=bus_from_env()))

@@ -1,0 +1,35 @@
+{{- /* Author: Animesh Kumar Dubey */ -}}
+{{- /* The only way in: API paths to the api-gateway, everything else to the console. */ -}}
+{{- if .Values.ingress.enabled }}
+{{- $gw := include "crewops.name" (dict "root" . "component" "api-gateway") }}
+{{- $console := include "crewops.name" (dict "root" . "component" "ops-console") }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "crewops.labels" (dict "root" . "component" "ingress") | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts: [{{ .Values.ingress.host | quote }}]
+      secretName: {{ .Values.ingress.tls.secretName }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          {{- range .Values.ingress.gatewayPaths }}
+          - path: {{ . }}
+            pathType: Prefix
+            backend: {service: {name: {{ $gw }}, port: {name: http}}}
+          {{- end }}
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: {{ $console }}, port: {name: http}}}
+{{- end }}

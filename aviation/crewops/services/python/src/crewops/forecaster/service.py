@@ -1,12 +1,19 @@
 """delay-forecaster: POST /forecast takes legs (with whatever actual times are known) and returns a
 delay.forecast.v1 payload. The model bundle comes from MODEL_URI; SHADOW_MODEL_URI scores a candidate beside it.
-If the model cannot load, the service reports not-ready and the propagation baseline answers, marked as such."""
+If the model cannot load, the service reports not-ready and the propagation baseline answers, marked as such.
+
+Loading is guarded: a timeout (MODEL_LOAD_TIMEOUT_S) around the download, a retry for connection errors and
+timeouts, and a circuit breaker for the model registry. While the model is missing, a forecast request tries
+to load it again, at most once per breaker cool-down, so the service becomes ready by itself once MLflow is
+back, and never hammers MLflow while it is down."""
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
 import logging
+import threading
 import time
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -18,6 +25,7 @@ from pydantic import BaseModel, Field
 from crewops.common import contracts
 from crewops.common.bus import Bus
 from crewops.common.config import Settings
+from crewops.common.resilience import BreakerState, CircuitBreaker, CircuitOpenError, Retry, Timeout
 from crewops.common.telemetry import Metrics
 from crewops.common.web import base_app
 from crewops.forecaster.baselines import PropagationBaseline
@@ -61,25 +69,58 @@ class ForecastRequest(BaseModel):
     run_id: str | None = None
 
 
+def transient_load_error(exc: BaseException) -> bool:
+    """Connection problems and timeouts are worth a second try; a missing or broken bundle is not."""
+    name = type(exc).__name__
+    return isinstance(exc, ConnectionError | TimeoutError) or "Connection" in name or "Timeout" in name
+
+
 class Forecaster:
     """Loads the champion (and an optional shadow) bundle and turns requests into forecast payloads."""
 
-    def __init__(self, model_uri: str = "", shadow_uri: str = "", metrics: Metrics | None = None) -> None:
+    def __init__(self, model_uri: str = "", shadow_uri: str = "", metrics: Metrics | None = None,
+                 loader: Callable[[str], ModelBundle] = load_bundle, load_timeout_s: float = 120.0,
+                 breaker: CircuitBreaker | None = None, retry: Retry | None = None) -> None:
         self.metrics = metrics or Metrics("delay-forecaster")
         self.model_uri, self.shadow_uri = model_uri, shadow_uri
-        loaded = self._try_load(model_uri)
-        self.bundle: ModelBundle | None = loaded if loaded is not None and loaded.gnn is not None else None
+        self.loader = loader
+        self.registry_breaker = breaker or CircuitBreaker("model-registry", failure_threshold=2, reset_timeout=60.0,
+                                                          metrics=self.metrics)
+        self.load_retry = retry or Retry(max_attempts=2, base_delay=1.0, max_delay=5.0,
+                                         retry_on=(), retry_if=transient_load_error, name="model-load",
+                                         metrics=self.metrics)
+        self.load_timeout = Timeout(load_timeout_s, "model-load", max_workers=2)
+        self._reload_lock = threading.Lock()
+        self.bundle: ModelBundle | None = None
+        self.fallback = PropagationBaseline()
+        self.fallback_conformal = None
+        self._adopt(self._try_load(model_uri))
         shadow = self._try_load(shadow_uri)
         self.shadow: ModelBundle | None = shadow if shadow is not None and shadow.gnn is not None else None
+
+    @property
+    def breakers(self) -> list[CircuitBreaker]:
+        return [self.registry_breaker]
+
+    def _adopt(self, loaded: ModelBundle | None) -> None:
+        """Take a freshly loaded bundle; remember a failed load so a later request can try again."""
+        self.load_failed = loaded is None and bool(self.model_uri)
+        if loaded is None:
+            return
+        self.bundle = loaded if loaded.gnn is not None else None
         # Without a graph model, the bundle's own fitted (and calibrated) propagation baseline still answers.
-        self.fallback = loaded.propagation if loaded is not None else PropagationBaseline()
-        self.fallback_conformal = loaded.conformal.get("propagation") if loaded is not None else None
+        self.fallback = loaded.propagation
+        self.fallback_conformal = loaded.conformal.get("propagation")
 
     def _try_load(self, uri: str) -> ModelBundle | None:
         if not uri:
             return None
         try:
-            bundle = load_bundle(uri)
+            bundle = self.load_retry.call(self.registry_breaker.call, self.load_timeout.call, self.loader, uri)
+        except CircuitOpenError as exc:
+            log.warning("not loading %s: %s", uri, exc)
+            self.metrics.count("model.load", "circuit_open")
+            return None
         except Exception as exc:  # noqa: BLE001 - any load failure means not-ready plus the baseline
             log.warning("cannot load model from %s: %s", uri, exc)
             self.metrics.count("model.load", "error")
@@ -88,6 +129,20 @@ class Forecaster:
             log.warning("bundle at %s has no graph model; the propagation baseline answers", uri)
             self.metrics.count("model.load", "no_graph_model")
         return bundle
+
+    def maybe_reload(self) -> bool:
+        """After a failed load, try again when the registry breaker allows it; True if the model is now in."""
+        if not self.load_failed or self.registry_breaker.state is BreakerState.OPEN:
+            return False
+        if not self._reload_lock.acquire(blocking=False):
+            return False  # another request is already loading
+        try:
+            self._adopt(self._try_load(self.model_uri))
+        finally:
+            self._reload_lock.release()
+        if self.bundle is not None:
+            self.metrics.count("model.load", "reloaded")
+        return self.bundle is not None
 
     def ready(self) -> bool:
         return self.bundle is not None
@@ -133,6 +188,7 @@ class Forecaster:
 
     def forecast(self, req: ForecastRequest) -> dict[str, Any]:
         started = time.perf_counter()
+        self.maybe_reload()
         legs, weather, targets = self._inputs(req)
         primary = self._score(self.bundle, req, legs, weather, targets)
         shadow = None
@@ -148,8 +204,9 @@ class Forecaster:
 def create_app(settings: Settings | None = None, bus: Bus | None = None,
                forecaster: Forecaster | None = None) -> FastAPI:
     settings = settings or Settings()
-    service = forecaster or Forecaster(settings.model_uri, settings.shadow_model_uri)
-    app = base_app("delay-forecaster", service.metrics, ready=service.ready)
+    service = forecaster or Forecaster(settings.model_uri, settings.shadow_model_uri,
+                                       load_timeout_s=settings.model_load_timeout_s)
+    app = base_app("delay-forecaster", service.metrics, ready=service.ready, breakers=lambda: service.breakers)
     app.state.forecaster = service
 
     @app.get("/model")
@@ -167,3 +224,10 @@ def create_app(settings: Settings | None = None, bus: Bus | None = None,
         return result
 
     return app
+
+
+def build_default() -> FastAPI:
+    """App factory for `crewops serve forecaster`: settings and the bus from the environment."""
+    from crewops.common.bus import bus_from_env
+
+    return create_app(Settings(), bus_from_env())

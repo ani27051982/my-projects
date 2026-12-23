@@ -1,0 +1,18 @@
+{{- /* Author: Animesh Kumar Dubey */ -}}
+CrewOps {{ .Chart.AppVersion }} is installed as release {{ .Release.Name }} in namespace {{ .Release.Namespace }}.
+{{- if .Values.ingress.enabled }}
+
+Console: http{{ if .Values.ingress.tls.enabled }}s{{ end }}://{{ .Values.ingress.host }}/
+API:     http{{ if .Values.ingress.tls.enabled }}s{{ end }}://{{ .Values.ingress.host }}/api/v1/ (through the api-gateway)
+{{- else }}
+
+No Ingress. Reach the gateway with:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ .Release.Name }}-api-gateway 8080:8080
+{{- end }}
+
+Check it:  helm test {{ .Release.Name }} -n {{ .Release.Namespace }}
+{{- if not .Values.externalSecrets.enabled }}
+
+The services read credentials from the Secret "{{ .Values.runtimeSecret.name }}" (keys: db-password,
+postgres-dsn, mongo-url, redis-url, service-token). Create it, or set externalSecrets.enabled=true.
+{{- end }}

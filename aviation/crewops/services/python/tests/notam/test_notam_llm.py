@@ -96,7 +96,8 @@ def test_client_retries_5xx_timeouts_and_bad_bodies_then_succeeds():
         return httpx.Response(200, json=chat_answer("fine"))
 
     sleeps = []
-    client = LlmClient("http://fake/v1", "m", retries=4, transport=httpx.MockTransport(handler), sleep=sleeps.append)
+    client = LlmClient("http://fake/v1", "m", retries=4, transport=httpx.MockTransport(handler), sleep=sleeps.append,
+                       jitter="none")
     assert client.complete([]) == "fine"
     assert sleeps == [0.5, 1.0, 2.0, 4.0]
 

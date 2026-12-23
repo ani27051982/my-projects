@@ -1,0 +1,35 @@
+{{- /* Author: Animesh Kumar Dubey */ -}}
+{{- /* helm test: the gateway is ready and refuses an API call without a token. */ -}}
+{{- if (index .Values.services "api-gateway").enabled }}
+{{- $gw := include "crewops.name" (dict "root" . "component" "api-gateway") }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-test-gateway
+  labels:
+    # The gateway's policy lets the console in, so the test pod carries the console's selector labels.
+    {{- include "crewops.selector" (dict "root" . "component" "ops-console") | nindent 4 }}
+    app.kubernetes.io/component: helm-test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext: {runAsNonRoot: true, runAsUser: 65534, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: check
+      image: busybox:1.37
+      command: [/bin/sh, -c]
+      args:
+        - |
+          set -e
+          wget -q -O - http://{{ $gw }}:8080/actuator/health/readiness | grep -q UP
+          code=$(wget -q -S -O /dev/null http://{{ $gw }}:8080/api/v1/risks 2>&1 | awk '/HTTP\//{print $2}' | tail -1) || true
+          echo "without a token: ${code:-refused}"
+          [ "${code:-401}" = "401" ]
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {cpu: 100m, memory: 32Mi}
+{{- end }}

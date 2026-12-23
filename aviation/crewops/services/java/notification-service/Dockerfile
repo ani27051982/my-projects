@@ -10,6 +10,7 @@ COPY crewops-common/pom.xml crewops-common/
 COPY roster-service/pom.xml roster-service/
 COPY crew-ops-api/pom.xml crew-ops-api/
 COPY notification-service/pom.xml notification-service/
+COPY api-gateway/pom.xml api-gateway/
 # Resolve dependencies in their own layer so code changes do not re-download them.
 RUN mvn -B -q -pl notification-service -am dependency:go-offline -Djacoco.skip=true || true
 COPY crewops-common/src crewops-common/src

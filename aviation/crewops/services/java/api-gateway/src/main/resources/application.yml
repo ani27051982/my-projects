@@ -1,0 +1,239 @@
+# Author: Animesh Kumar Dubey
+# The public entry point. /rosters/** (roster-service) is internal and deliberately has no route.
+server:
+  port: ${PORT:8080}
+  shutdown: graceful
+  forward-headers-strategy: ${FORWARD_HEADERS_STRATEGY:none}
+
+spring:
+  application:
+    name: api-gateway
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 500ms
+  cloud:
+    gateway:
+      server:
+        webflux:
+          httpclient:
+            connect-timeout: ${GATEWAY_CONNECT_TIMEOUT_MS:2000}
+            response-timeout: ${GATEWAY_RESPONSE_TIMEOUT:5s}
+          default-filters:
+            # Only services may present the shared service token; never accept it from outside.
+            - RemoveRequestHeader=X-Service-Token
+          routes:
+            # Server-sent events stay open for up to 30 minutes: no breaker, retry or response timeout.
+            - id: crew-ops-api-stream
+              order: -1
+              uri: ${CREW_OPS_API_URI:http://crew-ops-api:8081}
+              predicates:
+                - Path=/api/v1/stream
+              metadata:
+                response-timeout: -1
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@principalOrIpKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${RATE_STREAM_REPLENISH:1}
+                    redis-rate-limiter.burstCapacity: ${RATE_STREAM_BURST:5}
+            - id: crew-ops-api
+              uri: ${CREW_OPS_API_URI:http://crew-ops-api:8081}
+              predicates:
+                - Path=/api/v1/**
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@principalOrIpKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${RATE_API_REPLENISH:20}
+                    redis-rate-limiter.burstCapacity: ${RATE_API_BURST:40}
+                - name: CircuitBreaker
+                  args:
+                    name: crew-ops-api
+                    fallbackUri: forward:/fallback/crew-ops-api
+                    statusCodes: [ "503", "504" ]
+                - name: Retry
+                  args:
+                    retries: ${RETRY_ATTEMPTS:2}
+                    methods: GET
+                    series: SERVER_ERROR
+                    exceptions: java.io.IOException, java.util.concurrent.TimeoutException
+                    backoff:
+                      firstBackoff: 100ms
+                      maxBackoff: 1s
+                      factor: 2
+                      basedOnPreviousValue: false
+            - id: delay-forecaster
+              uri: ${DELAY_FORECASTER_URI:http://delay-forecaster:8091}
+              predicates:
+                - Path=/forecast/**
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@principalOrIpKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${RATE_FORECAST_REPLENISH:10}
+                    redis-rate-limiter.burstCapacity: ${RATE_FORECAST_BURST:20}
+                - name: CircuitBreaker
+                  args:
+                    name: delay-forecaster
+                    fallbackUri: forward:/fallback/delay-forecaster
+                    statusCodes: [ "503", "504" ]
+                - name: Retry
+                  args:
+                    retries: ${RETRY_ATTEMPTS:2}
+                    methods: GET
+                    series: SERVER_ERROR
+                    exceptions: java.io.IOException, java.util.concurrent.TimeoutException
+                    backoff:
+                      firstBackoff: 100ms
+                      maxBackoff: 1s
+                      factor: 2
+                      basedOnPreviousValue: false
+            - id: risk-engine
+              uri: ${RISK_ENGINE_URI:http://risk-engine:8092}
+              predicates:
+                - Path=/risk/**
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@principalOrIpKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${RATE_RISK_REPLENISH:10}
+                    redis-rate-limiter.burstCapacity: ${RATE_RISK_BURST:20}
+                - name: CircuitBreaker
+                  args:
+                    name: risk-engine
+                    fallbackUri: forward:/fallback/risk-engine
+                    statusCodes: [ "503", "504" ]
+                - name: Retry
+                  args:
+                    retries: ${RETRY_ATTEMPTS:2}
+                    methods: GET
+                    series: SERVER_ERROR
+                    exceptions: java.io.IOException, java.util.concurrent.TimeoutException
+                    backoff:
+                      firstBackoff: 100ms
+                      maxBackoff: 1s
+                      factor: 2
+                      basedOnPreviousValue: false
+            - id: notam-service
+              uri: ${NOTAM_SERVICE_URI:http://notam-service:8094}
+              predicates:
+                - Path=/notams/**
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@principalOrIpKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${RATE_NOTAMS_REPLENISH:10}
+                    redis-rate-limiter.burstCapacity: ${RATE_NOTAMS_BURST:20}
+                - name: CircuitBreaker
+                  args:
+                    name: notam-service
+                    fallbackUri: forward:/fallback/notam-service
+                    statusCodes: [ "503", "504" ]
+                - name: Retry
+                  args:
+                    retries: ${RETRY_ATTEMPTS:2}
+                    methods: GET
+                    series: SERVER_ERROR
+                    exceptions: java.io.IOException, java.util.concurrent.TimeoutException
+                    backoff:
+                      firstBackoff: 100ms
+                      maxBackoff: 1s
+                      factor: 2
+                      basedOnPreviousValue: false
+            - id: briefing-service
+              uri: ${BRIEFING_SERVICE_URI:http://briefing-service:8095}
+              predicates:
+                - Path=/briefings/**
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@principalOrIpKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${RATE_BRIEFINGS_REPLENISH:5}
+                    redis-rate-limiter.burstCapacity: ${RATE_BRIEFINGS_BURST:10}
+                - name: CircuitBreaker
+                  args:
+                    name: briefing-service
+                    fallbackUri: forward:/fallback/briefing-service
+                    statusCodes: [ "503", "504" ]
+                - name: Retry
+                  args:
+                    retries: ${RETRY_ATTEMPTS:2}
+                    methods: GET
+                    series: SERVER_ERROR
+                    exceptions: java.io.IOException, java.util.concurrent.TimeoutException
+                    backoff:
+                      firstBackoff: 100ms
+                      maxBackoff: 1s
+                      factor: 2
+                      basedOnPreviousValue: false
+            # WebSocket upgrades to notification-service; long-lived, so only the rate limit applies.
+            - id: notification-ws
+              uri: ${NOTIFICATION_SERVICE_URI:http://notification-service:8083}
+              predicates:
+                - Path=/ws/**
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@principalOrIpKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${RATE_WS_REPLENISH:1}
+                    redis-rate-limiter.burstCapacity: ${RATE_WS_BURST:5}
+
+crewops:
+  gateway:
+    oidc:
+      issuer-uri: ${OIDC_ISSUER_URI:http://localhost:8180/realms/crewops}
+      jwk-set-uri: ${OIDC_JWK_SET_URI:}
+    query-token-paths: /ws/
+
+# Shared by every route's CircuitBreaker filter (Spring Cloud CircuitBreaker reads the registry defaults).
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: ${BREAKER_WINDOW:20}
+        minimum-number-of-calls: ${BREAKER_MIN_CALLS:10}
+        failure-rate-threshold: ${BREAKER_FAILURE_RATE:50}
+        slow-call-duration-threshold: ${BREAKER_SLOW_CALL:4s}
+        slow-call-rate-threshold: 80
+        wait-duration-in-open-state: ${BREAKER_WAIT_OPEN:10s}
+        permitted-number-of-calls-in-half-open-state: 3
+        automatic-transition-from-open-to-half-open-enabled: true
+  timelimiter:
+    configs:
+      default:
+        timeout-duration: ${BREAKER_TIMEOUT:8s}
+        cancel-running-future: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,circuitbreakers
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+  tracing:
+    sampling:
+      probability: ${TRACE_SAMPLING:1.0}
+    export:
+      enabled: ${OTEL_EXPORT_ENABLED:false}
+  otlp:
+    metrics:
+      export:
+        enabled: false
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+  logging:
+    export:
+      otlp:
+        enabled: false

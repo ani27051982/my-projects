@@ -3,18 +3,23 @@
 The board for a run is written first and the risk:latest pointer second, so a reader never sees a
 half-written board. Both keys live two hours with up to 10% random jitter (contracts/redis-keys.md).
 A run that missed its time budget publishes nothing: the previous board stays and is reported stale.
+Redis sits behind a circuit breaker: when the board cannot be written (Redis down, or the circuit open) the
+event still goes out on the bus, the previous board stays, and it is reported stale until a write succeeds.
 """
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
 import json
+import logging
 import random
 from typing import Any, Protocol
 
 from crewops.common.bus import Bus
+from crewops.common.resilience import CircuitBreaker, breakers_of, guard_redis
 from crewops.common.telemetry import Metrics
 from crewops.risk.engine import RiskRun
 
+log = logging.getLogger(__name__)
 TOPIC = "risk.items.v1"
 LATEST = "risk:latest"
 BOARD_TTL_S = 7200
@@ -39,8 +44,8 @@ class RiskPublisher:
     def __init__(self, bus: Bus, redis: RedisLike | None = None, metrics: Metrics | None = None,
                  ttl_s: int = BOARD_TTL_S, budget_s: float = BUDGET_S, seed: int | None = None) -> None:
         self.bus = bus
-        self.redis = redis
         self.metrics = metrics or Metrics("risk-engine")
+        self.redis = guard_redis(redis, self.metrics, name="redis-risk-board")
         self.ttl_s = ttl_s
         self.budget_s = budget_s
         self.rng = random.Random(seed)
@@ -54,15 +59,29 @@ class RiskPublisher:
             return None
         event = self.bus.publish(TOPIC, run.run_id, {"run_id": run.run_id, "threshold": run.threshold,
                                                      "items": run.items})
-        if self.redis is not None:
-            ttl = jittered(self.ttl_s, self.rng)
-            self.redis.set(board_key(run.run_id), json.dumps(run.board()), ex=ttl)
-            self.redis.set(LATEST, run.run_id, ex=ttl)
-        self.stale = False
-        self.metrics.set("board_stale", 0)
+        written = self._write_board(run) if self.redis is not None else True
+        self.stale = not written
+        self.metrics.set("board_stale", 0 if written else 1)
         self.metrics.set("risk_items", len(run.items))
         self.metrics.count(TOPIC)
         return event
+
+    def _write_board(self, run: RiskRun) -> bool:
+        """Board first, pointer second; on any failure the pointer still names the previous board."""
+        assert self.redis is not None
+        ttl = jittered(self.ttl_s, self.rng)
+        try:
+            self.redis.set(board_key(run.run_id), json.dumps(run.board()), ex=ttl)
+            self.redis.set(LATEST, run.run_id, ex=ttl)
+        except Exception as exc:  # noqa: BLE001 - the bus event went out; the board degrades to stale
+            log.warning("risk board %s not written: %s", run.run_id, exc)
+            self.metrics.count(TOPIC, "board_write_failed")
+            return False
+        return True
+
+    @property
+    def breakers(self) -> list[CircuitBreaker]:
+        return breakers_of(self.redis)
 
 
 def _text(value: Any) -> str | None:

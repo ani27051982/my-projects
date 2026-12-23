@@ -1,8 +1,9 @@
-"""ml-pipeline commands: train, tune, backtest and gate (run by Airflow or by hand).
+"""ml-pipeline commands: train, tune, backtest, gate and register (run by Airflow or by hand).
 
     python -m crewops.ml.cli train --data nyc
     python -m crewops.ml.cli backtest --data nyc --out ../../ml/results/backtest-2013.json
     python -m crewops.ml.cli gate --results ../../ml/results/backtest-2013.json
+    python -m crewops.ml.cli register --bundle ../../ml/artifacts/delay-gnn --alias candidate
 """
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
@@ -138,6 +139,21 @@ def gate(results: Path = typer.Option(..., help="backtest results JSON"), candid
         typer.echo(f"- {reason}")
     typer.echo("gate passed" if decision.passed else "gate failed")
     raise typer.Exit(0 if decision.passed else 1)
+
+
+@app.command()
+def register(bundle_dir: Path = typer.Option(..., "--bundle", help="saved model bundle folder"),
+             alias: str = typer.Option("candidate", help="candidate or champion"),
+             name: str = typer.Option("delay-gnn", help="registered model name"),
+             mlruns: Path = typer.Option(None, help="local MLflow store when MLFLOW_TRACKING_URI is unset "
+                                                    "(default ml/mlruns)")) -> None:
+    """Register a saved bundle in MLflow as a new model version and point the alias at it."""
+    try:
+        result = tracking.register_bundle(bundle_dir, name=name, alias=alias, tracking_dir=mlruns or mlruns_dir())
+    except (FileNotFoundError, ValueError) as exc:
+        typer.echo(f"register failed: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    typer.echo(json.dumps(result))
 
 
 if __name__ == "__main__":  # pragma: no cover

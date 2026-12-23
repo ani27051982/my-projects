@@ -1,5 +1,6 @@
 """A tiny synthetic dataset and a bundle trained on it in a few seconds."""
 # Author: Animesh Kumar Dubey
+import pandas as pd
 import pytest
 
 from crewops.ml.dataset import build_dataset
@@ -40,3 +41,23 @@ def tiny_cfg():
 @pytest.fixture(scope="session")
 def splits():
     return SPLITS
+
+
+def _iso(value):
+    return None if pd.isna(value) else pd.Timestamp(value).isoformat()
+
+
+@pytest.fixture(scope="session")
+def request_body(tiny_data):
+    legs, weather = tiny_data
+    day = legs.service_date.iloc[len(legs) // 2]
+    day_legs = legs[legs.service_date == day]
+    as_of = day_legs.sched_dep.min() + pd.Timedelta(hours=2)
+    body_legs = [{"leg_id": r.leg_id, "tail_no": r.tail_no, "flight_no": r.flight_no, "carrier": r.carrier,
+                  "origin": r.origin, "dest": r.dest, "sched_dep": _iso(r.sched_dep), "sched_arr": _iso(r.sched_arr),
+                  "act_dep": _iso(r.act_dep), "act_arr": _iso(r.act_arr)} for r in day_legs.itertuples()]
+    wx = weather[(weather.observed_at >= as_of - pd.Timedelta(hours=8)) & (weather.observed_at <= as_of)]
+    body_wx = [{"station": r.station, "observed_at": _iso(r.observed_at), "wind_kt": r.wind_kt,
+                "visibility_mi": r.visibility_mi} for r in wx.itertuples()]
+    later = sum(pd.Timestamp(leg["sched_dep"]) > as_of for leg in body_legs)
+    return {"as_of": as_of.isoformat(), "legs": body_legs, "weather": body_wx, "run_id": "run-test"}, later

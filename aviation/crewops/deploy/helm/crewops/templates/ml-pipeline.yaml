@@ -1,0 +1,56 @@
+{{- /* Author: Animesh Kumar Dubey */ -}}
+{{- /* Nightly training: builds the dataset, trains, backtests and logs to MLflow. Promotion stays a person's call. */ -}}
+{{- if .Values.mlPipeline.enabled }}
+{{- $c := dict "root" . "component" "ml-pipeline" }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "crewops.name" $c }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+spec:
+  schedule: {{ .Values.mlPipeline.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels: {{- include "crewops.labels" $c | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ .Release.Name }}
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: {{ .Values.podSecurity.runAsUser }}
+            fsGroup: {{ .Values.podSecurity.fsGroup }}
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: train
+              image: {{ include "crewops.image" (dict "root" . "image" .Values.pythonImage) }}
+              imagePullPolicy: {{ .Values.global.pullPolicy }}
+              command: [crewops]
+              args: {{- toYaml .Values.mlPipeline.args | nindent 16 }}
+              envFrom:
+                - configMapRef: {name: {{ .Release.Name }}-config}
+              env:
+                - name: POSTGRES_DSN
+                  valueFrom: {secretKeyRef: {name: {{ .Values.runtimeSecret.name }}, key: postgres-dsn}}
+              resources: {{- toYaml .Values.mlPipeline.resources | nindent 16 }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              volumeMounts:
+                - {name: tmp, mountPath: /tmp}
+                - {name: work, mountPath: /opt/crewops/ml/mlruns}
+                - {name: results, mountPath: /opt/crewops/ml/results}
+                - {name: artifacts, mountPath: /opt/crewops/ml/artifacts}
+          volumes:
+            - {name: tmp, emptyDir: {sizeLimit: 4Gi}}
+            - {name: work, emptyDir: {sizeLimit: 2Gi}}
+            - {name: results, emptyDir: {sizeLimit: 1Gi}}
+            - {name: artifacts, emptyDir: {sizeLimit: 2Gi}}
+{{- end }}

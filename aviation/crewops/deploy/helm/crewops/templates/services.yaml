@@ -1,0 +1,223 @@
+{{- /* Author: Animesh Kumar Dubey */ -}}
+{{- /* Deployment, Service, autoscaler, disruption budget and ServiceMonitor of every enabled service. */ -}}
+{{- $root := . }}
+{{- range $name, $svc := .Values.services }}
+{{- if $svc.enabled }}
+{{- $c := dict "root" $root "component" $name }}
+{{- $d := $root.Values.defaults }}
+{{- /* Field by field, so that a service's enabled: false is not lost to the default's true. */ -}}
+{{- $sh := $svc.hpa | default dict }}
+{{- $hpa := dict "enabled" (ternary $sh.enabled $d.hpa.enabled (hasKey $sh "enabled")) "minReplicas" ($sh.minReplicas | default $d.hpa.minReplicas) "maxReplicas" ($sh.maxReplicas | default $d.hpa.maxReplicas) "targetCPU" ($sh.targetCPU | default $d.hpa.targetCPU) }}
+{{- $sp := $svc.pdb | default dict }}
+{{- $pdb := dict "enabled" (ternary $sp.enabled $d.pdb.enabled (hasKey $sp "enabled")) "maxUnavailable" ($sp.maxUnavailable | default $d.pdb.maxUnavailable) }}
+{{- $gpu := dig "enabled" false ($svc.gpu | default dict) }}
+{{- $useKeda := and $root.Values.keda.enabled (hasKey $svc "keda") }}
+{{- $image := $svc.image | default $root.Values.pythonImage }}
+{{- if $gpu }}
+{{- $tag := printf "%s%s" ($svc.gpu.image.tag | default $root.Values.global.imageTag | default $root.Chart.AppVersion) $svc.gpu.tagSuffix }}
+{{- $image = dict "repository" $svc.gpu.image.repository "tag" $tag }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "crewops.name" $c }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+spec:
+  selector: {{- include "crewops.selector" $c | nindent 4 }}
+  ports:
+    - {name: http, port: {{ $svc.port }}, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "crewops.name" $c }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+spec:
+  {{- if not (or (and $hpa.enabled (not $useKeda)) $useKeda) }}
+  replicas: {{ $svc.replicas | default $d.replicas }}
+  {{- end }}
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  selector:
+    matchLabels: {{- include "crewops.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "crewops.labels" $c | nindent 8 }}
+        {{- with $root.Values.serviceAccount.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $root.Template.BasePath "/config.yaml") $root | sha256sum }}
+    spec:
+      serviceAccountName: {{ $root.Release.Name }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with $root.Values.global.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ $svc.runAsUser | default $root.Values.podSecurity.runAsUser }}
+        runAsGroup: {{ $svc.runAsUser | default $root.Values.podSecurity.runAsUser }}
+        fsGroup: {{ $svc.runAsUser | default $root.Values.podSecurity.fsGroup }}
+        seccompProfile: {type: RuntimeDefault}
+      {{- if $root.Values.topologySpread }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {{- include "crewops.selector" $c | nindent 14 }}
+      {{- end }}
+      {{- $nodeSelector := ternary $root.Values.gpu.nodeSelector ($svc.nodeSelector | default $d.nodeSelector) $gpu }}
+      {{- with $nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- $tolerations := ternary $root.Values.gpu.tolerations ($svc.tolerations | default $d.tolerations) $gpu }}
+      {{- with $tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      terminationGracePeriodSeconds: 40
+      containers:
+        - name: {{ $name }}
+          image: {{ include "crewops.image" (dict "root" $root "image" $image) }}
+          imagePullPolicy: {{ $root.Values.global.pullPolicy }}
+          {{- if eq $svc.kind "python" }}
+          args: [{{ $svc.command | quote }}]
+          {{- end }}
+          ports:
+            - {name: http, containerPort: {{ $svc.port }}}
+          envFrom:
+            - configMapRef: {name: {{ $root.Release.Name }}-config}
+          env:
+            - {name: PORT, value: {{ $svc.port | quote }}}
+            - {name: OTEL_SERVICE_NAME, value: {{ $name | quote }}}
+            {{- if eq $svc.kind "java" }}
+            - name: DB_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ $root.Values.runtimeSecret.name }}, key: db-password, optional: true}}
+            - name: SERVICE_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ $root.Values.runtimeSecret.name }}, key: service-token}}
+            {{- end }}
+            {{- if eq $svc.kind "python" }}
+            - name: POSTGRES_DSN
+              valueFrom: {secretKeyRef: {name: {{ $root.Values.runtimeSecret.name }}, key: postgres-dsn}}
+            - name: MONGO_URL
+              valueFrom: {secretKeyRef: {name: {{ $root.Values.runtimeSecret.name }}, key: mongo-url}}
+            - name: REDIS_URL
+              valueFrom: {secretKeyRef: {name: {{ $root.Values.runtimeSecret.name }}, key: redis-url}}
+            {{- if $gpu }}
+            - {name: DEVICE, value: cuda}
+            {{- end }}
+            {{- end }}
+            {{- range $key, $value := $svc.env }}
+            {{- if and (eq $key "DEVICE") $gpu }}
+            {{- else if hasPrefix "@secret:" (toString $value) }}
+            - name: {{ $key }}
+              valueFrom: {secretKeyRef: {name: {{ $root.Values.runtimeSecret.name }}, key: {{ trimPrefix "@secret:" $value }}}}
+            {{- else }}
+            - {name: {{ $key }}, value: {{ tpl (toString $value) $root | quote }}}
+            {{- end }}
+            {{- end }}
+          {{- $resources := $svc.resources | default $d.resources }}
+          resources:
+            {{- if $gpu }}
+            requests: {{- toYaml (merge (dict "nvidia.com/gpu" 1) $resources.requests) | nindent 14 }}
+            limits: {{- toYaml (merge (dict "nvidia.com/gpu" 1) $resources.limits) | nindent 14 }}
+            {{- else }}
+            {{- toYaml $resources | nindent 12 }}
+            {{- end }}
+          startupProbe:
+            httpGet: {path: {{ include "crewops.livePath" $svc }}, port: http}
+            periodSeconds: 5
+            failureThreshold: {{ ternary 60 36 (eq $svc.kind "python") }}
+          livenessProbe:
+            httpGet: {path: {{ include "crewops.livePath" $svc }}, port: http}
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: {path: {{ include "crewops.readyPath" $svc }}, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          lifecycle:
+            # Lets the endpoints controller take the pod out of rotation before it stops.
+            preStop: {sleep: {seconds: 5}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            {{- if eq $svc.kind "web" }}
+            - {name: nginx-conf, mountPath: /etc/nginx/conf.d}
+            {{- end }}
+            {{- if eq $svc.kind "python" }}
+            - {name: ml, mountPath: /opt/crewops/ml/mlruns}
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 1Gi}
+        {{- if eq $svc.kind "web" }}
+        - name: nginx-conf
+          emptyDir: {sizeLimit: 1Mi}
+        {{- end }}
+        {{- if eq $svc.kind "python" }}
+        - name: ml
+          emptyDir: {sizeLimit: 2Gi}
+        {{- end }}
+{{- if and $hpa.enabled (not $useKeda) }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "crewops.name" $c }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: {{ include "crewops.name" $c }}}
+  minReplicas: {{ $hpa.minReplicas }}
+  maxReplicas: {{ $hpa.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: {{ $hpa.targetCPU }}}}
+  behavior:
+    scaleDown: {stabilizationWindowSeconds: 300}
+{{- end }}
+{{- if $pdb.enabled }}
+---
+# At most one pod at a time may be moved away; unlike minAvailable this never blocks a drain of one copy.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "crewops.name" $c }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+spec:
+  maxUnavailable: {{ $pdb.maxUnavailable }}
+  selector:
+    matchLabels: {{- include "crewops.selector" $c | nindent 6 }}
+{{- end }}
+{{- if and $root.Values.serviceMonitor.enabled (ne $svc.kind "web") }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "crewops.name" $c }}
+  labels:
+    {{- include "crewops.labels" $c | nindent 4 }}
+    {{- with $root.Values.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels: {{- include "crewops.selector" $c | nindent 6 }}
+  endpoints:
+    - port: http
+      path: {{ include "crewops.metricsPath" $svc }}
+      interval: {{ $root.Values.serviceMonitor.interval }}
+{{- end }}
+{{- end }}
+{{- end }}

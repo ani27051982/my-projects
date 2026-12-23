@@ -34,7 +34,7 @@ class RiskService:
 
 def create_app(engine: RiskEngine, publisher: RiskPublisher, metrics: Metrics | None = None) -> FastAPI:
     service = RiskService(engine, publisher)
-    app = base_app("risk-engine", metrics or publisher.metrics)
+    app = base_app("risk-engine", metrics or publisher.metrics, breakers=lambda: publisher.breakers)
     app.state.service = service
 
     @app.post("/runs")
@@ -50,9 +50,36 @@ def create_app(engine: RiskEngine, publisher: RiskPublisher, metrics: Metrics | 
     def latest() -> dict[str, Any]:
         if publisher.redis is None:
             raise HTTPException(status_code=503, detail="no board store")
-        board = read_latest(publisher.redis)
+        try:
+            board = read_latest(publisher.redis)
+        except Exception as exc:  # noqa: BLE001 - Redis down or its circuit open
+            raise HTTPException(status_code=503, detail=f"board store unavailable: {exc}") from exc
         if board is None:
             raise HTTPException(status_code=404, detail="no board yet")
         return {**board, "stale": publisher.stale}
 
     return app
+
+
+def build_default() -> FastAPI:
+    """App factory for `crewops serve risk`: the simulated airline (SIM_SEED) until the roster store is wired,
+    Redis from REDIS_URL behind a circuit breaker, Kafka when KAFKA_BOOTSTRAP is set."""
+    return create_app(*build_parts())
+
+
+def build_parts(redis_client: Any = None) -> tuple[RiskEngine, RiskPublisher]:
+    import os
+
+    from crewops.common.bus import bus_from_env
+    from crewops.common.config import Settings
+    from crewops.data.crews import build_world
+    from crewops.data.network_sim import NetworkConfig, build_network
+
+    settings = Settings()
+    if redis_client is None:
+        import redis
+
+        redis_client = redis.Redis.from_url(settings.redis_url, socket_timeout=1)
+    world = build_world(build_network(NetworkConfig(seed=int(os.environ.get("SIM_SEED", "7")), days=3)))
+    engine = RiskEngine(world, paths=settings.paths, threshold=settings.risk_threshold)
+    return engine, RiskPublisher(bus_from_env(), redis_client, metrics=Metrics("risk-engine"))

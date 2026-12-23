@@ -12,6 +12,7 @@ dependencies = [
   "polars==2.2.0",
   "pyarrow==26.0.1",
   "scikit-learn==1.10.0",
+  "joblib==1.6.0",
   "torch==2.15.0",
   "torch-geometric==2.8.1",
   "ortools==9.15.6755",
@@ -38,6 +39,7 @@ dev = ["pytest==9.2.0", "pytest-cov", "hypothesis==6.177.3", "testcontainers==4.
 
 [project.scripts]
 crewops = "crewops.cli:app"
+crewops-ml = "crewops.ml.cli:app"
 
 [build-system]
 requires = ["setuptools>=75"]

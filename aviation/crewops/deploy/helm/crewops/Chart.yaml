@@ -1,0 +1,11 @@
+# Author: Animesh Kumar Dubey
+apiVersion: v2
+name: crewops
+description: CrewOps airline crew-disruption system - api-gateway, Java and Python services, console, optional vLLM
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+kubeVersion: ">=1.30.0-0"
+keywords: [airline, crew, disruption, kafka, spring-boot, fastapi, deck.gl]
+maintainers:
+  - name: Animesh Kumar Dubey

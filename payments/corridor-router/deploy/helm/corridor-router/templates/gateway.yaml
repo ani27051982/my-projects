@@ -34,6 +34,10 @@ spec:
           env:
             - {name: PAYOUT_API_URL, value: {{ include "corridor.url" (dict "root" $ "component" "payout-api" "port" $.Values.payoutApi.service.port) | quote }}}
             {{- include "corridor.redisUrlEnv" $ | nindent 12 }}
+            {{- if $.Values.config.redis.ownCertificateAuthority }}
+            - {name: SPRING_SSL_BUNDLE_PEM_REDIS_TRUSTSTORE_CERTIFICATE, value: "file:/etc/redis-ca/ca.crt"}
+            - {name: SPRING_DATA_REDIS_SSL_BUNDLE, value: redis}
+            {{- end }}
             - {name: OIDC_ISSUER_URI, value: {{ $.Values.config.oidc.issuerUri | quote }}}
             - {name: OIDC_JWK_SET_URI, value: {{ include "corridor.jwkSetUri" $ | quote }}}
             - {name: LIMIT_PAYOUTS_RATE, value: {{ .limits.payouts.rate | quote }}}
@@ -50,6 +54,7 @@ spec:
             {{- end }}
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
+            {{- with include "corridor.redisCaMount" $ | trim }}{{ . | nindent 12 }}{{- end }}
           startupProbe:
             httpGet: {path: /actuator/health/liveness, port: management}
             periodSeconds: 5
@@ -64,6 +69,7 @@ spec:
             {{- toYaml .resources | nindent 12 }}
       volumes:
         - {name: tmp, emptyDir: {}}
+        {{- with include "corridor.redisCaVolume" $ | trim }}{{ . | nindent 8 }}{{- end }}
 ---
 apiVersion: v1
 kind: Service

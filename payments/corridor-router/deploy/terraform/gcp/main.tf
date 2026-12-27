@@ -6,6 +6,15 @@
 locals {
   prefix = "${var.name}-${var.environment}"
 
+  # Every topic that the services write to.
+  topics = [
+    "corridor.attempt-outcomes",
+    "corridor.attempt-outcomes.dlq",
+    "corridor.payout-events",
+    "corridor.fx-observations",
+    "corridor.analytics.dlq",
+  ]
+
   labels = {
     project     = var.name
     environment = var.environment
@@ -290,7 +299,7 @@ resource "google_managed_kafka_cluster" "main" {
 
 resource "google_managed_kafka_topic" "topics" {
   provider           = google-beta
-  for_each           = toset(["corridor.attempt-outcomes", "corridor.payout-events"])
+  for_each           = toset(local.topics)
   topic_id           = each.value
   cluster            = google_managed_kafka_cluster.main.cluster_id
   location           = var.region

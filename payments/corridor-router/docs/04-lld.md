@@ -68,6 +68,7 @@ Every path except `/healthz`, `/metrics` and `GET /v1/policy` needs a Keycloak s
 | `SecurityConfig` | Checks bearer tokens against Keycloak; admin paths need the `operator` role |
 | `RateLimitConfig` | 10 payouts a second and 50 reads a second per caller, counted in Redis under a hash of the API key, or of the merchant that a token belongs to, however many tokens it fetches |
 | `AddressLimitFilter` | A wider limit per address, read from the trusted part of `X-Forwarded-For` |
+| `NewConnections` | Takes new connections on a thread of its own, so that they do not wait behind requests under load |
 | `FallbackController` | A clear 503 with `Retry-After` when the payout API is failing; a POST is never repeated by the gateway |
 
 ## Payout API (Java)
@@ -107,7 +108,7 @@ Every path except `/healthz`, `/metrics` and `GET /v1/policy` needs a Keycloak s
 
 `amount` is what the beneficiary receives, in the target currency. The service converts nothing: 2,500 for INR to EUR pays out 2,500 euros. The corridor limits, the 10,000 for a purpose code, the routes' limits and the fees are in the same currency. Answers, webhooks and events name it in `amountCurrency`.
 
-Webhooks carry `X-Corridor-Signature: t=<unix seconds>,v1=<hex>`, where the hex is HMAC-SHA256 of `<seconds>.<body>` with the merchant's secret.
+Webhooks carry `X-Corridor-Signature: t=<unix seconds>,v1=<hex>`, where the hex is HMAC-SHA256 of `<seconds>.<body>` with the merchant's secret. There is no built-in secret: without `WEBHOOK_SIGNING_SECRET` the header is missing, and a merchant should refuse such a call.
 
 ### Data model
 

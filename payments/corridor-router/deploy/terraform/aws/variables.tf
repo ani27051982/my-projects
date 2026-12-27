@@ -26,13 +26,13 @@ variable "vpc_cidr" {
 variable "kubernetes_version" {
   description = "EKS Kubernetes version."
   type        = string
-  default     = "1.31"
+  default     = "1.36"
 }
 
 variable "core_instance_types" {
-  description = "Instance types for the CPU node group."
+  description = "Instance types for the CPU node group. The nightly training asks for 2 whole CPUs, so 4 is the least."
   type        = list(string)
-  default     = ["m6i.large"]
+  default     = ["m6i.xlarge"]
 }
 
 variable "gpu_node_count" {

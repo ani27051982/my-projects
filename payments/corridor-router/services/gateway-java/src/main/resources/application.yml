@@ -132,6 +132,9 @@ management:
     health:
       probes:
         enabled: true
+        # /readyz on the public port too, for cloud load balancers that ask there. The route in the
+        # Helm chart passes on /api/ only, so the outside does not reach it.
+        add-additional-paths: true
   health:
     redis:
       enabled: false

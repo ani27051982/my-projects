@@ -10,9 +10,12 @@ x-otel: &otel
   OTEL_LOGS_ENABLED: "true"
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
 
+# One image for the route policy and the workers, so it has one set of build arguments.
 x-python: &python
   build:
     context: ./services/route-policy
+    args:
+      WITH_HF: ${WITH_HF:-false}
   image: corridor-route-policy:local
 
 services:
@@ -119,10 +122,6 @@ services:
 
   route-policy:
     <<: *python
-    build:
-      context: ./services/route-policy
-      args:
-        WITH_HF: ${WITH_HF:-false}
     environment:
       <<: *otel
       MODEL_BACKEND: onnx
@@ -366,7 +365,9 @@ services:
       context: ./services/route-policy
       dockerfile: Dockerfile.train
     user: root
+    # MLflow answers 403 to any host name that is not in this list; the trainer calls it "mlflow".
     command: ["mlflow", "server", "--host", "0.0.0.0", "--port", "5000",
+              "--allowed-hosts", "mlflow:5000,localhost:5000,127.0.0.1:5000",
               "--backend-store-uri", "sqlite:////mlflow/mlflow.db", "--artifacts-destination", "/mlflow/artifacts"]
     environment:
       MLFLOW_DISABLE_TELEMETRY: "true"

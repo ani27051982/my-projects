@@ -29,7 +29,7 @@ public class SecurityConfig {
                 .formLogin(ServerHttpSecurity.FormLoginSpec::disable)
                 .authorizeExchange(paths -> paths
                         .pathMatchers("/api/v1/admin/**").hasRole("OPERATOR")
-                        .pathMatchers("/api/**", "/actuator/**").permitAll()
+                        .pathMatchers("/api/**", "/actuator/**", "/readyz").permitAll()
                         .anyExchange().denyAll())
                 .oauth2ResourceServer(oauth -> oauth
                         .authenticationEntryPoint((exchange, error) -> Problems.write(exchange.getResponse(),

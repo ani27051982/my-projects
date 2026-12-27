@@ -14,6 +14,7 @@ import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import io.github.resilience4j.bulkhead.BulkheadRegistry;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.io.IOException;
@@ -71,6 +72,8 @@ class GatewayTest {
     private int managementPort;
     @Autowired
     private CircuitBreakerRegistry breakers;
+    @Autowired
+    private BulkheadRegistry bulkheads;
     @Autowired
     private MeterRegistry meters;
     @Autowired
@@ -192,6 +195,22 @@ class GatewayTest {
         assertThat(SEEN).isEmpty();
     }
 
+    /** A cloud load balancer has no key, and some of them only ask on the port that they send calls to. */
+    @Test
+    void aLoadBalancerCanAskOnThePublicPort() throws Exception {
+        assertThat(call("GET", "/readyz", null).statusCode()).isEqualTo(200);
+        assertThat(call("GET", "/livez", null).statusCode()).as("nobody needs this one").isIn(401, 403);
+        assertThat(SEEN).isEmpty();
+    }
+
+    /** Otherwise a new caller waits behind the requests of everybody who is connected already. */
+    @Test
+    void aThreadOfItsOwnTakesNewConnections() throws Exception {
+        assertThat(call("GET", "/api/v1/routes", null, "X-Api-Key", uniqueKey()).statusCode()).isEqualTo(200);
+        assertThat(Thread.getAllStackTraces().keySet()).extracting(Thread::getName)
+                .anyMatch(name -> name.startsWith("accept-select"));
+    }
+
     @Test
     void operatorPathsNeedAValidTokenWithTheRole() throws Exception {
         String path = "/api/v1/admin/payouts/held";
@@ -264,6 +283,19 @@ class GatewayTest {
                 .endsWith("passed 10.2.2.2");
     }
 
+    /** Google's load balancer adds the caller's address and then its own: two places to count back. */
+    @Test
+    void behindGooglesLoadBalancerTheCallerIsCounted() {
+        AddressLimitFilter strict = new AddressLimitFilter(context, 1, 1, 2);
+        var passed = new java.util.ArrayList<String>();
+        for (String address : List.of("10.3.3.3", "10.4.4.4", "10.5.5.5")) {
+            strict.filter(MockServerWebExchange.from(MockServerHttpRequest.get("/api/v1/routes")
+                    .header("X-Forwarded-For", "6.6.6.6, " + address + ", 34.1.1.1")),
+                    next -> Mono.fromRunnable(() -> passed.add(address))).block();
+        }
+        assertThat(passed).containsExactly("10.3.3.3", "10.4.4.4", "10.5.5.5");
+    }
+
     @Test
     void bigBodiesAreRefused() throws Exception {
         assertThat(call("POST", "/api/v1/payouts", "x".repeat(70_000), "X-Api-Key", uniqueKey()).statusCode())
@@ -304,11 +336,23 @@ class GatewayTest {
         var answers = Stream.generate(() -> http.sendAsync(HttpRequest.newBuilder(
                         URI.create("http://127.0.0.1:" + port + "/api/v1/payouts")).header("X-Api-Key", uniqueKey())
                         .POST(BodyPublishers.ofString("{}")).build(), BodyHandlers.ofString()))
-                .limit(80).toList();
+                .limit(60).toList();
         var codes = answers.stream().map(answer -> answer.join().statusCode()).toList();
-        assertThat(codes).as("60 fit, the rest is told to come back").contains(200, 503);
-        assertThat(codes.stream().filter(code -> code == 200).count()).isGreaterThanOrEqualTo(60);
+        assertThat(codes).as("60 fit").hasSize(60).containsOnly(200);
+
+        // Every place is taken here by hand, so that it does not depend on the machine's speed who is in at once.
+        var places = bulkheads.bulkhead("payout-api");
+        for (int i = 0; i < 60; i++) assertThat(places.tryAcquirePermission()).isTrue();
+        try {
+            for (int i = 0; i < 12; i++) {
+                assertThat(call("POST", "/api/v1/payouts", "{}", "X-Api-Key", uniqueKey()).statusCode())
+                        .as("the rest is told to come back").isEqualTo(503);
+            }
+        } finally {
+            for (int i = 0; i < 60; i++) places.releasePermission();
+        }
         assertThat(breakers.circuitBreaker("payout-api").getState().name()).isEqualTo("CLOSED");
+        assertThat(call("POST", "/api/v1/payouts", "{}", "X-Api-Key", uniqueKey()).statusCode()).isEqualTo(200);
     }
 
     @Test

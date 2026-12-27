@@ -10,11 +10,11 @@ Corridor Router runs the same way on every cloud: the containers go to a managed
 | Network policy | Enforces the chart's NetworkPolicy objects | VPC CNI network policy | Azure CNI with Calico | Dataplane V2 (built in) |
 | Container registry (Terraform) | Holds the five images | Amazon ECR | Azure Container Registry | Artifact Registry |
 | PostgreSQL (Terraform) | Payouts, decisions with propensities, attempts, webhooks, review queue | Amazon RDS for PostgreSQL 16 | Azure Database for PostgreSQL Flexible Server | Cloud SQL for PostgreSQL 16 |
-| Redis (Terraform) | Rate limits, shared switches and the Feast online store for route health | Amazon ElastiCache for Redis | Azure Cache for Redis | Memorystore for Redis |
+| Redis (Terraform) | Rate limits, shared switches and the Feast online store for route health | Amazon ElastiCache for Redis | Azure Managed Redis | Memorystore for Redis |
 | Kafka (Terraform) | Attempt outcome and payout events | Amazon MSK | Azure Event Hubs (Kafka endpoint) | Managed Service for Apache Kafka |
 | ClickHouse | Analytics, weekly report and training data (optional) | ClickHouse Cloud on AWS, or the ClickHouse operator on EKS | ClickHouse Cloud on Azure, or the operator on AKS | ClickHouse Cloud on Google Cloud, or the operator on GKE |
 | Partner signing keys | Signs payment messages | AWS CloudHSM (PKCS#11), or a PKCS#12 file in Secrets Manager | Azure Cloud HSM (PKCS#11), or a file in Key Vault | Cloud HSM through its PKCS#11 library, or a file in Secret Manager |
-| Secrets (Terraform) | Merchant API keys, service client secret, webhook secret, passwords | AWS Secrets Manager with External Secrets Operator | Azure Key Vault with the Secrets Store CSI driver | Secret Manager with External Secrets Operator |
+| Secrets (Terraform) | Merchant API keys, service client secret, webhook secret, passwords | AWS Secrets Manager with External Secrets Operator | Azure Key Vault with External Secrets Operator | Secret Manager with External Secrets Operator |
 | Workload identity (Terraform) | Lets pods read secrets and models without keys | IAM roles for service accounts (IRSA) | Microsoft Entra Workload ID | GKE Workload Identity |
 | Model artifacts (Terraform) | MLflow artifact store: policy.npz, policy.onnx, fx_forecaster.joblib | Amazon S3 | Azure Blob Storage | Cloud Storage |
 | MLflow tracking server | Experiments and the model registry with champion and candidate aliases | MLflow on EKS with an RDS database, or Amazon SageMaker managed MLflow | MLflow on AKS with a PostgreSQL database, or Azure Machine Learning (MLflow compatible) | MLflow on GKE with a Cloud SQL database |
@@ -41,7 +41,7 @@ Corridor Router runs the same way on every cloud: the containers go to a managed
 Prices change, so check each cloud's calculator. The main drivers, from largest to smallest, are:
 
 1. The GPU node, if you scale it up (one A10G, T4 or L4 node running all month is the biggest single item).
-2. Kubernetes worker nodes (three 4-vCPU nodes in the default sizing).
+2. Kubernetes worker nodes with 4 vCPUs each: three on AWS and Google Cloud, two at the start on Azure.
 3. Managed Kafka (MSK brokers, Event Hubs throughput units or Managed Kafka vCPUs).
 4. PostgreSQL (doubles with high availability).
 5. Redis, NAT gateways, load balancers and logs.

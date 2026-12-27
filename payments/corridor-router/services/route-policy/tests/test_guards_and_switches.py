@@ -2,13 +2,20 @@
 """Service tokens, circuit breakers and the switches that all replicas share."""
 
 import time
+from datetime import UTC, datetime, timedelta
+from ipaddress import ip_address
 
 import httpx
 import pytest
 import redis
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from feast.infra.online_stores.redis import RedisOnlineStore
+from testcontainers.core.container import DockerContainer
+from testcontainers.core.wait_strategies import LogMessageWaitStrategy
 
 from app.health import HealthMonitor
 from app.main import create_app
@@ -184,3 +191,61 @@ def test_without_redis_the_last_switches_stay_and_changes_are_refused(trained, a
     )
     refused = client.post("/v1/admin/kill-switch?enabled=true")
     assert refused.status_code == 503 and "nothing was changed" in refused.json()["detail"]
+
+
+@pytest.fixture
+def private_redis(tmp_path):
+    """A Redis behind TLS, with a certificate from an authority that nobody knows."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "private")])
+    now = datetime.now(UTC)
+    names = x509.SubjectAlternativeName(
+        [x509.DNSName("localhost"), x509.IPAddress(ip_address("127.0.0.1"))]
+    )
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(names, critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    pem = serialization.Encoding.PEM
+    own_ca = tmp_path / "ca.crt"
+    own_ca.write_bytes(certificate.public_bytes(pem))
+    private = serialization.PrivateFormat.PKCS8
+    (tmp_path / "tls.key").write_bytes(
+        key.private_bytes(pem, private, serialization.NoEncryption())
+    )
+    tmp_path.chmod(0o755)
+    for file in tmp_path.iterdir():
+        file.chmod(0o644)
+    command = (
+        "redis-server --port 0 --tls-port 6379 --tls-auth-clients no "
+        "--tls-cert-file /tls/ca.crt --tls-key-file /tls/tls.key"
+    )
+    box = DockerContainer("redis:8-alpine").with_volume_mapping(str(tmp_path), "/tls", "ro")
+    with (
+        box.with_command(command)
+        .with_exposed_ports(6379)
+        .waiting_for(LogMessageWaitStrategy("Ready to accept connections"))
+    ):
+        yield f"127.0.0.1:{box.get_exposed_port(6379)}", own_ca
+
+
+def test_a_redis_with_its_own_certificate_authority(private_redis, monkeypatch):
+    address, own_ca = private_redis
+    with pytest.raises(redis.ConnectionError, match="certificate"):
+        connect(f"rediss://{address}").ping()
+    monkeypatch.setenv("REDIS_CA_CERT", str(own_ca))
+    assert connect(f"rediss://{address}").ping()
+    # Feast gets the same file inside its connection string.
+    _, settings = RedisOnlineStore._parse_connection_string(
+        f"{address},ssl=true,ssl_ca_certs={own_ca}"
+    )
+    host, port = address.split(":")
+    assert redis.Redis(host=host, port=int(port), **settings).ping()

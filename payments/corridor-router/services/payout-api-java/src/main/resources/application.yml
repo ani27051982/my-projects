@@ -117,8 +117,9 @@ corridor:
   events:
     enabled: ${CORRIDOR_EVENTS_ENABLED:false}
   webhooks:
-    # Local default only; a real deployment sets WEBHOOK_SIGNING_SECRET from a secret store.
-    signing-secret: ${WEBHOOK_SIGNING_SECRET:local-webhook-secret}
+    # From a secret store. Without one webhooks go out unsigned, so merchants can tell; never put a
+    # default here, because anyone could then sign with it.
+    signing-secret: ${WEBHOOK_SIGNING_SECRET:}
     allow-http: ${WEBHOOK_ALLOW_HTTP:false}
     allowed-hosts: ${WEBHOOK_ALLOWED_HOSTS:}
     max-attempts: 6

@@ -38,8 +38,8 @@ Java owns money movement: it decides which routes are allowed, persists every de
 | PostgreSQL away | New payouts get a clear 503 with `Retry-After`; nothing is accepted that can't be saved | Alert: payout API errors |
 | Redis away | The gateway lets calls through without limits, and each route policy uses its own health view | Alert: rate limits off |
 | Kafka away | Payouts and webhooks go on; events wait in the outbox. They go out later in any order, and the outcome worker leaves out results more than a minute older than the newest one of the route | Alert: outbox waiting |
-| A merchant's webhook receiver down | A breaker per host pauses only that receiver, with six tries over time | Failed webhooks on the dashboard |
-| vLLM or Hugging Face model error | The rules normaliser answers; an uncertain answer goes to the review queue | Reason source on the dashboard |
+| A merchant's webhook receiver down | A breaker per host pauses only that receiver, with six tries over time | Alert: webhooks given up |
+| vLLM or Hugging Face model error | The rules normaliser answers; an uncertain answer goes to the review queue | Reasons sent to review on the dashboard |
 | Too much load | The gateway answers 429 per merchant and 503 when its bulkhead is full, before the payout API suffers | Rate-limited calls on the dashboard |
 
 The [failure tests](../infra/faults/run_faults.py) break these connections on the running platform and pass only when the payouts end correctly and the alert arrives.
@@ -48,6 +48,6 @@ The [failure tests](../infra/faults/run_faults.py) break these connections on th
 
 ![Cloud deployment](architecture/cloud-deployment.png)
 
-The same Helm chart runs on EKS, AKS and GKE, with managed PostgreSQL, Redis and Kafka from the Terraform. The Kubernetes Gateway API carries public traffic to the gateway service, and network policies allow only the connections in the picture. See the [deployment guide](07-deploy-to-the-cloud.md) and the [services table](06-cloud-services.md).
+The same Helm chart runs on EKS, AKS and GKE, with managed PostgreSQL, Redis and Kafka from the Terraform. The Kubernetes Gateway API carries public traffic to the gateway service, and network policies let each pod be called only by the ones that call it in the picture (on AWS and Azure the gateway accepts the whole private network, where the load balancer is). See the [deployment guide](07-deploy-to-the-cloud.md) and the [services table](06-cloud-services.md).
 
 [Back to the project](../README.md)

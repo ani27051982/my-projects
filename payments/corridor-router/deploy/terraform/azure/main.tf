@@ -1,11 +1,20 @@
 # Author: Animesh Kumar Dubey
-# Corridor Router on Azure: AKS with CPU and GPU pools, PostgreSQL Flexible Server, Azure Cache
-# for Redis, Event Hubs with the Kafka endpoint, ACR, Key Vault, workload identity and a
+# Corridor Router on Azure: AKS with CPU and GPU pools, PostgreSQL Flexible Server, Azure
+# Managed Redis, Event Hubs with the Kafka endpoint, ACR, Key Vault, workload identity and a
 # storage account for MLflow artifacts.
 
 locals {
   prefix = "${var.name}-${var.environment}"
   flat   = replace("${var.name}${var.environment}", "-", "")
+
+  # Every topic that the services write to; clients may not create any here.
+  topics = [
+    "corridor.attempt-outcomes",
+    "corridor.attempt-outcomes.dlq",
+    "corridor.payout-events",
+    "corridor.fx-observations",
+    "corridor.analytics.dlq",
+  ]
 
   tags = {
     project     = "corridor-router"
@@ -178,16 +187,22 @@ resource "azurerm_postgresql_flexible_server_database" "corridor" {
 }
 
 # ---------------------------------------------------------------- Redis (Feast online store)
-resource "azurerm_redis_cache" "main" {
-  name                 = "redis-${local.prefix}-${random_string.suffix.result}"
-  location             = azurerm_resource_group.main.location
-  resource_group_name  = azurerm_resource_group.main.name
-  capacity             = 1
-  family               = var.high_availability ? "P" : "C"
-  sku_name             = var.high_availability ? "Premium" : "Standard"
-  non_ssl_port_enabled = false
-  minimum_tls_version  = "1.2"
-  tags                 = local.tags
+# Azure Managed Redis: since April 2026 a new customer cannot create an Azure Cache for Redis any more, and
+# that service ends in September 2028. TLS on port 10000. NoCluster, because the services use plain clients.
+resource "azurerm_managed_redis" "main" {
+  name                      = "redis-${local.prefix}-${random_string.suffix.result}"
+  location                  = azurerm_resource_group.main.location
+  resource_group_name       = azurerm_resource_group.main.name
+  sku_name                  = var.redis_sku
+  high_availability_enabled = var.high_availability
+  tags                      = local.tags
+
+  default_database {
+    access_keys_authentication_enabled = true
+    client_protocol                    = "Encrypted"
+    clustering_policy                  = "NoCluster"
+    eviction_policy                    = "VolatileLRU"
+  }
 }
 
 # ---------------------------------------------------------------- Kafka (Event Hubs)
@@ -202,7 +217,7 @@ resource "azurerm_eventhub_namespace" "main" {
 }
 
 resource "azurerm_eventhub" "topics" {
-  for_each          = toset(["corridor.attempt-outcomes", "corridor.payout-events"])
+  for_each          = toset(local.topics)
   name              = each.value
   namespace_id      = azurerm_eventhub_namespace.main.id
   partition_count   = 4

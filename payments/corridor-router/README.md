@@ -63,7 +63,7 @@ The reward is settlement value minus cost and time penalties, with a penalty for
 - [Recommended services on each cloud](docs/06-cloud-services.md)
 - Deployment guides: [all clouds](docs/07-deploy-to-the-cloud.md), [AWS](docs/08-deploy-aws.md), [Azure](docs/09-deploy-azure.md), [Google Cloud](docs/10-deploy-gcp.md)
 - As built: [HLD](docs/architecture/hld.png), [cloud deployment](docs/architecture/cloud-deployment.png), [components](docs/architecture/lld-components.png), [tables and events](docs/architecture/lld-tables-and-events.png), [payout flow](docs/architecture/lld-routing-sequence.png), [when a partner does not answer](docs/architecture/lld-no-answer.png), [payout states](docs/architecture/lld-payout-states.png)
-- Original target design: [HLD](docs/architecture/target-hld.png), [deployment](docs/architecture/target-deployment.png), [modules](docs/architecture/target-modules.png), [data model](docs/architecture/target-data-model.png), [routing sequence](docs/architecture/target-routing-sequence.png), [policy promotion](docs/architecture/target-promotion-sequence.png)
+- Original target design, kept for history and out of date where it differs from the pictures above: its routing sequence sends a timeout on to another partner, which the built system never does, because it could pay twice. Pictures: [HLD](docs/architecture/target-hld.png), [deployment](docs/architecture/target-deployment.png), [modules](docs/architecture/target-modules.png), [data model](docs/architecture/target-data-model.png), [routing sequence](docs/architecture/target-routing-sequence.png), [policy promotion](docs/architecture/target-promotion-sequence.png)
 
 ## What it covers, and what needs an outside party
 
@@ -119,9 +119,9 @@ Follow the [deployment guide](docs/07-deploy-to-the-cloud.md). The Terraform in 
 
 | Kind | What runs | Coverage gate |
 |---|---|---|
-| Unit and integration, payout API | 96 tests on real PostgreSQL and Kafka, with crash and restart of the saga | 99% lines and branches |
-| Unit and integration, gateway | 17 tests on a real Redis | 99% lines and branches |
-| Unit and integration, Python | 127 tests with real Redis, Kafka, ClickHouse, PostgreSQL, Feast and MLflow, and one more with the real Hugging Face model in CI | 99% lines and branches |
+| Unit and integration, payout API | 97 tests on real PostgreSQL and Kafka, with crash and restart of the saga | 99% lines and branches |
+| Unit and integration, gateway | 20 tests on a real Redis | 99% lines and branches |
+| Unit and integration, Python | 128 tests with real Redis, Kafka, ClickHouse, PostgreSQL, Feast and MLflow, and one more with the real Hugging Face model in CI | 99% lines and branches |
 | Unit, partner simulator | 18 tests | 99% lines and branches |
 | End to end and regression | About 45 checks on the whole platform: payout to webhook, held payout to alert mail, limits, sign-in, logs without names | |
 | Load | 20 payouts a second for normal use and 60 at peak, then a check at the banks and in the database that nothing was lost or paid twice | |

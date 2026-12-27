@@ -140,15 +140,26 @@ class UnitTests {
         assertThat(p.simulation().seed()).isEqualTo(42);
     }
 
-    @Test
-    void theDefaultsAcceptNoApiKey() throws Exception {
+    private static org.springframework.boot.context.properties.bind.Binder defaults() throws java.io.IOException {
         var defaults = new org.springframework.core.env.StandardEnvironment();
         new org.springframework.boot.env.YamlPropertySourceLoader().load("defaults",
                 new org.springframework.core.io.ClassPathResource("application.yml"))
                 .forEach(defaults.getPropertySources()::addLast);
-        CorridorProperties bound = org.springframework.boot.context.properties.bind.Binder.get(defaults)
-                .bind("corridor", CorridorProperties.class).get();
+        return org.springframework.boot.context.properties.bind.Binder.get(defaults);
+    }
+
+    @Test
+    void theDefaultsAcceptNoApiKey() throws Exception {
+        CorridorProperties bound = defaults().bind("corridor", CorridorProperties.class).get();
         assertThat(bound.security().apiKeys()).isEmpty();
+    }
+
+    /** A secret that everybody can read here would let everybody sign. */
+    @Test
+    void theDefaultsHoldNoWebhookSecret() throws Exception {
+        var webhooks = defaults().bind("corridor.webhooks",
+                com.animesh.payments.webhook.WebhookProperties.class).get();
+        assertThat(webhooks.secretFor("merchant-1")).isNullOrEmpty();
     }
 
     @Test

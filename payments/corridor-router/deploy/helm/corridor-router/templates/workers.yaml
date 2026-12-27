@@ -46,7 +46,7 @@ spec:
             {{- else if eq $component "analytics" }}
             {{- include "corridor.clickhouseEnv" $ | nindent 12 }}
             {{- else }}
-            {{- include "corridor.redisUrlEnv" $ | nindent 12 }}
+            {{- include "corridor.redisPythonEnv" $ | trim | nindent 12 }}
             - {name: FX_FEED_URL, value: {{ $.Values.config.fx.feedUrl | quote }}}
             - {name: FX_INTERVAL_SECONDS, value: {{ $.Values.config.fx.intervalSeconds | quote }}}
             - {name: PARTNER_BASE_URL, value: {{ required "config.fx.partnerBaseUrl is required" $.Values.config.fx.partnerBaseUrl | quote }}}
@@ -66,6 +66,9 @@ spec:
           {{- end }}
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
+            {{- if eq $component "fx-worker" }}
+            {{- with include "corridor.redisCaMount" $ | trim }}{{ . | nindent 12 }}{{- end }}
+            {{- end }}
             {{- if and (eq $component "fx-worker") $.Values.config.partners.tlsSecret }}
             - {name: partner-tls, mountPath: /etc/partners/tls, readOnly: true}
             {{- end }}
@@ -73,6 +76,9 @@ spec:
             {{- toYaml $worker.spec.resources | nindent 12 }}
       volumes:
         - {name: tmp, emptyDir: {}}
+        {{- if eq $component "fx-worker" }}
+        {{- with include "corridor.redisCaVolume" $ | trim }}{{ . | nindent 8 }}{{- end }}
+        {{- end }}
         {{- if and (eq $component "fx-worker") $.Values.config.partners.tlsSecret }}
         - {name: partner-tls, secret: {secretName: {{ $.Values.config.partners.tlsSecret }}}}
         {{- end }}

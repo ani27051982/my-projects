@@ -22,9 +22,11 @@ spec:
       hostname: {{ .host | quote }}
       port: 443
       protocol: HTTPS
+      {{- with .tls.secretName }}
       tls:
         mode: Terminate
-        certificateRefs: [{kind: Secret, name: {{ .tls.secretName }}}]
+        certificateRefs: [{kind: Secret, name: {{ . }}}]
+      {{- end }}
     {{- else }}
     - name: http
       hostname: {{ .host | quote }}
@@ -55,5 +57,51 @@ spec:
           port: {{ $.Values.gateway.service.port }}
       timeouts:
         request: 15s
+{{- $gateway := include "corridor.componentName" $ctx }}
+{{- if eq .healthCheck "gke" }}
+---
+apiVersion: networking.gke.io/v1
+kind: HealthCheckPolicy
+metadata:
+  name: {{ $gateway }}
+  labels:
+    {{- include "corridor.componentLabels" $ctx | nindent 4 }}
+spec:
+  targetRef: {group: "", kind: Service, name: {{ $gateway }}}
+  default:
+    config:
+      type: HTTP
+      httpHealthCheck: {portSpecification: USE_SERVING_PORT, requestPath: /readyz}
+{{- else if eq .healthCheck "aws" }}
+---
+apiVersion: gateway.k8s.aws/v1beta1
+kind: TargetGroupConfiguration
+metadata:
+  name: {{ $gateway }}
+  labels:
+    {{- include "corridor.componentLabels" $ctx | nindent 4 }}
+spec:
+  targetReference: {kind: Service, name: {{ $gateway }}}
+  defaultConfiguration:
+    # Straight to the pods: the default goes through a port of the nodes, which the service has not.
+    targetType: ip
+    healthCheckConfig: {healthCheckProtocol: HTTP, healthCheckPath: /readyz}
+{{- else if eq .healthCheck "azure" }}
+---
+# Without it Azure uses the readiness probe, on a port that the network policy keeps shut for it.
+apiVersion: alb.networking.azure.io/v1
+kind: HealthCheckPolicy
+metadata:
+  name: {{ $gateway }}
+  labels:
+    {{- include "corridor.componentLabels" $ctx | nindent 4 }}
+spec:
+  targetRef: {group: "", kind: Service, name: {{ $gateway }}, namespace: {{ $.Release.Namespace }}}
+  default:
+    port: 8088
+    http: {path: /readyz}
+{{- else if .healthCheck }}
+{{- fail "publicRoute.healthCheck is aws, azure or gke" }}
+{{- end }}
 {{- end }}
 {{- end }}

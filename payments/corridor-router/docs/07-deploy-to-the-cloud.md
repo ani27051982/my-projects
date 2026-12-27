@@ -62,12 +62,12 @@ For the Hugging Face reason model, build the route policy with `--build-arg WITH
 | Add-on | Why |
 |---|---|
 | A Gateway API controller | Public HTTPS for the gateway (each cloud guide names the class to use); on any other cluster, Envoy Gateway |
-| External Secrets Operator or the Secrets Store CSI driver | Copies secrets from the cloud's secret store into the `corridor-router-secrets` Secret |
+| External Secrets Operator | Copies secrets from the cloud's secret store into the `corridor-router-secrets` Secret |
 | An OpenTelemetry Collector | Receives traces and logs on port 4318 and sends them to the cloud's services; [the local configuration](../infra/observability) shows how it masks account numbers |
 | Prometheus Operator | Only for `monitoring.enabled: true`, which adds the scrape targets and alert rules |
 | KubeRay operator | Only for `rayCluster.enabled: true` |
 | The NVIDIA device plugin | Only if you scale the GPU pool up for vLLM |
-| MLflow | Tracking server for the model registry, with the bucket from Terraform for artifacts |
+| MLflow | Tracking server for the model registry, with the bucket from Terraform for artifacts. The values files expect a service named `mlflow` in the namespace `mlops`; since version 3.5 MLflow refuses host names that it does not know, so use the long address `mlflow.mlops.svc.cluster.local` or start it with `--allowed-hosts` |
 
 ## Stage 4: store the secrets
 
@@ -75,12 +75,13 @@ Create one secret in the cloud's secret store with these keys, and sync it into 
 
 | Key | Value |
 |---|---|
-| `DATABASE_PASSWORD` | From Terraform output (or the RDS-managed secret on AWS) |
+| `DATABASE_PASSWORD` | The `postgres_password` output of Terraform |
 | `SERVICE_CLIENT_SECRET` | The secret of the `corridor-payout-api` client in Keycloak, which the payout API uses to call the route policy |
-| `WEBHOOK_SIGNING_SECRET` | A long random string; merchants verify webhooks with it |
+| `WEBHOOK_SIGNING_SECRET` | A long random string; merchants verify webhooks with it. There is no default |
 | `MERCHANT_KEYS_JSON` | `{"corridor":{"security":{"api-keys":{"<api key>":"<merchant id>"}}}}`. Only these keys work; the demo key of the local stack does not |
 | `REDIS_CONNECTION_STRING` | Feast format, for example `host:6379,ssl=true,password=<token>` |
 | `REDIS_URL` | The same server for the gateway and the shared switches: `rediss://:<token>@host:6379` |
+| `REDIS_CA_CERT` | Only on Google Cloud, where Redis has a certificate authority of its own (see its guide) |
 | `PARTNER_SIGNING_PASSWORD` | Only with real partners: the password of the PKCS#12 file |
 | `CLICKHOUSE_PASSWORD`, `DATABASE_READ_URL` | Only with analytics and the training data export |
 | `SMTP_USER`, `SMTP_PASSWORD` | Only with the weekly report |
@@ -95,6 +96,8 @@ helm upgrade --install corridor-router payments/corridor-router/deploy/helm/corr
   -f payments/corridor-router/deploy/helm/corridor-router/values-<aws|azure|gcp>.yaml \
   --set images.registry=$REGISTRY --wait
 ```
+
+The first install uses the model inside the image, because a new MLflow has no approved one.
 
 Replace every `<...>` in the values file with the Terraform outputs first, or pass them with `--set`.
 
@@ -113,8 +116,8 @@ This is a payout of 2,500 euros: `amount` is what the beneficiary receives, in t
 ## Model releases in the cloud
 
 1. The training CronJob runs nightly, logs the run in MLflow and registers a new version. A version that passes the off-policy gate gets the alias `candidate`.
-2. To try it on live traffic, set `routePolicy.modelFromRegistry.candidate: true` and the rollout to `shadow`, then `canary` through the operator API (`POST /api/v1/admin/routing/rollout`).
-3. A person approves it: `python -m app.registry approve --version <n> --by <name>` moves the `champion` alias. Restarting the route policy picks it up.
+2. To try it on live traffic (from the second model on, when a champion exists), set `routePolicy.modelFromRegistry.candidate: true` and the rollout to `shadow`, then `canary` through the operator API (`POST /api/v1/admin/routing/rollout`).
+3. A person approves it: `python -m app.registry approve --version <n> --by <name>` moves the `champion` alias. After the first approval, set `routePolicy.modelFromRegistry.enabled: true` and upgrade the chart; from then on, restarting the route policy picks up the champion. Not earlier: without a champion the pods cannot start.
 4. The kill switch (`POST /api/v1/admin/routing/kill-switch?enabled=true`) returns all routing to the cheapest-price rule at once.
 
 ## Tearing down

@@ -109,6 +109,30 @@ app.kubernetes.io/component: {{ .component }}
 {{- end }}
 {{- end }}
 
+{{/* The same for the Python services, which also need to be told about a Redis's own authority. */}}
+{{- define "corridor.redisPythonEnv" -}}
+{{ include "corridor.redisUrlEnv" . }}
+{{- if .Values.config.redis.ownCertificateAuthority }}
+- {name: REDIS_CA_CERT, value: /etc/redis-ca/ca.crt}
+{{- end }}
+{{- end }}
+
+{{/* The certificate authority of a Redis that has its own: mount and volume. Call with the root context. */}}
+{{- define "corridor.redisCaMount" -}}
+{{- if .Values.config.redis.ownCertificateAuthority }}
+- {name: redis-ca, mountPath: /etc/redis-ca, readOnly: true}
+{{- end }}
+{{- end }}
+
+{{- define "corridor.redisCaVolume" -}}
+{{- if .Values.config.redis.ownCertificateAuthority }}
+- name: redis-ca
+  secret:
+    secretName: {{ include "corridor.secretName" . }}
+    items: [{key: REDIS_CA_CERT, path: ca.crt}]
+{{- end }}
+{{- end }}
+
 {{- define "corridor.clickhouseEnv" -}}
 - {name: CLICKHOUSE_URL, value: {{ required "config.clickhouse.url is required" .Values.config.clickhouse.url | quote }}}
 - {name: CLICKHOUSE_USER, value: {{ .Values.config.clickhouse.user | quote }}}

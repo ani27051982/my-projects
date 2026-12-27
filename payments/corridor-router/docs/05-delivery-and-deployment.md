@@ -25,6 +25,7 @@ mvn verify
 | End to end | [check_stack.py](../infra/e2e/check_stack.py) on the whole platform; it also guards against regressions of the first version's behaviour |
 | Load | [run.sh](../infra/load/run.sh): k6 through the gateway, then a comparison of the API, the database and the banks' ledgers |
 | Failures | [run_faults.py](../infra/faults/run_faults.py): Toxiproxy cuts or silences one connection at a time |
+| Chart and clouds | [check_chart.sh](../deploy/helm/check_chart.sh): schemas, and what a first install in each cloud needs; [check_cloud.py](../infra/scan/check_cloud.py): services that are still sold, a creator for every Kafka topic, pods that fit their machines. It also warns 90 days before a cloud ends the support of a Kubernetes version, and fails only on Mondays, once no new cluster can have it |
 | Alert rules | [alerts_test.yml](../infra/observability/alerts_test.yml): the error alert fires during a database outage and stays quiet for a single failed call |
 
 To run the whole-system tests yourself:
@@ -52,7 +53,7 @@ Measured on one machine with 4 CPUs that ran the load generator and all 20 conta
 
 ## CI
 
-The [workflow](../../../.github/workflows/corridor-router.yml) runs when this project changes. It tests all four services with a 99% gate on lines and branches, publishes the coverage badges, scans every image, checks the Helm chart in kind, validates the Terraform and runs the end-to-end check. The load and failure tests run on the main branch, and the security scan also runs every Monday. A finding may be accepted in [grype.yaml](../infra/scan/grype.yaml) only with a reason and a last day.
+The [workflow](../../../.github/workflows/corridor-router.yml) runs when this project changes. It tests all four services with a 99% gate on lines and branches, publishes the coverage badges, scans every image, checks the Helm chart in kind, validates the Terraform, trains a small model into MLflow and runs the end-to-end check. The load and failure tests run on the main branch, and the security scan also runs every Monday. A finding may be accepted in [grype.yaml](../infra/scan/grype.yaml) only with a reason and a last day.
 
 ## Model release
 

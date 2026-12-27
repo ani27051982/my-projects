@@ -56,10 +56,23 @@ module "eks" {
     coredns                = {}
     kube-proxy             = {}
     eks-pod-identity-agent = {}
+    metrics-server         = {} # the chart's autoscaling reads CPU use from it
 
     vpc-cni = {
       # The VPC CNI enforces Kubernetes NetworkPolicy objects when this is on.
       configuration_values = jsonencode({ enableNetworkPolicy = "true" })
+    }
+  }
+
+  # The add-on's metrics-server listens on 10251, which version 20 of this module does not open.
+  node_security_group_additional_rules = {
+    ingress_cluster_metrics_server = {
+      description                   = "Cluster API to metrics-server"
+      protocol                      = "tcp"
+      from_port                     = 10251
+      to_port                       = 10251
+      type                          = "ingress"
+      source_cluster_security_group = true
     }
   }
 
@@ -73,7 +86,7 @@ module "eks" {
     }
 
     gpu = {
-      ami_type       = "AL2_x86_64_GPU"
+      ami_type       = "AL2023_x86_64_NVIDIA"
       instance_types = ["g5.xlarge"]
       min_size       = 0
       max_size       = 2
@@ -128,6 +141,13 @@ resource "aws_security_group" "data" {
   }
 }
 
+# Not a password managed by RDS: that one changes every seven days, and the payout API reads its
+# password only when a pod starts.
+resource "random_password" "postgres" {
+  length  = 32
+  special = false
+}
+
 resource "aws_db_instance" "postgres" {
   identifier                          = local.prefix
   engine                              = "postgres"
@@ -138,7 +158,7 @@ resource "aws_db_instance" "postgres" {
   storage_encrypted                   = true
   db_name                             = "corridor"
   username                            = "corridor"
-  manage_master_user_password         = true
+  password                            = random_password.postgres.result
   multi_az                            = var.high_availability
   db_subnet_group_name                = module.vpc.database_subnet_group_name
   vpc_security_group_ids              = [aws_security_group.data.id]
@@ -181,10 +201,25 @@ resource "aws_elasticache_replication_group" "redis" {
 }
 
 # ---------------------------------------------------------------- Kafka
+# Amazon MSK creates no topics by itself. With this the first message creates its topic, as in the
+# local stack; everything else keeps Amazon's defaults.
+resource "aws_msk_configuration" "kafka" {
+  name              = local.prefix
+  server_properties = <<-EOT
+    auto.create.topics.enable=true
+    num.partitions=4
+  EOT
+}
+
 resource "aws_msk_cluster" "kafka" {
   cluster_name           = local.prefix
-  kafka_version          = "3.6.0"
+  kafka_version          = "3.9.x"
   number_of_broker_nodes = var.high_availability ? 3 : 2
+
+  configuration_info {
+    arn      = aws_msk_configuration.kafka.arn
+    revision = aws_msk_configuration.kafka.latest_revision
+  }
 
   broker_node_group_info {
     instance_type   = "kafka.t3.small"
@@ -267,7 +302,7 @@ data "aws_iam_policy_document" "app_assume" {
 data "aws_iam_policy_document" "app" {
   statement {
     actions   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
-    resources = [aws_secretsmanager_secret.app.arn, aws_db_instance.postgres.master_user_secret[0].secret_arn]
+    resources = [aws_secretsmanager_secret.app.arn]
   }
 
   statement {

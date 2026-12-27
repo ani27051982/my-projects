@@ -36,6 +36,11 @@ output "postgres_password" {
   sensitive = true
 }
 
+output "redis_ca_certificates" {
+  description = "Memorystore signs its own certificate, so the services need these to trust it."
+  value       = join("\n", google_redis_instance.main.server_ca_certs[*].cert)
+}
+
 output "redis_auth_string" {
   value     = google_redis_instance.main.auth_string
   sensitive = true

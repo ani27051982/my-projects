@@ -31,9 +31,12 @@ config:
     user: corridor
     poolSize: 20
   redis:
-    connectionString: redis:6379   # Feast format, for example host:6380,ssl=true,password=...
+    connectionString: redis:6379   # Feast format, for example host:6379,ssl=true,password=...
     url: redis://redis:6379        # the same server for the gateway and the shared switches
     fromSecret: false              # read REDIS_CONNECTION_STRING and REDIS_URL from the secret instead
+    # The server has a certificate authority of its own (Memorystore): the secret then also holds
+    # REDIS_CA_CERT, which the pods get as the file /etc/redis-ca/ca.crt.
+    ownCertificateAuthority: false
   kafka:
     bootstrapServers: kafka:9092
     eventsEnabled: true
@@ -69,13 +72,13 @@ config:
   webhooks:
     allowedHosts: ""               # comma-separated merchant domains; empty allows any public https host
   mlflow:
-    trackingUri: ""                # for example http://mlflow.mlops:5000
+    trackingUri: ""                # for example http://mlflow.mlops.svc.cluster.local:5000
 
 # Secret with DATABASE_PASSWORD, SERVICE_CLIENT_SECRET (the payout API's Keycloak client),
 # WEBHOOK_SIGNING_SECRET and MERCHANT_KEYS_JSON ({"corridor":{"security":{"api-keys":{"<key>":"<merchant>"}}}}).
 # When the matching feature is on, also: REDIS_CONNECTION_STRING and REDIS_URL, KAFKA_SASL_* keys,
 # CLICKHOUSE_PASSWORD, DATABASE_READ_URL, PARTNER_SIGNING_PASSWORD, SMTP_USER and SMTP_PASSWORD.
-# In a cloud, sync it from the secret store with the External Secrets Operator or the CSI driver.
+# In a cloud, sync it from the secret store with the External Secrets Operator.
 secrets:
   create: false
   existingSecret: ""
@@ -130,6 +133,7 @@ routePolicy:
   reasonNormaliser: rules         # rules, hf (needs the -hf image) or vllm
   rollout: {mode: "off", canaryPercent: 0}
   # Download the champion (and candidate) model from MLflow at start-up instead of the baked one.
+  # Without a champion in MLflow the pods do not start, so turn it on after the first approval.
   modelFromRegistry: {enabled: false, candidate: false}
   resources:
     requests: {cpu: 250m, memory: 384Mi}
@@ -234,6 +238,10 @@ publicRoute:
   gatewayClassName: ""            # for example eg (Envoy Gateway) or the cloud's own class
   existingGateway: {name: "", namespace: ""}
   annotations: {}
+  # Tells the cloud's load balancer to check /readyz on the gateway's public port instead of /, which
+  # answers 401: aws, azure or gke. Leave it empty for Envoy Gateway.
+  healthCheck: ""
+  # secretName is "" when the load balancer has the certificate from elsewhere.
   tls: {enabled: true, secretName: corridor-router-tls}
 
 # PodMonitors and alert rules for the Prometheus Operator.

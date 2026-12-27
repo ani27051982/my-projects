@@ -9,6 +9,7 @@ last values it saw; an operator's change is then refused rather than half applie
 from __future__ import annotations
 
 import logging
+import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -92,4 +93,7 @@ class RedisSwitches:
 
 
 def connect(url: str) -> redis.Redis:
-    return redis.Redis.from_url(url, socket_timeout=0.2, socket_connect_timeout=0.5)
+    """REDIS_CA_CERT: the authority's file, for a Redis that has its own, such as Memorystore."""
+    own_ca = os.getenv("REDIS_CA_CERT")
+    trust = {"ssl_ca_certs": own_ca} if own_ca else {}
+    return redis.Redis.from_url(url, socket_timeout=0.2, socket_connect_timeout=0.5, **trust)

@@ -14,16 +14,16 @@
 | Model operations | MLflow, own evaluation suite | MLflow records metrics, signatures and registered model versions; the evaluation suite scores agent runs on fixed cases and gates CI. |
 | Open LLM serving | vLLM (OpenAI-compatible) on a GPU node | Lets the agents run on an open model such as Qwen2.5-7B-Instruct with schema-guided JSON, instead of a hosted API. |
 | Cloud infrastructure | Terraform per cloud, Helm values per cloud, External Secrets Operator | One root module each for AWS, Azure and GCP; CI checks them without credentials and never applies them. |
-| Agent workflow | LangGraph with PostgreSQL-backed checkpointing | Models explicit graph state, specialist routing, resumable runs, and human-in-the-loop pauses without making free-form agents the system of record. In-memory checkpoints are for tests only; durable persistence is required for deployed workflows. |
+| Agent workflow | LangGraph with PostgreSQL-backed checkpointing | Models explicit graph state, specialist routing, and resumable runs without making free-form agents the system of record. A person decides after the run, in the Java API. In-memory checkpoints are for tests only; durable persistence is required for deployed workflows. |
 | LLM | Any provider with an OpenAI-compatible API behind the AI gateway, or vLLM | Keeps prompts and structured output contracts separate from provider credentials; allows model selection per deployment and avoids hardwiring business logic to one vendor. |
 | Vector retrieval | Qdrant | Dedicated vector search, payload metadata filters, and a simple local container for development. Tenant and document-scope filters are mandatory on every query. |
-| Transactional data | PostgreSQL | Stores normalized order snapshots, cases, approvals, workflow references, and append-only decision records. |
-| Cache and idempotency | Redis | Suitable for short-lived deduplication keys, rate limits, and cached read models; never the only durable record of a business decision. |
+| Transactional data | PostgreSQL | Stores cases, events, investigations with their steps, approvals, outcomes, the outbox, and the checkpoints of the agents. |
+| Cache and idempotency | Redis | Holds short-lived deduplication keys, rate limits, and the token count per company; never the only durable record of a business decision. |
 | Event backbone | Kafka-compatible event stream | Decouples order, inventory, fulfillment, and risk producers from consumers; supports replay and dead-letter handling. |
 | UI | React and TypeScript | Operations console for event timelines, evidence, risk scores, simulation comparisons, and approval decisions. |
 | Packaging and runtime | Docker, Kubernetes, Helm | Reproducible local services and a portable deployment model across EKS, GKE, and AKS. |
 | CI and quality | GitHub Actions, pytest, JUnit, Vitest, Testcontainers, k6, Toxiproxy, Syft and Grype | Unit, integration, end-to-end, load and failure tests, security scans, and a 99% coverage gate. Coverage is generated from reports rather than represented by a hand-written README percentage. |
-| Observability | OpenTelemetry with Jaeger, Prometheus, Loki, Alertmanager and Grafana | Captures API, event, agent-step, retrieval, model, and approval latency with correlation IDs. Avoid logging raw customer data or secrets. |
+| Observability | OpenTelemetry with Jaeger, Prometheus, Loki, Alertmanager and Grafana | Captures the time of each request and event as a trace across all services, the length of each investigation, and the number and result of model calls. Avoid logging raw customer data or secrets. |
 
 ## AI/ML separation of responsibilities
 

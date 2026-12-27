@@ -1,6 +1,6 @@
 # Author: Animesh Kumar Dubey
 # Cloud SQL for PostgreSQL (private IP), Memorystore for Valkey (Private Service Connect) and
-# Google Cloud Managed Service for Apache Kafka with the two topics.
+# Google Cloud Managed Service for Apache Kafka with its topics.
 
 # --- PostgreSQL -----------------------------------------------------------------------------
 

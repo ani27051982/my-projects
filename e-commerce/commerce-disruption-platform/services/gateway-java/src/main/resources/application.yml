@@ -34,8 +34,8 @@ spring:
               args:
                 maxSize: 64KB
           routes:
-            # Each investigation costs model calls, so a company may start 5 a minute: a bucket of 60
-            # that fills by 1 a second, and 12 taken per start.
+            # Each investigation costs model calls, so a company may start 5 a minute in the long run: a
+            # bucket of 60 that fills by 1 a second, and 12 taken per start. A full one lets 10 through at first.
             - id: investigations
               uri: ${API_URL:http://localhost:8080}
               predicates:

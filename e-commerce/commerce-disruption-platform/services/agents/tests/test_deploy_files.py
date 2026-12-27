@@ -62,6 +62,12 @@ def test_eks_enforces_the_network_policies():
     assert re.search(r'enableNetworkPolicy\s*=\s*"true"', text)
 
 
+def test_msk_lets_our_producers_write_without_doubles():
+    text = (TERRAFORM / "aws/identity.tf").read_text(encoding="utf-8")
+    cluster = re.search(r'sid\s*=\s*"MskCluster".*?resources', text, re.S).group(0)
+    assert "kafka-cluster:WriteDataIdempotently" in cluster
+
+
 def test_an_alert_that_holds_back_others_names_rules_that_exist():
     groups = yaml.safe_load((CHART / "files/alerts.yml").read_text(encoding="utf-8"))["groups"]
     rules = {rule["alert"] for group in groups for rule in group["rules"]}

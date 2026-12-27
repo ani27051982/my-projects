@@ -15,6 +15,11 @@ metadata:
   {{- end }}
 spec:
   gatewayClassName: {{ required "publicRoute.gatewayClassName is required" .gatewayClassName }}
+  {{- with .parametersRef }}
+  infrastructure:
+    parametersRef:
+      {{- toYaml . | nindent 6 }}
+  {{- end }}
   {{- with .addresses }}
   addresses:
     {{- toYaml . | nindent 4 }}
@@ -25,10 +30,13 @@ spec:
       hostname: {{ .host | quote }}
       port: 443
       protocol: HTTPS
+      {{- with .tls.secretName }}
       tls:
         mode: Terminate
-        certificateRefs: [{kind: Secret, name: {{ .tls.secretName }}}]
-    {{- else }}
+        certificateRefs: [{kind: Secret, name: {{ . }}}]
+      {{- end }}
+    {{- end }}
+    {{- if or (not .tls.enabled) .tls.httpListener }}
     - {name: http, hostname: {{ .host | quote }}, port: 80, protocol: HTTP}
     {{- end }}
 ---
@@ -46,8 +54,12 @@ spec:
       {{- with .existingGateway.namespace }}
       namespace: {{ . }}
       {{- end }}
+      {{- if and .createGateway .tls.enabled }}
+      sectionName: https
+      {{- end }}
   rules:
     {{- $backend := printf "{name: %s, port: 8088}" (include "commerce-platform.componentName" (dict "root" $ "component" "gateway")) }}
+    {{- if .routeTimeouts }}
     # The live progress of an investigation stays open for as long as the investigation runs.
     - matches:
         - path: {type: RegularExpression, value: "/api/v1/cases/[^/]+/investigations/[^/]+/stream"}
@@ -57,5 +69,11 @@ spec:
         - path: {type: PathPrefix, value: /}
       backendRefs: [{{ $backend }}]
       timeouts: {request: 30s}
+    {{- else }}
+    # Our own gateway still ends each call in time.
+    - matches:
+        - path: {type: PathPrefix, value: /}
+      backendRefs: [{{ $backend }}]
+    {{- end }}
 {{- end }}
 {{- end }}

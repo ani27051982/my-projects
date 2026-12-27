@@ -5,7 +5,7 @@
 # Replace every <placeholder> with the matching `terraform output` (see docs/07-cloud-deployment.md).
 # Nothing here is a secret: secrets come from Secret Manager through External Secrets.
 #
-# Cluster prerequisites: External Secrets Operator. GKE already provides the Ingress controller,
+# Cluster prerequisites: External Secrets Operator. GKE already provides the Gateway controller,
 # metrics-server and, on GPU nodes, the NVIDIA driver and device plugin.
 
 # Workload Identity: each Kubernetes service account impersonates a Google service account
@@ -108,6 +108,7 @@ ai:
 
 gateway:
   replicaCount: 2
+  trustedProxies: 2   # Google adds the caller's address and then the load balancer's own
   image: {repository: <registry_url>/gateway, tag: "0.2.0"}
   autoscaling: {enabled: true}
   pdb: {enabled: true}
@@ -178,7 +179,11 @@ publicRoute:
   host: commerce.example.com       # your own domain
   gatewayClassName: gke-l7-global-external-managed
   addresses: [{type: NamedAddress, value: <public_static_ip_name>}]   # terraform output public_static_ip_name
-  tls: {enabled: true, secretName: commerce-tls}
+  annotations:
+    networking.gke.io/certmap: commerce-map   # Certificate Manager, see docs/07-cloud-deployment.md
+  # This class takes no regular expression in a route. The time limit is in a GCPBackendPolicy.
+  routeTimeouts: false
+  tls: {enabled: true, secretName: ""}
 
 networkPolicy:
   # Google's load balancers and their health checks always come from these two ranges.

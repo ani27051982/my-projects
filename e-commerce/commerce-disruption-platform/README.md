@@ -103,7 +103,7 @@ The first versions of the models are trained on seeded synthetic data. With `LLM
 
 ### Learning from closed cases
 
-When a case is closed, the analyst records what really happened: the action taken, the hours of delay, and whether stock ran out. Together with the investigation and the decision this becomes one training example.
+When a case is closed, the analyst records what really happened: the hours of delay, whether and when stock ran out, and a note. Together with the investigation and the decision this becomes one training example.
 
 - **Risk model and forecaster:** [`app.training.learn`](services/agents/app/training/learn.py) trains new versions on those examples and compares each with the version in use on the newest closed cases, whose outcomes neither has seen. MLflow marks the new one as the one to serve only when it is better.
 - **Language model:** [`app.training.lora`](services/agents/app/training/lora.py) fine-tunes a small open model on recommendations that a person approved and that went well. vLLM serves the base model and the adapter together, and the evaluation suite compares them on the same cases.
@@ -135,7 +135,7 @@ These steps run the whole platform on your own computer. The first start takes a
 
 ### 1. Before you start
 
-- Docker Desktop (or Docker Engine with Compose v2), with at least 8 GB of memory for containers. The stack runs 18 containers.
+- Docker Desktop (or Docker Engine with Compose v2), with at least 8 GB of memory for containers. The stack runs 20 containers.
 - Free ports on your computer: 3000, 3001, 8025, 8081, 9090, 9093 and 16686. All but the console's own port are open to your computer only.
 - For real AI answers, an OpenAI API key. Without one, a scripted stand-in model answers, so everything else can be tried for free.
 
@@ -158,7 +158,7 @@ Open `http://localhost:3000` in your browser. Use `localhost`, not `127.0.0.1`: 
 3. On the case, press **Investigate**. Fill in **Affected SKUs** (for example `SKU-42, SKU-77`), **Region** (`west`), **Signal source** (`carrier`), **Entity** (`hub-7`) and **What was observed** ("Hub closed until Friday"), then press **Run investigation**. The steps appear as the agents finish them; you can close the page and come back.
 4. When it is done you see the risk level, the recovery options with their simulated effect, and the whole **Agent conversation**.
 5. Open a private browser window, go to `http://localhost:3000` and sign in as `approver` with the same password. A private window keeps the analyst's session separate.
-6. On the case, press **Decide**. The evidence is shown beside the form. Choose an action, an estimated cost and a reason, then record the decision. Up to 2,500 is accepted; above that the screen lists the policy rule that failed. The analyst cannot decide a case they created.
+6. On the case, press **Decision**. The evidence is shown beside the form. Choose an action, an estimated cost and a reason, then record the decision. Up to 2,500 is accepted; above that the screen lists the policy rule that failed. The analyst cannot decide a case they created.
 7. Back as `analyst`, record the outcome to close the case. From then on it is a training example.
 8. Under **Knowledge**, upload a document and watch it go from waiting to in use.
 

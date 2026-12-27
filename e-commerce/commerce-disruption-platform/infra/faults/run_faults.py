@@ -124,6 +124,9 @@ class Platform:
     def alerts(self) -> list[dict]:
         return call("GET", "http://localhost:9093/api/v2/alerts?active=true").body
 
+    def is_open(self, name: str) -> bool:
+        return any(alert["labels"]["alertname"] == name for alert in self.alerts())
+
     def expect_alert(self, name: str, since: float, seconds: float = 240) -> None:
         """The alert started after ``since`` and the operators' newest mail about it says so."""
 
@@ -274,12 +277,13 @@ def kafka_cut(p: Platform) -> None:
     wait_for(lambda: p.stored() == p.events, "and events are read again", 60)
 
 
+# Each scenario with the alert that it waits for.
 SCENARIOS = {
-    "triage": triage_hangs,
-    "model": first_model_fails,
-    "worker": worker_killed,
-    "index": index_cut,
-    "kafka": kafka_cut,
+    "triage": (triage_hangs, "TriageBreakerOpen"),
+    "model": (first_model_fails, "ModelFailover"),
+    "worker": (worker_killed, "ServiceDown"),
+    "index": (index_cut, "KnowledgeSagaStuck"),
+    "kafka": (kafka_cut, "OutboxNotDraining"),
 }
 
 
@@ -289,9 +293,11 @@ def main() -> None:
     args = parser.parse_args()
     platform = Platform()
     for name in args.only or SCENARIOS:
-        # An alert that is still open from before would not be mailed again.
-        wait_for(lambda: not platform.alerts(), "no alert is open", 420, 3)
-        SCENARIOS[name](platform)
+        scenario, alert = SCENARIOS[name]
+        # An alert that is still open from before would not be mailed again. Others may stay open:
+        # InvestigationsFailing looks back 15 minutes, longer than the wait here.
+        wait_for(lambda a=alert: not platform.is_open(a), f"{alert} is not open", 420, 3)
+        scenario(platform)
     print("\nAll failure tests passed.")
 
 

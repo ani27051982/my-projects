@@ -39,7 +39,7 @@ The platform supports decisions over synthetic or explicitly authorized commerce
 | Triage slow or down (5 s limit) | Its breaker opens and events are stored without triage. Kafka keeps moving | `TriageBreakerOpen` |
 | Search index away during an upload | The knowledge saga tries again for about ten minutes, eight times in all. The old version stays in use until the new one is ready | `KnowledgeBreakerOpen`, `KnowledgeSagaStuck` |
 | First model fails | The second one answers | `ModelFailover` |
-| Both models fail | The step is recorded as a gap; an investigation without enough evidence says so | `InvestigationsFailing` |
+| Both models fail | From the start: the investigation ends as `FAILED` with `MODEL_UNAVAILABLE`. Later: the step is recorded as a gap, and an investigation without enough evidence says so; without a model for the synthesis it ends as `FAILED` too | `InvestigationsFailing` |
 | Worker stops during an investigation | Another worker, or the same one after its restart, continues from the last checkpoint. Finished steps are not paid for again | `ServiceDown` |
 | No result after 10 minutes | The investigation ends as failed, and the analyst can start again | `InvestigationsFailing` |
 | Kafka away | The API goes on. Messages wait in the outbox, and those about one case go out in order later | `OutboxNotDraining` |

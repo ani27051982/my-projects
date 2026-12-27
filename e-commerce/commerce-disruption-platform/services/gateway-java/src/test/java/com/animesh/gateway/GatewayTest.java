@@ -14,6 +14,7 @@ import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import io.github.resilience4j.bulkhead.BulkheadRegistry;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.io.ByteArrayInputStream;
@@ -73,6 +74,8 @@ class GatewayTest {
     private int managementPort;
     @Autowired
     private CircuitBreakerRegistry breakers;
+    @Autowired
+    private BulkheadRegistry bulkheads;
     @Autowired
     private MeterRegistry meters;
     @Autowired
@@ -193,6 +196,14 @@ class GatewayTest {
 
     private static String someone(String tenant) throws JOSEException {
         return token("commerce-api", "u-" + UUID.randomUUID(), tenant, Instant.now().plusSeconds(300), KEY);
+    }
+
+    /** Otherwise somebody who has just come waits behind the requests of everybody who is there already. */
+    @Test
+    void aThreadOfItsOwnTakesNewConnections() throws Exception {
+        assertThat(call("GET", "/", null).statusCode()).isEqualTo(200);
+        assertThat(Thread.getAllStackTraces().keySet()).extracting(Thread::getName)
+                .anyMatch(name -> name.startsWith("accept-select"));
     }
 
     @Test
@@ -330,14 +341,26 @@ class GatewayTest {
     void manyAtOnceAreServedAndTooManyDoNotOpenTheBreaker() throws Exception {
         delay = 400;
         List<String> people = new java.util.ArrayList<>();
-        for (int i = 0; i < 80; i++) people.add(someone());
+        for (int i = 0; i < 60; i++) people.add(someone());
         var codes = people.stream().map(person -> http.sendAsync(HttpRequest.newBuilder(
                         URI.create("http://127.0.0.1:" + port + "/api/v1/cases")).header("Authorization", person)
                         .POST(BodyPublishers.ofString("{}")).build(), BodyHandlers.ofString())).toList().stream()
                 .map(answer -> answer.join().statusCode()).toList();
-        assertThat(codes).as("60 fit, the rest is told to come back").contains(200, 503);
-        assertThat(codes.stream().filter(code -> code == 200).count()).isGreaterThanOrEqualTo(60);
+        assertThat(codes).as("60 fit").hasSize(60).containsOnly(200);
+
+        // Every place is taken here by hand, so that it does not depend on the machine's speed who is in at once.
+        var places = bulkheads.bulkhead("commerce-api");
+        for (int i = 0; i < 60; i++) assertThat(places.tryAcquirePermission()).isTrue();
+        try {
+            for (int i = 0; i < 12; i++) {
+                assertThat(call("POST", "/api/v1/cases", "{}", "Authorization", someone()).statusCode())
+                        .as("the rest is told to come back").isEqualTo(503);
+            }
+        } finally {
+            for (int i = 0; i < 60; i++) places.releasePermission();
+        }
         assertThat(breakers.circuitBreaker("commerce-api").getState().name()).isEqualTo("CLOSED");
+        assertThat(call("POST", "/api/v1/cases", "{}", "Authorization", someone()).statusCode()).isEqualTo(200);
     }
 
     @Test

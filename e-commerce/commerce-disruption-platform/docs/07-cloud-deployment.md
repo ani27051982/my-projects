@@ -150,12 +150,13 @@ addresses:
 
 ```bash
 TF="terraform -chdir=deploy/terraform/aws output -raw"
+LBC=3.8.0   # one release for the controller and its definitions below
 helm repo add eks https://aws.github.io/eks-charts
 helm repo add external-secrets https://charts.external-secrets.io
 helm repo update
 
 helm upgrade --install aws-load-balancer-controller eks/aws-load-balancer-controller \
-  -n kube-system \
+  -n kube-system --version "$LBC" \
   --set clusterName="$($TF cluster_name)" \
   --set region="$($TF region)" \
   --set vpcId="$($TF vpc_id)" \
@@ -171,12 +172,14 @@ helm upgrade --install external-secrets external-secrets/external-secrets \
   -n external-secrets --create-namespace --wait
 ```
 
-The public address uses the Kubernetes Gateway API. Install its definitions and turn it on in the
-controller, then create the class `aws-alb` that `values-aws.yaml` names:
+The public address uses the Kubernetes Gateway API. Install its definitions and those of the
+controller, turn it on in the controller, then create the class `aws-alb` that `values-aws.yaml` names:
 
 ```bash
 kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.0/standard-install.yaml
-helm upgrade aws-load-balancer-controller eks/aws-load-balancer-controller -n kube-system --reuse-values \
+kubectl apply -f "https://raw.githubusercontent.com/kubernetes-sigs/aws-load-balancer-controller/v$LBC/config/crd/gateway/gateway-crds.yaml"
+helm upgrade aws-load-balancer-controller eks/aws-load-balancer-controller \
+  -n kube-system --version "$LBC" --reuse-values \
   --set controllerConfig.featureGates.ALBGatewayAPI=true
 kubectl apply -f - <<'EOF'
 apiVersion: gateway.networking.k8s.io/v1
@@ -230,10 +233,50 @@ starts, so there is nothing to do for Kafka.
 
 ### 9. Keycloak and Qdrant
 
-Follow [Keycloak](#keycloak-with-the-keycloak-operator) and [Qdrant](#qdrant). Give Keycloak an
-HTTPRoute of its own on the same class (`aws-alb`).
+Follow [Keycloak](#keycloak-with-the-keycloak-operator) and [Qdrant](#qdrant). Give Keycloak a
+Gateway and an HTTPRoute of its own on the same class (`aws-alb`), and a `LoadBalancerConfiguration`
+like the one in step 10 in its own namespace. The ALB asks for `/` and wants a 200, but Keycloak answers
+there with a redirect, so name another path:
+
+```bash
+kubectl apply -f - <<'EOF'
+apiVersion: gateway.k8s.aws/v1beta1
+kind: TargetGroupConfiguration
+metadata: {name: keycloak, namespace: keycloak}
+spec:
+  targetReference: {kind: Service, name: keycloak-service}
+  defaultConfiguration:
+    targetType: ip
+    healthCheckConfig: {healthCheckProtocol: HTTP, healthCheckPath: /realms/master}
+EOF
+```
 
 ### 10. Install the platform
+
+The load balancer takes its certificate from ACM, not from a Kubernetes Secret, so request one for both
+names first:
+
+```bash
+aws acm request-certificate --region "$($TF region)" --domain-name commerce.example.com \
+  --subject-alternative-names sso.example.com --validation-method DNS
+```
+
+Add the CNAME records ACM shows (Route 53 can add them for you in the console), and wait for the status
+`ISSUED`. Then name the certificate in the `LoadBalancerConfiguration` that the chart's Gateway refers to
+(`publicRoute.parametersRef`). Without `internet-facing` the address would be reachable inside the VPC only:
+
+```bash
+kubectl apply -f - <<'EOF'
+apiVersion: gateway.k8s.aws/v1beta1
+kind: LoadBalancerConfiguration
+metadata: {name: commerce-platform, namespace: commerce}
+spec:
+  scheme: internet-facing
+  listenerConfigurations:
+    - protocolPort: HTTPS:443
+      defaultCertificate: <certificate ARN>
+EOF
+```
 
 Copy the values file and replace every `<placeholder>` with the matching `terraform output`
 (registry URL, DB endpoint, Redis URL, Kafka bootstrap servers, MLflow bucket, Region). Then:
@@ -248,14 +291,11 @@ kubectl -n commerce rollout status deploy/commerce-platform-api-java --timeout=5
 
 ### 11. DNS and TLS
 
-1. Request a public certificate in ACM for both names, with DNS validation:
-   `aws acm request-certificate --domain-name commerce.example.com --subject-alternative-names sso.example.com --validation-method DNS`.
-   Add the CNAME records ACM shows (Route 53 can add them for you in the console), and wait for
-   the status `ISSUED`. Name the certificate in a `LoadBalancerConfiguration` that the Gateway refers to.
+1. The certificate is in place since step 10.
 2. Get the ALB host name: `kubectl -n commerce get gateway commerce-platform`.
 3. In Route 53 (or your DNS provider) create an alias/CNAME `commerce.example.com` to that ALB,
    and the same for Keycloak. ExternalDNS can automate this later.
-4. Optional: attach an AWS WAF web ACL in the same `LoadBalancerConfiguration`.
+4. Optional: attach an AWS WAF web ACL in the same `LoadBalancerConfiguration` (`wafV2.webACL`).
 
 ### 12. Verify, observe, then tear down
 
@@ -362,7 +402,9 @@ helm upgrade --install external-secrets external-secrets/external-secrets \
 ```
 
 cert-manager for Let's Encrypt certificates (Application Gateway for Containers terminates TLS
-with the Kubernetes Secret cert-manager writes):
+with the Kubernetes Secret cert-manager writes). Let's Encrypt checks each name over port 80, which
+`publicRoute.tls.httpListener: true` opens for that alone. With no `parentRefs` in the issuer, cert-manager
+1.20 or later uses the Gateway that asks for the certificate, so one issuer serves the platform and Keycloak:
 
 ```bash
 helm upgrade --install cert-manager jetstack/cert-manager \
@@ -380,9 +422,7 @@ spec:
       name: letsencrypt-account
     solvers:
       - http01:
-          gatewayHTTPRoute:
-            parentRefs:
-              - {name: commerce-platform, namespace: commerce, kind: Gateway}
+          gatewayHTTPRoute: {}
 EOF
 ```
 
@@ -422,7 +462,7 @@ five topics and their dead-letter topics. Nothing to do.
 
 Follow [Keycloak](#keycloak-with-the-keycloak-operator) and [Qdrant](#qdrant). Give Keycloak an
 HTTPRoute and a Gateway of its own, with the `alb.networking.azure.io/alb-name`, `alb-namespace` and
-`cert-manager.io/cluster-issuer` annotations from `values-azure.yaml`.
+`cert-manager.io/cluster-issuer` annotations from `values-azure.yaml` and listeners on ports 443 and 80.
 The Keycloak resource's `db.host` is `$($TF db_endpoint)`.
 
 ### 10. Install the platform
@@ -590,9 +630,36 @@ Workload Identity the API uses SASL/OAUTHBEARER with Google's login handler,
 
 Follow [Keycloak](#keycloak-with-the-keycloak-operator) and [Qdrant](#qdrant). For Keycloak on
 GKE reserve a second global static IP (`gcloud compute addresses create commerce-sso --global`),
-and give it a Gateway of its own with that address and a certificate for `sso.example.com`.
+and give it a Gateway of its own with that address and the same certificate map (step 10). Google's load
+balancer asks for `/` and wants a 200, but Keycloak answers there with a redirect, so name another path:
+
+```bash
+kubectl apply -f - <<'EOF'
+apiVersion: networking.gke.io/v1
+kind: HealthCheckPolicy
+metadata: {name: keycloak, namespace: keycloak}
+spec:
+  targetRef: {group: "", kind: Service, name: keycloak-service}
+  default:
+    config:
+      type: HTTP
+      httpHealthCheck: {portSpecification: USE_SERVING_PORT, requestPath: /realms/master}
+EOF
+```
 
 ### 10. Install the platform
+
+The load balancer takes its certificates from Certificate Manager, through the map that `values-gcp.yaml`
+names in the annotation `networking.gke.io/certmap`. Create it first, with one certificate for each name:
+
+```bash
+gcloud certificate-manager maps create commerce-map
+for name in commerce sso; do
+  gcloud certificate-manager certificates create "$name-cert" --domains="$name.example.com"
+  gcloud certificate-manager maps entries create "$name-entry" --map=commerce-map \
+    --certificates="$name-cert" --hostname="$name.example.com"
+done
+```
 
 Fill in the placeholders in a copy of `values-gcp.yaml`: project id, registry URL, DB private
 IP, Valkey endpoint, Kafka bootstrap address, MLflow bucket, static IP name, and the Google
@@ -606,15 +673,31 @@ kubectl -n commerce get externalsecret commerce-secrets
 kubectl -n commerce rollout status deploy/commerce-platform-api-java --timeout=5m
 ```
 
+Google's load balancer ends every answer after 30 seconds unless told otherwise, and the live progress of
+an investigation can take ten minutes. Our own gateway limits all other calls, so give the load balancer
+more time:
+
+```bash
+kubectl apply -f - <<'EOF'
+apiVersion: networking.gke.io/v1
+kind: GCPBackendPolicy
+metadata: {name: gateway, namespace: commerce}
+spec:
+  default: {timeoutSec: 720}
+  targetRef: {group: "", kind: Service, name: commerce-platform-gateway}
+EOF
+```
+
 ### 11. DNS and TLS
 
 1. `terraform output public_static_ip` is the address to publish. Create an A record
    `commerce.example.com` pointing to it in Cloud DNS (or your provider), and one for
    `sso.example.com` pointing to the second static IP.
-2. TLS: create a certificate map in Certificate Manager for both names and set the annotation
-   `networking.gke.io/certmap` in `publicRoute.annotations`, with `publicRoute.tls.enabled: false`.
-   Or keep the Kubernetes Secret `commerce-tls` and fill it with cert-manager.
-3. Optional: a Cloud Armor security policy attached through a `GCPBackendPolicy`.
+2. TLS: Google issues the certificates of step 10 once the names lead to the load balancers, which can
+   take a while. `gcloud certificate-manager certificates list` shows when they are active.
+   To use a Kubernetes Secret with cert-manager instead, remove the annotation (Google refuses both
+   together) and set `publicRoute.tls` to `{enabled: true, secretName: commerce-tls, httpListener: true}`.
+3. Optional: a Cloud Armor security policy in the same `GCPBackendPolicy`.
 
 ### 12. Verify, observe, then tear down
 

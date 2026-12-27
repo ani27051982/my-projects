@@ -12,6 +12,9 @@ check() {
   helm lint commerce-platform "$@" >/dev/null
   helm template commerce commerce-platform "$@" > "$OUT"
   kubeconform -strict -summary -schema-location default -schema-location "$CRDS" < "$OUT"
+  # The API server refuses a TLS block that names no certificate. The schemas do not see that.
+  [ "$(grep -c 'mode: Terminate' "$OUT")" = "$(grep -cE 'certificateRefs: \[\{kind: Secret, name: [^ }]+\}' "$OUT")" ] \
+    || { echo "a TLS block names no certificate"; exit 1; }
   # A setting that no values file has becomes an empty value, which the schemas accept.
   if grep -nF '$(DATABASE_PASSWORD)' "$OUT"; then echo "a password inside a URL breaks on some characters"; exit 1; fi
   if grep -nE 'value: *(null|<no value>)?\}?$' "$OUT"; then echo "an environment variable has no value"; exit 1; fi
@@ -20,10 +23,29 @@ check() {
 check "default values"
 for cloud in aws azure gcp; do
   check "$cloud" -f "commerce-platform/values-$cloud.yaml"
+  # Google adds two addresses to X-Forwarded-For, the caller's and its own; the other two add one.
+  proxies=1; if [ "$cloud" = gcp ]; then proxies=2; fi
+  grep -q "TRUSTED_PROXIES, value: \"$proxies\"" "$OUT" \
+    || { echo "all callers would count as the load balancer of $cloud"; exit 1; }
   # Its load balancer runs outside the cluster, so a rule for pods would shut it out.
   helm template commerce commerce-platform -f "commerce-platform/values-$cloud.yaml" \
     --show-only templates/networkpolicy.yaml | awk 'BEGIN {RS = "---"} /name: commerce-commerce-platform-gateway\n/' > "$OUT"
   grep -q ipBlock "$OUT" || { echo "the gateway does not admit the load balancer of $cloud"; exit 1; }
+  # Every cloud serves HTTPS. AWS and Google Cloud take the certificate from their own service, so a
+  # Kubernetes Secret there is one that nobody writes.
+  helm template commerce commerce-platform -f "commerce-platform/values-$cloud.yaml" \
+    --show-only templates/httproute.yaml > "$OUT"
+  grep -q 'port: 443' "$OUT" || { echo "no HTTPS on $cloud"; exit 1; }
+  case "$cloud" in
+    azure) wanted='cert-manager.io/cluster-issuer: port:.80 sectionName:.https' unwanted='no such text' ;;
+    # Neither load balancer takes the time limits of a route, and Google's no regular expression.
+    aws) wanted='kind:.LoadBalancerConfiguration' unwanted='certificateRefs|timeouts:|RegularExpression' ;;
+    gcp) wanted='networking.gke.io/certmap:' unwanted='certificateRefs|timeouts:|RegularExpression' ;;
+  esac
+  for text in $wanted; do
+    grep -q "$text" "$OUT" || { echo "the public address of $cloud lacks $text"; exit 1; }
+  done
+  if grep -nE "$unwanted" "$OUT"; then echo "the load balancer of $cloud does not take this"; exit 1; fi
 done
 check "kind" -f ../kind/values-kind.yaml
 check "every option" \

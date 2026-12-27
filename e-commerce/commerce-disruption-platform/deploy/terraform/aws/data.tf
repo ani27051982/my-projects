@@ -70,10 +70,8 @@ resource "aws_elasticache_serverless_cache" "valkey" {
 }
 
 # --- Kafka ----------------------------------------------------------------------------------
-# MSK Serverless supports only IAM authentication (SASL_SSL on port 9098). The topics
-# commerce.operational-events and commerce.operational-events.dlt are created with the Kafka
-# CLI from inside the cluster (see docs/07-cloud-deployment.md), because MSK Serverless has
-# no topic API that Terraform can call.
+# MSK Serverless supports only IAM authentication (SASL_SSL on port 9098). The API creates the
+# topics when it starts.
 
 resource "aws_msk_serverless_cluster" "events" {
   cluster_name = local.name

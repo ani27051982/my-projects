@@ -65,17 +65,17 @@ A request that the agents can never read, such as one with a list or an empty va
 |---|---|---|---|---|
 | Gateway to API | 10 s; the live stream has none | Reads 2 more, writes none | Half of 20 calls failed, for 10 s | 150 |
 | Triage | 5 s | None; the event is stored without it | Half of 20 calls failed, for 30 s | 10 |
-| Knowledge index | 30 s | 5, further apart each time | Half of 10 calls failed, for 60 s | 3 |
+| Knowledge index | 30 s | 8, further apart each time | Half of 10 calls failed, for 60 s | 3 |
 | Model call | 30 s | Once more, on the second model | In the agents, per model | |
 | One agent step | 60 s | None; the step becomes a gap | | 3 specialists |
 | One investigation | 10 min | The analyst can start again | | 2 per worker |
 
-Per address 500 requests a second, per person 20, per company 5 investigations a minute and 200,000 model tokens an hour. The [load test](../infra/load/run_load.py) checks that these hold.
+Per address 500 requests a second, per person 20, per company 5 investigations a minute and 200,000 model tokens an hour. The limit for investigations is a full store of five that fills up by one every 12 seconds, so a company that has been quiet can start ten in its first minute. The [end-to-end check](../infra/e2e/check_platform.py) sees that it refuses too many at once. The [load test](../infra/load/run_load.py) lifts the limits per company.
 
 ## Retrieval
 
 1. A document is split into pieces of at most 1,000 characters, which overlap by 150. They are embedded and stored with tenant, source, version and category. The id of a piece comes from its text, so indexing it again changes nothing. A document that was indexed before pieces existed keeps showing only its first 1,500 characters until it is uploaded again. New points are not in use yet.
-2. Activation switches the new version on and the old one off in one step.
+2. Activation switches the new version on, then removes the old one. For a moment a search can find both.
 3. A search always filters by tenant, category and "in use", takes more candidates than needed, and the reranker puts the best first.
 4. The agents see each piece as quoted evidence with an id. A finding or option that cites an id nobody retrieved, or nothing at all, is dropped.
 

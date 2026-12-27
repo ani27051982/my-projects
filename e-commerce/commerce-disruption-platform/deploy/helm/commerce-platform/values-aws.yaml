@@ -172,8 +172,11 @@ publicRoute:
   enabled: true
   host: commerce.example.com       # your own domain
   gatewayClassName: aws-alb        # AWS Load Balancer Controller with Gateway API support
-  annotations: {}                  # certificate and WAF go in a LoadBalancerConfiguration resource
-  tls: {enabled: true, secretName: commerce-tls}
+  # Public address, certificate and WAF are in a LoadBalancerConfiguration (docs/07-cloud-deployment.md).
+  parametersRef: {group: gateway.k8s.aws, kind: LoadBalancerConfiguration, name: commerce-platform}
+  # An ALB takes no time limit from a route and no certificate from a Kubernetes Secret.
+  routeTimeouts: false
+  tls: {enabled: true, secretName: ""}
 
 networkPolicy:
   # The load balancer in the public subnets of deploy/terraform/aws. Another vpc_cidr or a third zone

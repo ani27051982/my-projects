@@ -304,7 +304,13 @@ publicRoute:
   existingGateway: {name: "", namespace: ""}
   annotations: {}
   addresses: []                   # e.g. [{type: NamedAddress, value: my-static-ip}]
-  tls: {enabled: true, secretName: commerce-tls}
+  parametersRef: {}               # settings of the controller's own kind: {group, kind, name}
+  # false for a load balancer that takes no regular expression or no time limit in a route.
+  routeTimeouts: true
+  tls:
+    enabled: true
+    secretName: commerce-tls      # "" when the load balancer has the certificate from elsewhere
+    httpListener: false           # also opens port 80, where cert-manager proves that the host is yours
 
 # Alert rules for the Prometheus Operator. Its Prometheus must read the collector's metrics.
 monitoring:

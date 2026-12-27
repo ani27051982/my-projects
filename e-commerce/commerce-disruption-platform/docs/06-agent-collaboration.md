@@ -62,7 +62,7 @@ There are no tools that write anything.
 | `max_question_rounds` | 2 | After two rounds of answers, the case moves to review |
 | `max_revision_rounds` | 1 | The reviewer can send findings back once |
 | `max_model_calls` (`MAX_AGENT_CALLS`) | 24, at least 8 | A round starts only if it fits; two calls are always kept for review and synthesis |
-| `AGENT_STEP_SECONDS` | 60 | A step that takes longer, or fails, is posted as a gap, and the others go on |
+| `AGENT_STEP_SECONDS` | 60 | A step that takes longer, or fails, is posted as a gap, and the others go on. Only the first plan and the synthesis can't be missing: without them the investigation ends as `FAILED` |
 | `TOKENS_PER_TENANT_HOUR` | 200,000 | The company's next model call is refused until the hour is over |
 
 ## Safety rules

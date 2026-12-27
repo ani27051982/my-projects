@@ -10,6 +10,7 @@ import openai
 import pytest
 from pydantic import BaseModel
 
+from app.context import call_context
 from app.providers import (
     AIProviderError,
     HuggingFaceEmbedder,
@@ -335,7 +336,7 @@ def test_the_ai_gateway_adds_the_key_itself(monkeypatch):
     assert build_language_model(model="agent-backup", retries=0).model_name == "agent-backup"
     build_embedder()
     assert [client.kwargs["base_url"] for client in clients] == ["http://ai-gateway:1975/v1"] * 2
-    assert clients[0].kwargs["max_retries"] == 0
+    assert [client.kwargs["max_retries"] for client in clients] == [0, 0]  # We ask again ourselves.
     assert "key" not in clients[0].kwargs["api_key"]
 
 
@@ -401,6 +402,34 @@ def test_a_second_try_needs_no_time_limit(clock):
     chat = Unsteady(clock, NO_ANSWER)
     assert asking(chat).generate("s", "u", Reply).answer == "ok"
     assert chat.timeouts == [None, None]
+
+
+class UnsteadyEmbeddings(Unsteady):
+    """The same, for text that becomes a vector."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.completions = self
+
+    def create(self, **request):
+        super().create(**request)
+        return FakeEmbeddings().create()
+
+
+def test_an_embedding_call_ends_with_the_step(clock, monkeypatch):
+    monkeypatch.setenv("REQUEST_TIMEOUT_SECONDS", "30")
+    monkeypatch.setattr("app.context.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    slow = UnsteadyEmbeddings(clock, NO_ANSWER, takes=30)
+    embedder = OpenAIEmbedder(type("Client", (), {"embeddings": slow})(), "unit", retries=1)
+    with call_context("t1", 50):
+        assert embedder.embed("hello") == [0.1, 0.2]
+    first, second = slow.timeouts
+    assert first == 30
+    assert second < 20  # What is left of the 50 seconds.
+
+    with call_context("t1", 0.5), pytest.raises(AIProviderError, match="ran out of time"):
+        embedder.embed("hello")
+    assert len(slow.timeouts) == 2
 
 
 @pytest.mark.parametrize("content", ['{"answer":"ok"}', "nonsense", None])

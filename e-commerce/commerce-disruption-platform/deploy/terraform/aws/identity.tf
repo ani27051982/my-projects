@@ -47,8 +47,13 @@ module "pod_identity_external_secrets" {
 locals {
   msk_statements = [
     {
-      sid       = "MskCluster"
-      actions   = ["kafka-cluster:Connect", "kafka-cluster:DescribeCluster"]
+      sid = "MskCluster"
+      actions = [
+        "kafka-cluster:Connect",
+        "kafka-cluster:DescribeCluster",
+        # Both producers write without doubles (enable.idempotence), which is a right of its own.
+        "kafka-cluster:WriteDataIdempotently",
+      ]
       resources = [aws_msk_serverless_cluster.events.arn]
     },
     {

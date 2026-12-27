@@ -22,6 +22,8 @@ from typing import Any, Protocol, TypeVar
 from openai import APIConnectionError, APIStatusError, OpenAI
 from pydantic import BaseModel, ValidationError
 
+from app.context import current
+
 ModelT = TypeVar("ModelT", bound=BaseModel)
 
 LLM_PROVIDERS = ("openai", "vllm")
@@ -67,7 +69,7 @@ def _provider_setting(name: str, allowed: tuple[str, ...]) -> str:
     return value
 
 
-def _openai_client(base_url_setting: str = "LLM_BASE_URL", retries: int = 1) -> OpenAI:
+def _openai_client(base_url_setting: str = "LLM_BASE_URL") -> OpenAI:
     """OpenAI itself, or the AI gateway at ``base_url_setting``, which adds the provider's key."""
     api_key = os.getenv("OPENAI_API_KEY", "").strip()
     base_url = os.getenv(base_url_setting, "").strip() or None
@@ -77,7 +79,7 @@ def _openai_client(base_url_setting: str = "LLM_BASE_URL", retries: int = 1) -> 
         api_key=api_key or "added-by-the-gateway",
         base_url=base_url,
         timeout=_timeout(),
-        max_retries=retries,
+        max_retries=0,
     )
 
 
@@ -88,6 +90,27 @@ def _vllm_client() -> OpenAI:
     # vLLM accepts any key unless it was started with --api-key; the client needs a value.
     api_key = os.getenv("VLLM_API_KEY", "").strip() or "not-required"
     return OpenAI(api_key=api_key, base_url=base_url, timeout=_timeout(), max_retries=0)
+
+
+def _ask(
+    create: Callable[..., Any], request: dict[str, Any], retries: int, seconds: float | None
+) -> Any:
+    """The client does not retry by itself, because it cannot know how much time is left."""
+    started = time.monotonic()
+    left = seconds
+    for tries_left in range(retries, -1, -1):
+        if left is not None:
+            request["timeout"] = min(left, _timeout())
+        try:
+            return create(**request)
+        except (APIConnectionError, APIStatusError) as error:
+            status = getattr(error, "status_code", 503)  # No answer at all has no status.
+            if seconds is not None:
+                left = seconds - (time.monotonic() - started) - RETRY_AFTER_SECONDS
+            in_time = left is None or left > 1
+            if not (tries_left and in_time and (status in (408, 409, 429) or status >= 500)):
+                raise
+            time.sleep(RETRY_AFTER_SECONDS)
 
 
 def system_message(system_prompt: str, response_type: type[BaseModel]) -> str:
@@ -148,7 +171,7 @@ class OpenAIChatModel:
         else:
             request["response_format"] = {"type": "json_object"}
         try:
-            response = self._ask(request, timeout)
+            response = _ask(self._client.chat.completions.create, request, self._retries, timeout)
             usage = getattr(response, "usage", None)
             if self._on_usage and usage:
                 self._on_usage(int(usage.total_tokens or 0))
@@ -163,35 +186,23 @@ class OpenAIChatModel:
         except Exception as error:  # Provider exceptions vary; details stay out of API responses.
             raise AIProviderError("Model provider request failed") from error
 
-    def _ask(self, request: dict[str, Any], seconds: float | None) -> Any:
-        """The client does not retry by itself, because it cannot know how much time is left."""
-        started = time.monotonic()
-        left = seconds
-        for tries_left in range(self._retries, -1, -1):
-            if left is not None:
-                request["timeout"] = min(left, _timeout())
-            try:
-                return self._client.chat.completions.create(**request)
-            except (APIConnectionError, APIStatusError) as error:
-                status = getattr(error, "status_code", 503)  # No answer at all has no status.
-                if seconds is not None:
-                    left = seconds - (time.monotonic() - started) - RETRY_AFTER_SECONDS
-                in_time = left is None or left > 1
-                if not (tries_left and in_time and (status in (408, 409, 429) or status >= 500)):
-                    raise
-                time.sleep(RETRY_AFTER_SECONDS)
-
 
 class OpenAIEmbedder:
-    """Embeddings from the OpenAI API."""
+    """Embeddings from the OpenAI API. Inside an agent step all tries end with the step."""
 
-    def __init__(self, client: Any, model: str) -> None:
+    def __init__(self, client: Any, model: str, *, retries: int = 0) -> None:
         self._client = client
         self._model = model
+        self._retries = retries
 
     def embed(self, text: str) -> list[float]:
+        context = current()
+        left = context.seconds_left() if context else None
+        if left is not None and left <= 1:
+            raise AIProviderError("The step ran out of time")
+        request = {"model": self._model, "input": text}
         try:
-            response = self._client.embeddings.create(model=self._model, input=text)
+            response = _ask(self._client.embeddings.create, request, self._retries, left)
             return response.data[0].embedding
         except Exception as error:  # Provider exceptions vary; details stay out of API responses.
             raise AIProviderError("Embedding provider request failed") from error
@@ -300,7 +311,7 @@ def build_language_model(
             on_usage=on_usage,
         )
     return OpenAIChatModel(
-        _openai_client(retries=0),
+        _openai_client(),
         model or DEFAULT_OPENAI_CHAT_MODEL,
         retries=retries,
         on_usage=on_usage,
@@ -318,4 +329,4 @@ def build_embedder() -> Embedder:
             device=os.getenv("EMBEDDING_DEVICE", "").strip() or "cpu",
         )
     model = os.getenv("EMBEDDING_MODEL", "").strip() or DEFAULT_OPENAI_EMBEDDING_MODEL
-    return OpenAIEmbedder(_openai_client("EMBEDDING_BASE_URL"), model)
+    return OpenAIEmbedder(_openai_client("EMBEDDING_BASE_URL"), model, retries=1)

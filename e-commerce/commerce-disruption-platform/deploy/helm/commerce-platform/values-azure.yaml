@@ -213,7 +213,8 @@ publicRoute:
   annotations:
     alb.networking.azure.io/alb-name: commerce-alb
     alb.networking.azure.io/alb-namespace: alb-infra
-  tls: {enabled: true, secretName: commerce-tls}
+    cert-manager.io/cluster-issuer: letsencrypt   # writes the Secret below
+  tls: {enabled: true, secretName: commerce-tls, httpListener: true}
 
 networkPolicy:
   # Application Gateway for Containers in its subnet of deploy/terraform/azure. Another vnet_cidr

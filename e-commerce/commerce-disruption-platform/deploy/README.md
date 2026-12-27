@@ -74,7 +74,9 @@ PostgreSQL, Redis, Qdrant, Kafka and Keycloak are **not** part of the chart; poi
    ```
 
 [`helm/check_chart.sh`](helm/check_chart.sh) lints the chart, renders it with every values file and with
-every option on, and checks each object against its schema. CI runs it.
+every option on, and checks each object against its schema.
+[`check_cloud.py`](../infra/scan/check_cloud.py) looks at the Terraform and the cloud guide, and warns 90 days
+before a cloud ends the support of a Kubernetes version. CI runs both.
 
 ## CI in kind (`kind/`)
 

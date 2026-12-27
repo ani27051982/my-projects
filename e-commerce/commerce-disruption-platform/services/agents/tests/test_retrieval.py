@@ -1,6 +1,9 @@
 # Author: Animesh Kumar Dubey
 """Knowledge in a real, in-memory Qdrant: tenant scope, versions, and the order of evidence."""
 
+import hashlib
+import re
+
 import pytest
 from qdrant_client import QdrantClient, models
 
@@ -37,6 +40,70 @@ def test_text_must_have_a_sensible_length(knowledge):
     for text in (" ", "x" * 12_001):
         with pytest.raises(ValueError, match="1 to 12000"):
             put(knowledge, text, 1)
+
+
+def long_text(marker):
+    rules = [f"Rule {number}: a parcel of kind {number} goes back by post." for number in range(70)]
+    return " ".join([*rules, marker])
+
+
+def test_a_long_document_is_searched_and_shown_to_its_end(knowledge):
+    text = long_text("Spending freeze: nobody may grant a goodwill credit.")
+    assert len(text) > 3_000
+    first = put(knowledge, text, 1)
+    assert put(knowledge, text, 1) == first  # Indexing again adds nothing.
+    stored = knowledge.client.scroll("unit", limit=100)[0]
+    pieces = [point.payload["text"] for point in stored]
+    assert len(pieces) == knowledge.client.count("unit").count > 3
+    assert max(map(len, pieces)) <= 1_500
+    assert all(
+        any(rule in piece for piece in pieces) for rule in re.findall(r"Rule .*?post\.", text)
+    )
+    assert first in {point.payload["chunk_id"] for point in stored}
+
+    assert texts(knowledge) == []
+    knowledge.activate("tenant-a", "policy", 1)
+    found = knowledge.retrieve("tenant-a", "spending freeze goodwill credit", CATEGORY, limit=1)
+    assert "Spending freeze: nobody may grant a goodwill credit." in found[0].excerpt
+    assert found == knowledge.retrieve(
+        "tenant-a", "spending freeze goodwill credit", CATEGORY, limit=1
+    )
+
+    put(knowledge, "Refund within two days.", 2)
+    knowledge.activate("tenant-a", "policy", 2)
+    assert knowledge.client.count("unit").count == 1  # Every piece of the old version is gone.
+    knowledge.remove("tenant-a", "policy", 2)
+    assert knowledge.client.count("unit").count == 0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "".join(f"{number:05}" for number in range(2_400)),
+        " ".join(f"word{number}" for number in range(1_200)),
+        "\n".join(f"Line {number} of the rules." for number in range(500)),
+        "x" * 999 + " y",
+    ],
+)
+def test_pieces_overlap_and_lose_nothing(text):
+    pieces = retrieval.split(text)
+    assert max(map(len, pieces)) <= 1_000
+    position = 0
+    for piece in pieces:
+        start = text.index(piece, max(position - 200, 0))
+        assert start <= position  # It starts inside the piece before it.
+        position = max(position, start + len(piece) + 1)
+    assert position >= len(text.strip())
+
+
+def test_a_long_gap_gives_no_empty_piece():
+    assert retrieval.split("a" * 600 + " " * 1_200 + "b" * 600) == ["a" * 600, "b" * 600]
+
+
+def test_a_short_document_keeps_the_citation_it_always_had(knowledge):
+    text = "Refund within five days."
+    expected = hashlib.sha256(f"tenant-a:policy:1:{text}".encode()).hexdigest()
+    assert put(knowledge, text, 1) == expected
 
 
 def test_vectors_must_fit_the_collection(knowledge):

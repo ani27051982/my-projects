@@ -68,8 +68,10 @@ groups:
           action: "Investigations go on. Check the first model's provider."
       - alert: InvestigationsFailing
         expr: >-
-          sum(increase(commerce_investigations_total{status="FAILED"}[15m]))
-          / sum(increase(commerce_investigations_total[15m])) > 0.2
+          sum(increase(commerce_investigations_total{status="FAILED"}[15m])
+          or increase(commerce_investigations_expired_total[15m]))
+          / sum(increase(commerce_investigations_total[15m])
+          or increase(commerce_investigations_expired_total[15m])) > 0.2
         for: 5m
         labels: {severity: warning}
         annotations:

@@ -91,15 +91,25 @@ describe("operations console", () => {
   it.each([
     [["OPS_ANALYST"], ["New case", "Knowledge", "Refresh cases", "Investigate", "Decision", "Timeline"]],
     [["APPROVER"], ["Refresh cases", "Decision", "Timeline"]],
-    [["KNOWLEDGE_EDITOR"], ["Knowledge", "Refresh cases", "Timeline"]],
-    [[], ["Refresh cases", "Timeline"]],
   ])("offers %s only what the role may do", async (roles, expected) => {
     signIn(...roles);
     backend({ [CASES]: [[caseItem]] });
     render(<App />);
     await screen.findByText("Regional hub closed");
     expect(buttons()).toEqual(expected);
-    expect(screen.queryAllByText(/Read-only access/)).toHaveLength(roles.length ? 0 : 1);
+  });
+
+  it.each([
+    [["KNOWLEDGE_EDITOR"], ["Knowledge", "Refresh cases"]],
+    [[], ["Refresh cases"]],
+  ])("tells %s that the API shows them no cases", async (roles, expected) => {
+    signIn(...roles);
+    const network = backend({ [CASES]: [refuse(403)] });
+    render(<App />);
+    expect(await screen.findByText(/Your account may not see cases/)).toBeInTheDocument();
+    expect(buttons()).toEqual(expected);
+    expect(screen.getByRole("button", { name: "Refresh cases" })).toBeDisabled();
+    expect(network.of(CASES)).toHaveLength(0);
   });
 
   it("opens one panel of a case at a time", async () => {

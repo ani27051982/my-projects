@@ -81,6 +81,7 @@ describe("investigation panel", () => {
   it.each([
     ["TOKEN_BUDGET_USED_UP", /used its AI budget/],
     ["MODEL_UNAVAILABLE", /Neither AI model answered/],
+    ["INVALID_REQUEST", /could not read this request/],
     ["SOMETHING_NEW", "The investigation failed. Try again."],
     [null, "The investigation failed. Try again."],
   ])("explains a failed run: %s", async (errorCode, text) => {

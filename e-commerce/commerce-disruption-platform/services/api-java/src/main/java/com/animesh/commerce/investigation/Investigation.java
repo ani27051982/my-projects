@@ -57,18 +57,21 @@ public class Investigation {
     void finished(Status outcome, String analysis, int calls, Instant now) {
         status = outcome;
         result = analysis;
+        errorCode = null; // It can have timed out before.
         modelCalls = calls;
         finishedAt = now;
     }
 
-    void failed(String code, Instant now) {
+    void failed(String code, int calls, Instant now) {
         status = Status.FAILED;
         errorCode = code;
+        modelCalls = calls;
         finishedAt = now;
     }
 
     public String getId() { return id; }
     public String getCaseId() { return caseId; }
+    public String getTenantId() { return tenantId; }
     public Status getStatus() { return status; }
     public String getRequest() { return request; }
     public String getResult() { return result; }

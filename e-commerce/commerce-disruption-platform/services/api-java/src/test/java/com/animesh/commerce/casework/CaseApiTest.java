@@ -157,6 +157,11 @@ class CaseApiTest extends PlatformTest {
                 context.getBean(PolicyEngine.class), clock);
         assertFails(ApprovalConflictException.class, () -> approvals.decide("case-w",
                 new ApprovalController.DecisionRequest("REJECTED", "no", null, BigDecimal.ZERO, null), jwt));
+
+        winner.decided();
+        when(service.close(any(), any())).thenThrow(new DataIntegrityViolationException("unique"));
+        assertFails(CaseStatusException.class, () -> approvals.close("case-w",
+                new ApprovalController.OutcomeRequest(null, 5.0, null), jwt));
     }
 
     private static void assertFails(Class<? extends Throwable> type, Executable action) {

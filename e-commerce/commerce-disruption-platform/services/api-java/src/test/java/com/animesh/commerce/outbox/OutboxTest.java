@@ -67,6 +67,31 @@ class OutboxTest extends PlatformTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void aLaterMessageOfTheSameCaseWaitsForTheEarlierOne() {
+        KafkaOperations<Object, Object> broken = mock(KafkaOperations.class);
+        when(broken.send(any(ProducerRecord.class)))
+                .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("away")));
+        OutboxRelay away = new OutboxRelay(outbox, broken, transaction, clock, new SimpleMeterRegistry());
+        add("opened");
+        add("decided");
+        transaction.executeWithoutResult(tx -> writer.add("other", "test.topic", "other-key", java.util.Map.of()));
+        assertThat(away.relayDue()).as("the first of each key").isEqualTo(2);
+        assertThat(relay.relayDue()).as("nothing overtakes a message that waits").isZero();
+
+        clock.forward(Duration.ofSeconds(3));
+        assertThat(relay.relayDue()).isEqualTo(2);
+        assertThat(state("opened")).isEqualTo(OutboxEvent.Status.SENT);
+        assertThat(state("decided")).isEqualTo(OutboxEvent.Status.PENDING);
+        assertThat(relay.relayDue()).isEqualTo(1);
+        assertThat(state("decided")).isEqualTo(OutboxEvent.Status.SENT);
+    }
+
+    private OutboxEvent.Status state(String id) {
+        return outbox.findByAggregateIdOrderByCreatedAt(id).get(0).getStatus();
+    }
+
+    @Test
     void theWaitGrowsToFiveMinutesAndSentMessagesAreRemovedAfterAWeek() {
         OutboxEvent event = new OutboxEvent("b", "t", "k", "{}", null, clock.instant());
         for (int i = 0; i < 30; i++) event.failed("down", clock.instant());

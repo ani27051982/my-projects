@@ -22,7 +22,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * Sends what the outbox holds. A batch is claimed in one short transaction and sent outside of it, so
  * a slow broker never holds a database lock. Every message is sent at least once and carries an id, so
- * a consumer can drop a repeat.
+ * a consumer can drop a repeat. Messages with the same topic and key leave one after the other.
  */
 @Component
 public class OutboxRelay {

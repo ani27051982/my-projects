@@ -12,17 +12,23 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.kafka.config.TopicBuilder;
 import org.springframework.kafka.core.KafkaAdmin;
 import org.springframework.kafka.core.KafkaOperations;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
+import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.util.backoff.ExponentialBackOff;
 import org.springframework.util.backoff.FixedBackOff;
 
 /** Topics, bounded retries and the dead-letter topic for operational event intake. */
 @Configuration
 public class EventIntakeConfiguration {
+    private static final long LONGEST_WAIT_MS = 30_000;
+
     @Bean
     @ConditionalOnMissingBean
     Clock clock() {
@@ -41,7 +47,11 @@ public class EventIntakeConfiguration {
                 .toArray(NewTopic[]::new));
     }
 
-    /** Retries a failing record twice, one second apart, then publishes it to the dead-letter topic. */
+    /**
+     * Retries a failing record twice, one second apart, then publishes it to the dead-letter topic. While
+     * the database is away the record waits instead, however long that takes: the work behind it is done,
+     * and nothing is wrong with it.
+     */
     @Bean
     @ConditionalOnProperty(name = "commerce.events.enabled", havingValue = "true")
     DefaultErrorHandler eventErrorHandler(KafkaOperations<Object, Object> template,
@@ -50,7 +60,18 @@ public class EventIntakeConfiguration {
                 (record, error) -> new TopicPartition(deadLetterTopic(record.topic()), record.partition()));
         DefaultErrorHandler handler = new DefaultErrorHandler(recoverer, new FixedBackOff(interval, 2));
         handler.addNotRetryableExceptions(InvalidEventException.class);
+        ExponentialBackOff untilItIsBack = new ExponentialBackOff(interval, 2);
+        untilItIsBack.setMaxInterval(LONGEST_WAIT_MS);
+        handler.setBackOffFunction((record, error) -> databaseAway(error) ? untilItIsBack : null);
         return handler;
+    }
+
+    static boolean databaseAway(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof CannotCreateTransactionException || cause instanceof DataAccessResourceFailureException
+                    || cause instanceof TransientDataAccessException) return true;
+        }
+        return false;
     }
 
     static String deadLetterTopic(String topic) {

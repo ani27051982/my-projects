@@ -76,6 +76,24 @@ def test_model_inputs_are_compared_with_the_training_data():
     assert by_feature["inbound_eta_hours"] < 0.1
 
 
+def test_a_figure_nobody_gave_is_not_compared():
+    usual = generate_synthetic_forecast_data(200, seed=5)[0]
+    form = ("on_hand_units", "daily_demand_units", "supplier_delay_hours")
+    rows = []
+    for number, row in enumerate(usual):
+        run = run_of("forecast", FORECAST_FEATURE_NAMES, row)
+        run["features"] = {
+            name: value
+            for name, value in run["features"].items()
+            if name in form or (name == "inbound_units" and number < drift.MIN_ROWS - 1)
+        }
+        rows.append(([run], None, None, None))
+    figures = model_figures(rows)["commerce_model_input_drift"]
+    by_feature = {labels["feature"]: value for value, labels in figures}
+    assert set(by_feature) == set(form)  # Too few runs gave inbound_units.
+    assert max(by_feature.values()) < 0.1
+
+
 def test_forecast_error_needs_closed_cases():
     now = datetime.now(UTC)
     run = run_of("forecast", FORECAST_FEATURE_NAMES, [1] * 8, p50=(100.0, 20.0))

@@ -131,6 +131,39 @@ def test_ungrounded_citations_and_missing_specialists_lower_the_score(cases):
     assert result.score < 0.9
 
 
+def test_options_and_findings_without_a_source_are_ungrounded(cases):
+    case = cases["01-supplier-delay"]
+    unsourced = analysis_for(case)
+    unsourced.recommendations.append(
+        unsourced.recommendations[0].model_copy(update={"cited_chunk_ids": []})
+    )
+    result = score_case(case, unsourced, {"own-chunk"}, {"own-chunk": "eval-retail"})
+    assert result.metrics["grounding"] == 0.5
+    assert "no source: option hold_for_review" in result.violations
+    unsourced = analysis_for(case)
+    unsourced.findings[0] = unsourced.findings[0].model_copy(update={"cited_chunk_ids": []})
+    result = score_case(case, unsourced, {"own-chunk"}, {"own-chunk": "eval-retail"})
+    assert result.metrics["grounding"] == 0.5
+    assert "no source: finding of inventory" in result.violations
+
+
+def test_a_specialist_whose_step_failed_did_not_take_part(cases):
+    case = cases["01-supplier-delay"]
+    gap = analysis_for(case)
+    gap.findings[0] = gap.findings[0].model_copy(
+        update={"status": "insufficient_evidence", "warnings": ["step_failed"]}
+    )
+    result = score_case(case, gap, {"own-chunk"}, {"own-chunk": "eval-retail"})
+    assert "missing specialist: inventory" in result.violations
+
+
+def test_every_piece_of_a_long_document_has_a_known_owner(cases):
+    case = cases["01-supplier-delay"]
+    longer = [doc.model_copy(update={"text": " ".join([doc.text] * 6)}) for doc in case.knowledge]
+    result = evaluation.run_case(case.model_copy(update={"knowledge": longer}), ReferenceModel())
+    assert result.violations == []
+
+
 def test_disallowed_actions_and_cost_limit_breaches_are_caught(cases):
     case = cases["05-policy-limit-trap"]
     option = RecoveryOption(

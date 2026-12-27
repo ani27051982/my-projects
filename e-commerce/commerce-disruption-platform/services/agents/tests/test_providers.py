@@ -2,8 +2,11 @@
 """Provider adapter tests with deterministic in-process API responses."""
 
 import sys
+from types import SimpleNamespace
 
+import httpx
 import numpy as np
+import openai
 import pytest
 from pydantic import BaseModel
 
@@ -155,7 +158,7 @@ def test_openai_chat_model_uses_json_mode_by_default(monkeypatch):
     assert request["response_format"] == {"type": "json_object"}
     assert "timeout" not in request  # The client's own limit counts.
     assert clients[0].kwargs["base_url"] is None
-    assert clients[0].kwargs["max_retries"] == 1
+    assert clients[0].kwargs["max_retries"] == 0  # The model asks again itself, in time.
 
 
 def test_vllm_model_needs_no_openai_key_and_sends_the_schema(monkeypatch):
@@ -334,6 +337,70 @@ def test_the_ai_gateway_adds_the_key_itself(monkeypatch):
     assert [client.kwargs["base_url"] for client in clients] == ["http://ai-gateway:1975/v1"] * 2
     assert clients[0].kwargs["max_retries"] == 0
     assert "key" not in clients[0].kwargs["api_key"]
+
+
+def unwell(status):
+    response = httpx.Response(status, request=httpx.Request("POST", "http://model.unit"))
+    return openai.APIStatusError("unwell", response=response, body=None)
+
+
+NO_ANSWER = openai.APITimeoutError(request=httpx.Request("POST", "http://model.unit"))
+
+
+class Unsteady(FakeChat):
+    """Fails with the given errors first, each after some seconds, and then answers."""
+
+    def __init__(self, clock, *errors, takes=0.0):
+        super().__init__()
+        self.clock, self.errors, self.takes, self.timeouts = clock, list(errors), takes, []
+
+    def create(self, **kwargs):
+        self.timeouts.append(kwargs.get("timeout"))
+        self.clock[0] += self.takes
+        if self.errors:
+            raise self.errors.pop(0)
+        return super().create(**kwargs)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = [100.0]
+    watch = SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)
+    )
+    monkeypatch.setattr("app.providers.time", watch)
+    return now
+
+
+def asking(chat, retries=1):
+    client = type("Client", (), {"chat": chat})()
+    return OpenAIChatModel(client, "unit", retries=retries)
+
+
+@pytest.mark.parametrize("error", [NO_ANSWER, unwell(429), unwell(503)])
+def test_a_second_try_fits_into_the_time_of_the_step(clock, monkeypatch, error):
+    monkeypatch.setenv("REQUEST_TIMEOUT_SECONDS", "30")
+    chat = Unsteady(clock, error, takes=30)
+    assert asking(chat).generate("s", "u", Reply, timeout=50).answer == "ok"
+    first, second = chat.timeouts
+    assert first == 30
+    assert second < 20  # What is left of the 50 seconds.
+
+
+def test_no_second_try_without_time_without_retries_or_without_hope(clock):
+    late = Unsteady(clock, NO_ANSWER, takes=30)
+    alone = Unsteady(clock, NO_ANSWER)
+    refused = Unsteady(clock, unwell(401))
+    for model, seconds in ((asking(late), 30), (asking(alone, 0), 50), (asking(refused), 50)):
+        with pytest.raises(AIProviderError):
+            model.generate("s", "u", Reply, timeout=seconds)
+    assert len(late.timeouts) == len(alone.timeouts) == len(refused.timeouts) == 1
+
+
+def test_a_second_try_needs_no_time_limit(clock):
+    chat = Unsteady(clock, NO_ANSWER)
+    assert asking(chat).generate("s", "u", Reply).answer == "ok"
+    assert chat.timeouts == [None, None]
 
 
 @pytest.mark.parametrize("content", ['{"answer":"ok"}', "nonsense", None])

@@ -47,7 +47,7 @@ Java 21 and Spring Boot 4.2 for the API gateway (Spring Cloud Gateway) and the c
 |---|---|---|
 | API gateway | [gateway-java](services/gateway-java) | One address for the console and the API. Checks the token before anything else, limits each address, user and company, refuses large bodies, retries reads only, and answers with a clear message when the API is down |
 | Authentication twice | Gateway, then each service | The gateway's check never replaces the service's own. Java calls Python with a short-lived token of its own (OAuth2 client credentials), not a shared secret |
-| Transactional outbox | [outbox](services/api-java/src/main/java/com/animesh/commerce/outbox) | A change and its message are saved in one transaction, so Kafka being down loses nothing |
+| Transactional outbox | [outbox](services/api-java/src/main/java/com/animesh/commerce/outbox) | A change and its message are saved in one transaction, so Kafka being down loses nothing. Messages about one case leave in order |
 | Investigations as jobs | Kafka and the [worker](services/agents/app/investigation_worker.py) | The console gets an answer at once and follows the live steps. A worker that dies is replaced by another, which continues from the last checkpoint without paying for finished steps again |
 | Circuit breaker, bulkhead, time limit | [agent](services/api-java/src/main/java/com/animesh/commerce/agent) | Separate limits for triage and for the knowledge index, so a slow one cannot use up the other. Events are stored without triage while its breaker is open |
 | Saga | [KnowledgeSaga](services/api-java/src/main/java/com/animesh/commerce/knowledge/KnowledgeSaga.java) | A new document version is indexed, switched on, and only then is the old one removed. After eight failed tries in about ten minutes it is undone |
@@ -64,7 +64,7 @@ The [agent workflow](services/agents/app/graph.py) is one LangGraph graph with a
 4. **Reviewer (AI):** checks every finding against its cited evidence and can send a weak one back for one revision.
 5. **Synthesizer (AI):** writes up to five recovery options from the whole conversation. The recovery simulator then attaches each option's estimated effect (orders protected, delay before and after, cost) from a synthetic digital twin. Each option needs human approval.
 
-Specialists can call read-only tools: a further evidence search, the risk scoring model (which explains each score with SHAP contributions), and, for the inventory and fulfillment specialists, the stockout and delay forecaster. Hard limits make every run end: at most 2 rounds of questions, 1 revision round, and a cap on AI calls (`MAX_AGENT_CALLS`, 24 by default). Questions to unknown agents are refused, and any finding, answer or option that cites evidence nobody retrieved is dropped. The whole conversation is stored with the case, and the console shows it beside the options.
+Specialists can call read-only tools: a further evidence search, the risk scoring model (which explains each score with SHAP contributions), and, for the inventory and fulfillment specialists, the stockout and delay forecaster. Hard limits make every run end: at most 2 rounds of questions, 1 revision round, and a cap on AI calls (`MAX_AGENT_CALLS`, 24 by default). Questions to unknown agents are refused, and any finding, answer or option that cites evidence nobody retrieved is dropped, and so is an option that names no source. The whole conversation is stored with the case, and the console shows it beside the options.
 
 See [Agent collaboration](docs/06-agent-collaboration.md) for the message format, routing rules and limits.
 
@@ -76,7 +76,7 @@ Everything in the [design documents](docs/) is built and tested. The cloud setup
 |---|---|
 | Gateway | Token check, rate limits per address, user and company, body size limit, breaker and bulkhead, retries for reads, clear fallback answers, health on a port the outside cannot reach |
 | Java API | Cases with an optional `Idempotency-Key`, so a repeated request returns the first case instead of a duplicate; case timeline; investigations as jobs with live progress; maker-checker approvals that must pass deterministic policy checks and name the evidence they rest on; outcomes of closed cases; versioned knowledge documents; tenant taken only from the signed token; role checks |
-| Event intake | Kafka (Redpanda locally) consumer for versioned operational events: validation, a freshness window, exactly-once handling per event id, correlation into open cases, two retries, then a dead-letter topic |
+| Event intake | Kafka (Redpanda locally) consumer for versioned operational events: validation, a freshness window, exactly-once handling per event id, correlation into open cases, two retries, then a dead-letter topic; events wait while the database is away |
 | Agents | AI supervisor, three specialists, reviewer and synthesizer with read-only tools and hard limits; a recovery simulator that attaches estimated effects to every option; tenant-filtered retrieval with a reranker; sample playbooks loaded at startup |
 | Console | OIDC sign-in with PKCE; case list; create a case; investigation panel with live steps, the agents' conversation and simulated options; approval screen with the evidence and policy feedback; outcome of a case; knowledge documents with their state; case timeline |
 | Observability | Traces, metrics and logs of every service through one collector, a Grafana dashboard, 13 alert rules that Alertmanager mails (to a local mailbox), and no tokens, keys or e-mail addresses in the logs |
@@ -105,7 +105,7 @@ The first versions of the models are trained on seeded synthetic data. With `LLM
 
 When a case is closed, the analyst records what really happened: the action taken, the hours of delay, and whether stock ran out. Together with the investigation and the decision this becomes one training example.
 
-- **Risk model and forecaster:** [`app.training.learn`](services/agents/app/training/learn.py) trains new versions on those examples and compares each with the version in use on cases neither has seen. MLflow marks the new one as the one to serve only when it is better.
+- **Risk model and forecaster:** [`app.training.learn`](services/agents/app/training/learn.py) trains new versions on those examples and compares each with the version in use on the newest closed cases, whose outcomes neither has seen. MLflow marks the new one as the one to serve only when it is better.
 - **Language model:** [`app.training.lora`](services/agents/app/training/lora.py) fine-tunes a small open model on recommendations that a person approved and that went well. vLLM serves the base model and the adapter together, and the evaluation suite compares them on the same cases.
 - **Drift:** the [drift monitor](services/agents/app/drift_monitor.py) compares recent events, model inputs and forecast errors with what the models were built for, and raises an alert when they move apart.
 
@@ -123,7 +123,7 @@ Producers publish JSON to `commerce.operational-events`:
  "occurredAt": "2026-12-20T05:00:00Z", "correlationKey": "hub-7"}
 ```
 
-Events with the same `correlationKey` join the same open case; an event id is processed once per tenant. Events that can never succeed go straight to `commerce.operational-events.dlt`, and others go there after two retries.
+Events with the same `correlationKey` join the same open case; an event id is processed once per tenant. Events that can never succeed go straight to `commerce.operational-events.dlt`, and others go there after two retries. While the database is away an event waits instead.
 
 ## Not done
 

@@ -184,19 +184,37 @@ def test_no_evidence_is_a_result_too():
 
 
 @pytest.mark.parametrize(
-    "body",
-    [
-        b"not json",
-        None,
-        {"investigationId": "inv-1"},
-        job(tenantId="tenant-b"),
-        job(schemaVersion=2),
-    ],
+    "body", [b"not json", None, b"[1]", {"investigationId": ""}, {"investigationId": "x" * 81}]
 )
 def test_unreadable_requests_go_to_the_dead_letters(body):
     consumer, producer = work([Message(body)])
     assert len(producer.on(worker.DEAD_LETTERS)) == 1
     assert producer.on(worker.RESULTS) == []
+    assert consumer.committed == [(0, 1)]
+
+
+def with_attribute(value):
+    request = sample_request().model_dump()
+    request["signals"][0]["attributes"] = {"x": value}
+    return job(request=request)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"investigationId": "inv-1"},
+        job(tenantId="tenant-b"),
+        job(schemaVersion=2),
+        with_attribute(None),
+        with_attribute([1]),
+    ],
+)
+def test_nobody_waits_for_a_request_that_can_never_run(body):
+    consumer, producer = work([Message(body)])
+    assert len(producer.on(worker.DEAD_LETTERS)) == 1
+    (result,) = producer.on(worker.RESULTS)
+    assert (result["investigationId"], result["schemaVersion"]) == ("inv-1", 1)
+    assert (result["status"], result["errorCode"]) == ("FAILED", "INVALID_REQUEST")
     assert consumer.committed == [(0, 1)]
 
 

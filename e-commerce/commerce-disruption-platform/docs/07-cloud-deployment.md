@@ -144,7 +144,9 @@ kubectl get nodes -L commerce.io/pool
 ### 5. Install cluster add-ons
 
 AWS Load Balancer Controller (its IAM role is already bound to the service account through Pod
-Identity, so the service account needs no annotation):
+Identity, so the service account needs no annotation). `defaultTargetType=ip` sends traffic straight
+to the pods: our services have no node port, and the network policy admits the load balancer's own
+addresses:
 
 ```bash
 TF="terraform -chdir=deploy/terraform/aws output -raw"
@@ -157,6 +159,7 @@ helm upgrade --install aws-load-balancer-controller eks/aws-load-balancer-contro
   --set clusterName="$($TF cluster_name)" \
   --set region="$($TF region)" \
   --set vpcId="$($TF vpc_id)" \
+  --set defaultTargetType=ip \
   --set serviceAccount.create=true \
   --set serviceAccount.name=aws-load-balancer-controller
 ```
@@ -437,7 +440,8 @@ kubectl -n commerce rollout status deploy/commerce-platform-api-java --timeout=5
 ```
 
 Application Gateway for Containers checks its targets at `/`, which is the console behind our
-gateway, so it needs no health policy. To check the gateway's own readiness instead:
+gateway, so it needs no health policy. To check the gateway's own readiness instead, install with
+`--set networkPolicy.healthPort=true` and add:
 
 ```bash
 kubectl apply -f - <<'EOF'
@@ -859,9 +863,9 @@ Experiments and Model Registry; see the table below.
 ```bash
 # 1. Pods and the synced Secret
 kubectl -n commerce get pods,externalsecret
-# 2. Health through the cluster network
-kubectl -n commerce run hc --rm -i --restart=Never --image=curlimages/curl:8.11.1 -- \
-  curl -fsS -o /dev/null -w '%{http_code}\n' http://commerce-platform-gateway:8088/
+# 2. The gateway, without the load balancer. Another pod could not reach it: the network policy refuses it
+kubectl -n commerce port-forward svc/commerce-platform-gateway 8088:8088 & sleep 3
+curl -fsS -o /dev/null -w '%{http_code}\n' http://localhost:8088/; kill $!
 kubectl -n commerce exec deploy/commerce-platform-agent-service -- \
   python -c "import urllib.request;print(urllib.request.urlopen('http://localhost:8000/health/ready').read())"
 # 3. Through the load balancer

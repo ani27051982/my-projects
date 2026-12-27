@@ -48,6 +48,12 @@ class RiskFeatures:
     warehouse_backlog_orders: int
     daily_demand_units: int
 
+    @classmethod
+    def from_given(cls, given: dict[str, float]) -> RiskFeatures:
+        """Stock coverage and demand have to be given. A delay or backlog nobody named is none."""
+        none = {"supplier_delay_hours": 0.0, "carrier_delay_hours": 0.0}
+        return cls(**none | {"warehouse_backlog_orders": 0} | given)
+
     def as_vector(self) -> list[float]:
         values = [
             self.inventory_coverage_hours,

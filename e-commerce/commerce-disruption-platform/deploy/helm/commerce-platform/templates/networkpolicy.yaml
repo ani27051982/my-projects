@@ -50,6 +50,9 @@ spec:
         {{- end }}
       ports:
         - {protocol: TCP, port: {{ $door.port }}}
+        {{- if and $door.public $.Values.networkPolicy.healthPort }}
+        - {protocol: TCP, port: 9080}
+        {{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

@@ -16,6 +16,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -284,6 +285,20 @@ class GatewayTest {
         assertThat(SEEN).isEmpty();
     }
 
+    /** Without a stated length nobody could tell how big the body is before it has arrived. */
+    @Test
+    void bodiesWithoutALengthAreRefused() throws Exception {
+        for (int size : List.of(10, 70_000)) {
+            var chunked = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/cases"))
+                    .header("Authorization", someone())
+                    .POST(BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(new byte[size]))).build();
+            var answer = http.send(chunked, BodyHandlers.ofString());
+            assertThat(answer.statusCode()).isEqualTo(411);
+            assertThat(answer.body()).contains("Content-Length");
+        }
+        assertThat(SEEN).isEmpty();
+    }
+
     @Test
     void readsAreRetriedAndChangesNever() throws Exception {
         code = 503;
@@ -356,6 +371,7 @@ class GatewayTest {
         waitFor(LOGS, "a line for the collector");
         waitFor(METRICS, "gateway.rate.limiter.up");
         waitFor(METRICS, "resilience4j.circuitbreaker.state");
+        waitFor(METRICS, "service.instance.id");
     }
 
     private static void waitFor(List<String> arrived, String text) throws InterruptedException {

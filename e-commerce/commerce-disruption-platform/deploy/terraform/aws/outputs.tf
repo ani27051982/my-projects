@@ -21,6 +21,11 @@ output "vpc_id" {
   value       = module.vpc.vpc_id
 }
 
+output "public_subnet_cidrs" {
+  description = "Where the load balancer lives; networkPolicy.ingressFrom in values-aws.yaml."
+  value       = module.vpc.public_subnets_cidr_blocks
+}
+
 output "registry_url" {
   description = "ECR registry host for docker login and image names."
   value       = split("/", values(aws_ecr_repository.this)[0].repository_url)[0]

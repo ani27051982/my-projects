@@ -19,7 +19,7 @@ import time
 from collections.abc import Callable
 from typing import Any, Protocol, TypeVar
 
-from openai import OpenAI
+from openai import APIConnectionError, APIStatusError, OpenAI
 from pydantic import BaseModel, ValidationError
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
@@ -31,6 +31,7 @@ DEFAULT_VLLM_MODEL = "Qwen/Qwen2.5-7B-Instruct"
 DEFAULT_OPENAI_EMBEDDING_MODEL = "text-embedding-3-small"
 DEFAULT_HF_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 DEFAULT_DIMENSIONS = {"openai": 1536, "huggingface": 384}
+RETRY_AFTER_SECONDS = 0.5
 
 
 class AIProviderError(RuntimeError):
@@ -80,13 +81,13 @@ def _openai_client(base_url_setting: str = "LLM_BASE_URL", retries: int = 1) -> 
     )
 
 
-def _vllm_client(retries: int = 1) -> OpenAI:
+def _vllm_client() -> OpenAI:
     base_url = os.getenv("VLLM_BASE_URL", "").strip()
     if not base_url:
         raise ProviderConfigurationError("VLLM_BASE_URL must be set when LLM_PROVIDER=vllm")
     # vLLM accepts any key unless it was started with --api-key; the client needs a value.
     api_key = os.getenv("VLLM_API_KEY", "").strip() or "not-required"
-    return OpenAI(api_key=api_key, base_url=base_url, timeout=_timeout(), max_retries=retries)
+    return OpenAI(api_key=api_key, base_url=base_url, timeout=_timeout(), max_retries=0)
 
 
 def system_message(system_prompt: str, response_type: type[BaseModel]) -> str:
@@ -104,11 +105,13 @@ class OpenAIChatModel:
         model: str,
         *,
         strict_schema: bool = False,
+        retries: int = 0,
         on_usage: Callable[[int], None] | None = None,
     ) -> None:
         self._client = client
         self._model = model
         self._strict_schema = strict_schema
+        self._retries = retries
         self._on_usage = on_usage
 
     @property
@@ -123,7 +126,7 @@ class OpenAIChatModel:
         *,
         timeout: float | None = None,
     ) -> ModelT:
-        """``timeout`` shortens the usual time limit of one call, and never extends it."""
+        """``timeout`` is the time for all tries together. It never extends the limit of one."""
         schema = response_type.model_json_schema()
         request: dict[str, Any] = {
             "model": self._model,
@@ -144,10 +147,8 @@ class OpenAIChatModel:
             }
         else:
             request["response_format"] = {"type": "json_object"}
-        if timeout is not None:
-            request["timeout"] = min(timeout, _timeout())
         try:
-            response = self._client.chat.completions.create(**request)
+            response = self._ask(request, timeout)
             usage = getattr(response, "usage", None)
             if self._on_usage and usage:
                 self._on_usage(int(usage.total_tokens or 0))
@@ -161,6 +162,24 @@ class OpenAIChatModel:
             raise
         except Exception as error:  # Provider exceptions vary; details stay out of API responses.
             raise AIProviderError("Model provider request failed") from error
+
+    def _ask(self, request: dict[str, Any], seconds: float | None) -> Any:
+        """The client does not retry by itself, because it cannot know how much time is left."""
+        started = time.monotonic()
+        left = seconds
+        for tries_left in range(self._retries, -1, -1):
+            if left is not None:
+                request["timeout"] = min(left, _timeout())
+            try:
+                return self._client.chat.completions.create(**request)
+            except (APIConnectionError, APIStatusError) as error:
+                status = getattr(error, "status_code", 503)  # No answer at all has no status.
+                if seconds is not None:
+                    left = seconds - (time.monotonic() - started) - RETRY_AFTER_SECONDS
+                in_time = left is None or left > 1
+                if not (tries_left and in_time and (status in (408, 409, 429) or status >= 500)):
+                    raise
+                time.sleep(RETRY_AFTER_SECONDS)
 
 
 class OpenAIEmbedder:
@@ -274,13 +293,18 @@ def build_language_model(
     model = model or os.getenv("LLM_MODEL", "").strip()
     if provider == "vllm":
         return OpenAIChatModel(
-            _vllm_client(retries),
+            _vllm_client(),
             model or DEFAULT_VLLM_MODEL,
             strict_schema=True,
+            retries=retries,
             on_usage=on_usage,
         )
-    client = _openai_client(retries=retries)
-    return OpenAIChatModel(client, model or DEFAULT_OPENAI_CHAT_MODEL, on_usage=on_usage)
+    return OpenAIChatModel(
+        _openai_client(retries=0),
+        model or DEFAULT_OPENAI_CHAT_MODEL,
+        retries=retries,
+        on_usage=on_usage,
+    )
 
 
 def build_embedder() -> Embedder:

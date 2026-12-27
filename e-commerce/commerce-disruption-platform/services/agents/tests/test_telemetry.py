@@ -127,6 +127,8 @@ def test_traces_metrics_and_logs_reach_the_collector(exported, monkeypatch):
     assert telemetry.configure_telemetry("unit-service", application) is True
     tracer_provider, meter_provider = trace.get_tracer_provider(), metrics.get_meter_provider()
     assert tracer_provider.resource.attributes["service.name"] == "unit-service"
+    # Two copies of a service must not send the same series.
+    assert tracer_provider.resource.attributes["service.instance.id"]
     client = TestClient(application)
     assert client.get("/ping").status_code == client.get("/health/live").status_code == 200
     carrier = {"traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}
@@ -149,7 +151,8 @@ def test_traces_metrics_and_logs_reach_the_collector(exported, monkeypatch):
 
     assert "investigation" in spans and any(name.startswith("GET /ping") for name in spans)
     assert not any("/health" in name for name in spans)
-    assert points["commerce_investigations_total"][0].value == 1
+    finished = {p.attributes["status"]: p.value for p in points["commerce_investigations_total"]}
+    assert finished == {"DONE": 1, "INSUFFICIENT": 0, "FAILED": 0}  # Zero counts for the alert.
     assert points["commerce_investigation_seconds"][0].sum == 2.0
     assert points["commerce_model_failovers_total"][0].value == 0  # Starts at zero for the alert.
     breakers = {p.attributes["route"]: p.value for p in points["commerce_model_breaker_open"]}

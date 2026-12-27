@@ -42,7 +42,8 @@ The platform supports decisions over synthetic or explicitly authorized commerce
 | Both models fail | The step is recorded as a gap; an investigation without enough evidence says so | `InvestigationsFailing` |
 | Worker stops during an investigation | Another worker, or the same one after its restart, continues from the last checkpoint. Finished steps are not paid for again | `ServiceDown` |
 | No result after 10 minutes | The investigation ends as failed, and the analyst can start again | `InvestigationsFailing` |
-| Kafka away | The API goes on. Messages wait in the outbox and go out in order later | `OutboxNotDraining` |
+| Kafka away | The API goes on. Messages wait in the outbox, and those about one case go out in order later | `OutboxNotDraining` |
+| PostgreSQL away | The API answers `503` and asks to try again. Events and finished investigations wait in Kafka until it is back. A result that waited longer than the ten minutes of its investigation is still stored, unless the case has a newer one | |
 | API away or overloaded | The gateway answers at once with a clear message and `Retry-After`; reads are tried again, writes never | `ServiceDown`, `SlowApi` |
 | Redis away | The gateway lets calls through without counting them | `RateLimitsOff` |
 | A company uses too many tokens | Its next investigation stops with a clear reason; others are not affected | |

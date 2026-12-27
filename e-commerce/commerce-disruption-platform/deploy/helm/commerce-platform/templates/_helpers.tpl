@@ -151,14 +151,14 @@ password, e.g. Azure Managed Redis), otherwise the plain config.redisUrl value.
 - {name: OIDC_JWK_SET_URI, value: {{ include "commerce-platform.jwkSetUri" . | quote }}}
 {{- end }}
 
-{{/* DATABASE_URL for the Python parts. Kubernetes expands $(VAR), so the password stays in the
-     Secret; one with URL-reserved characters must be stored URL-encoded. */}}
+{{/* DATABASE_URL for the Python parts. The PostgreSQL library takes the password from PGPASSWORD,
+     so it stays in the Secret and may hold any character. */}}
 {{- define "commerce-platform.databaseUrlEnv" -}}
 {{- $db := .Values.config.database }}
 - {name: DATABASE_USER, value: {{ $db.user | quote }}}
-{{ include "commerce-platform.secretEnv" (dict "root" . "name" "DATABASE_PASSWORD") }}
+{{ include "commerce-platform.secretEnv" (dict "root" . "name" "PGPASSWORD" "key" "DATABASE_PASSWORD") }}
 - name: DATABASE_URL
-  value: {{ printf "postgresql://$(DATABASE_USER):$(DATABASE_PASSWORD)@%s:%v/%s%s" $db.host $db.port $db.name (ternary (printf "?sslmode=%s" $db.sslMode) "" (ne $db.sslMode "")) | quote }}
+  value: {{ printf "postgresql://$(DATABASE_USER)@%s:%v/%s%s" $db.host $db.port $db.name (ternary (printf "?sslmode=%s" $db.sslMode) "" (ne $db.sslMode "")) | quote }}
 {{- end }}
 
 {{/* The AI gateway, which holds the providers' keys and decides which model answers. */}}

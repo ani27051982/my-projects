@@ -26,7 +26,7 @@ The console reads `/config.js` when it starts. The container writes that file fr
 
 ## Roles and actions
 
-`OPS_ANALYST` and `INCIDENT_COMMANDER` open cases (each form sends one `Idempotency-Key`, so a double click makes one case), run investigations and record outcomes. `APPROVER` sees the evidence and decides; the API keeps the two persons apart and checks the policy, and the console shows its reasons. `KNOWLEDGE_EDITOR` and `INCIDENT_COMMANDER` upload documents and watch them come into use. Everyone signed in can open a case's timeline.
+`OPS_ANALYST` and `INCIDENT_COMMANDER` open cases (each form sends one `Idempotency-Key`, so a double click makes one case), run investigations and record outcomes. `APPROVER` sees the evidence and decides; the API keeps the two persons apart and checks the policy, and the console shows its reasons. `KNOWLEDGE_EDITOR` and `INCIDENT_COMMANDER` upload documents and watch them come into use. Analysts, commanders and approvers can open a case's timeline; other accounts see no cases.
 
 Steps of an investigation arrive live. If the connection is lost, the console connects again and continues where it was. All calls go through `src/api.ts`, which refreshes the token before each request.
 

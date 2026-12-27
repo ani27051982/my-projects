@@ -6,7 +6,8 @@ happens here and not at the gateway, because Agent Router 1.3 sends a retry to t
 provider with the first provider's key and model name.
 
 Per model there is a circuit breaker (5 failures in a row rest it for 30 seconds), and all model
-calls of a process share 8 places. A call never lasts longer than the agent step it belongs to.
+calls of a process share 8 places. A call never lasts longer than the agent step it belongs to, a
+second try included.
 """
 
 from __future__ import annotations

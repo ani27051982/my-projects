@@ -85,6 +85,8 @@ export type Decision = {
 
 export const ANALYST_ROLES = ["OPS_ANALYST", "INCIDENT_COMMANDER"];
 export const APPROVER_ROLE = "APPROVER";
+/** Who the API shows cases to. */
+export const READER_ROLES = [...ANALYST_ROLES, APPROVER_ROLE];
 export const EDITOR_ROLES = ["KNOWLEDGE_EDITOR", "INCIDENT_COMMANDER"];
 export const PAGE_SIZE = 50;
 

@@ -1,0 +1,32 @@
+# Author: Animesh Kumar Dubey
+# promtool test rules alerts_test.yml, with alerts.yml of the chart beside it.
+rule_files: [alerts.yml]
+evaluation_interval: 1m
+tests:
+  # Nobody answered: the workers have nothing to count, and the API ends each investigation by itself.
+  - interval: 1m
+    input_series:
+      - {series: 'commerce_investigations_expired_total{job="commerce-api"}', values: "0x5 1x30"}
+      - {series: 'commerce_investigations_total{job="commerce-investigation-worker", status="DONE"}', values: "0x35"}
+      - {series: 'commerce_investigations_total{job="commerce-investigation-worker", status="FAILED"}', values: "0x35"}
+    alert_rule_test: &failing
+      - eval_time: 15m
+        alertname: InvestigationsFailing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "100% of the investigations failed"
+              action: "The reason is on each investigation. Check the models and the token budget."
+  # The very first run fails: its counter starts at zero, so the step to one shows.
+  - interval: 1m
+    input_series:
+      - {series: 'commerce_investigations_total{job="commerce-investigation-worker", status="FAILED"}', values: "0x5 1x30"}
+    alert_rule_test: *failing
+  # One in ten is within bounds.
+  - interval: 1m
+    input_series:
+      - {series: 'commerce_investigations_total{job="commerce-investigation-worker", status="DONE"}', values: "0+9x35"}
+      - {series: 'commerce_investigations_total{job="commerce-investigation-worker", status="FAILED"}', values: "0+1x35"}
+      - {series: 'commerce_investigations_expired_total{job="commerce-api"}', values: "0x35"}
+    alert_rule_test:
+      - {eval_time: 30m, alertname: InvestigationsFailing, exp_alerts: []}

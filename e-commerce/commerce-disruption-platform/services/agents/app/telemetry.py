@@ -99,6 +99,8 @@ def configure_telemetry(service_name: str, app: FastAPI | None = None) -> bool:
     _providers.extend([tracer_provider, meter_provider])
     # A counter that starts at its first event looks unchanged to an alert, so start it at zero.
     model_failovers_total.add(0)
+    for status in ("DONE", "INSUFFICIENT", "FAILED"):
+        investigations_total.add(0, {"status": status})
     if os.getenv("OTEL_LOGS_ENABLED", "").strip().lower() == "true":
         logger_provider = LoggerProvider(resource=resource)
         logger_provider.add_log_record_processor(BatchLogRecordProcessor(OTLPLogExporter()))

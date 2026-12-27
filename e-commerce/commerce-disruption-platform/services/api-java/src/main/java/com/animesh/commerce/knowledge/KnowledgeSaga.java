@@ -29,8 +29,7 @@ public class KnowledgeSaga {
     private static final Logger LOG = LoggerFactory.getLogger(KnowledgeSaga.class);
     /** With the doubling waits between them, about ten minutes. */
     static final int TRIES = 8;
-    private static final int BATCH = 10;
-    /** Longer than three calls to the index can take. */
+    /** Longer than three calls to the index can take, which is all that one document needs. */
     private static final Duration CLAIM = Duration.ofMinutes(3);
     private final KnowledgeDocumentRepository documents;
     private final KnowledgeClient index;
@@ -50,7 +49,7 @@ public class KnowledgeSaga {
                 .description("Age of the oldest document that is not in use yet").register(meters);
     }
 
-    /** Works on every document that is due and returns how many there were. */
+    /** Works on one document, if any is due, and returns how many there were. */
     public int runDue() {
         List<KnowledgeDocument> due = transaction.execute(tx -> claim());
         due.forEach(this::run);
@@ -59,7 +58,7 @@ public class KnowledgeSaga {
 
     private List<KnowledgeDocument> claim() {
         Instant now = clock.instant();
-        List<String> ids = documents.lockDue(now, BATCH);
+        List<String> ids = documents.lockDue(now, 1);
         if (ids.isEmpty()) return List.of();
         documents.claim(ids, now.plus(CLAIM));
         return documents.findAllById(ids);

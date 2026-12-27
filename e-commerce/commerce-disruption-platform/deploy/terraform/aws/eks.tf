@@ -30,6 +30,8 @@ module "eks" {
     metrics-server = {}
     vpc-cni = {
       before_compute = true
+      # Off by default. Without it the cluster accepts the chart's network policies and ignores them.
+      configuration_values = jsonencode({ enableNetworkPolicy = "true" })
     }
   }
 

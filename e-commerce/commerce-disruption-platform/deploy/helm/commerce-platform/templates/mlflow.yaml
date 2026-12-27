@@ -44,7 +44,7 @@ spec:
           image: {{ printf "%s:%s" .image.repository (.image.tag | toString) | quote }}
           imagePullPolicy: {{ .image.pullPolicy }}
           command: ["mlflow", "server"]
-          # Kubernetes expands $(VAR) from the env below, so the password stays in the Secret.
+          # Kubernetes expands $(VAR) from the env below. The password is in PGPASSWORD.
           args:
             - --host=0.0.0.0
             - --port=5000
@@ -65,13 +65,13 @@ spec:
               value: "true"
             - name: DATABASE_USER
               value: {{ $db.user | quote }}
-            - name: DATABASE_PASSWORD
+            - name: PGPASSWORD
               valueFrom:
                 secretKeyRef:
                   name: {{ include "commerce-platform.secretName" $ }}
                   key: DATABASE_PASSWORD
             - name: MLFLOW_BACKEND_STORE_URI
-              value: {{ printf "postgresql://$(DATABASE_USER):$(DATABASE_PASSWORD)@%s:%v/%s" $db.host $db.port .databaseName | quote }}
+              value: {{ printf "postgresql://$(DATABASE_USER)@%s:%v/%s" $db.host $db.port .databaseName | quote }}
             {{- with .extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

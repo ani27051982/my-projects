@@ -81,6 +81,11 @@ output "alb_subnet_id" {
   value       = azurerm_subnet.alb.id
 }
 
+output "alb_subnet_cidr" {
+  description = "Where the load balancer lives; networkPolicy.ingressFrom in values-azure.yaml."
+  value       = azurerm_subnet.alb.address_prefixes[0]
+}
+
 output "workload_identity_client_ids" {
   description = "Client id per workload; goes into the azure.workload.identity/client-id service-account annotation."
   value       = { for key, identity in azurerm_user_assigned_identity.workload : key => identity.client_id }

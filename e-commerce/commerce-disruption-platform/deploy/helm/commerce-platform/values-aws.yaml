@@ -97,7 +97,7 @@ ai:
     model: sentence-transformers/all-MiniLM-L6-v2
     dimension: 384
   collection: commerce_knowledge_minilm
-  reranker: cross-encoder
+  reranker: huggingface
   triageProvider: huggingface
   # Set by the learning job (jobs.learning). Leave them out until it has run once.
   # riskModelUri: models:/commerce-risk-model@champion
@@ -174,6 +174,13 @@ publicRoute:
   gatewayClassName: aws-alb        # AWS Load Balancer Controller with Gateway API support
   annotations: {}                  # certificate and WAF go in a LoadBalancerConfiguration resource
   tls: {enabled: true, secretName: commerce-tls}
+
+networkPolicy:
+  # The load balancer in the public subnets of deploy/terraform/aws. Another vpc_cidr or a third zone
+  # changes this list: terraform output public_subnet_cidrs.
+  ingressFrom:
+    - ipBlock: {cidr: 10.40.48.0/24}
+    - ipBlock: {cidr: 10.40.49.0/24}
 
 monitoring:
   enabled: true

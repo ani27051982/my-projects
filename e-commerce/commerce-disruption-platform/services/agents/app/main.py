@@ -220,7 +220,7 @@ def run_simulation(
 
 
 class KnowledgeDocument(BaseModel):
-    """One bounded source chunk for an authorized ingestion adapter."""
+    """One document from an authorized ingestion adapter; long text is indexed in pieces."""
 
     model_config = ConfigDict(extra="forbid")
 

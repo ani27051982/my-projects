@@ -282,6 +282,10 @@ jobs:
         run: |
           docker run --rm --entrypoint promtool -v "$PWD/commerce-platform/files:/rules:ro" \
             prom/prometheus:v3.17.0 check rules /rules/alerts.yml
+          docker run --rm --entrypoint promtool -w /rules \
+            -v "$PWD/commerce-platform/files/alerts.yml:/rules/alerts.yml:ro" \
+            -v "$PWD/../../infra/observability/alerts_test.yml:/rules/alerts_test.yml:ro" \
+            prom/prometheus:v3.17.0 test rules alerts_test.yml
 
   helm-kind:
     name: Helm chart installed in a kind cluster, with an investigation in it

@@ -19,6 +19,7 @@ const WHY_FAILED: Record<string, string> = {
   MODEL_UNAVAILABLE: "Neither AI model answered. Try again in a few minutes.",
   TOKEN_BUDGET_USED_UP: "Your company has used its AI budget for this hour. Try again in the next hour.",
   STEP_TIMED_OUT: "One step of the agents took too long. Try again.",
+  INVALID_REQUEST: "The agents could not read this request. Check the figures and try again.",
   TIMED_OUT: "The agents did not finish within ten minutes. Try again.",
 };
 

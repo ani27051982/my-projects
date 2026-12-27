@@ -14,6 +14,8 @@ public interface InvestigationRepository extends JpaRepository<Investigation, St
 
     List<Investigation> findByTenantIdAndCaseIdOrderByCreatedAtDesc(String tenantId, String caseId);
 
+    boolean existsByTenantIdAndCaseIdAndCreatedAtAfter(String tenantId, String caseId, Instant createdAt);
+
     @Query("SELECT i.id FROM Investigation i WHERE i.expiresAt < :now AND i.status IN "
             + "(com.animesh.commerce.investigation.Investigation$Status.QUEUED, "
             + "com.animesh.commerce.investigation.Investigation$Status.RUNNING)")

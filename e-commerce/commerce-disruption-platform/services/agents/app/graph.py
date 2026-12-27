@@ -75,6 +75,10 @@ class RuntimeServices(_RequiredServices, total=False):
     forecaster: Forecaster
 
 
+MIN_MODEL_CALLS = 8
+MAX_ANSWERS = 7  # Two questions from each colleague and three from the supervisor.
+
+
 @dataclass(frozen=True)
 class WorkflowLimits:
     """Hard bounds that guarantee every run ends."""
@@ -85,8 +89,9 @@ class WorkflowLimits:
     step_seconds: float = 60.0
 
     def __post_init__(self) -> None:
-        if self.max_model_calls < 6:
-            raise ValueError("max_model_calls must allow a plan, one turn, review and synthesis")
+        # The plan, three specialists who each use a tool, and the synthesis.
+        if self.max_model_calls < MIN_MODEL_CALLS:
+            raise ValueError(f"max_model_calls must be at least {MIN_MODEL_CALLS}")
         if self.max_question_rounds < 0 or self.max_revision_rounds < 0:
             raise ValueError("Round limits cannot be negative")
         if self.step_seconds <= 0:
@@ -132,7 +137,7 @@ class SpecialistTurn(BaseModel):
     cited_chunk_ids: list[str] = Field(default_factory=list, max_length=20)
     warnings: list[str] = Field(default_factory=list, max_length=20)
     questions: list[PeerQuestion] = Field(default_factory=list, max_length=2)
-    answers: list[PeerAnswer] = Field(default_factory=list, max_length=3)
+    answers: list[PeerAnswer] = Field(default_factory=list, max_length=MAX_ANSWERS)
     tool_requests: list[ToolRequest] = Field(default_factory=list, max_length=2)
 
 
@@ -214,7 +219,9 @@ invent inventory, policy or timing facts. If evidence is missing, use
 status=insufficient_evidence. cited_chunk_ids must be IDs from the evidence shown to you.
 Answer every question addressed to you by its id. You may ask another specialist a question
 when their domain affects yours. You may request read-only tools: search_evidence (query),
-risk_score (features) or, for inventory and fulfillment, forecast (features: on_hand_units,
+risk_score (features: daily_demand_units, and inventory_coverage_hours or on_hand_units; where
+stated supplier_delay_hours, carrier_delay_hours, warehouse_backlog_orders) or, for inventory and
+fulfillment, forecast (features: on_hand_units,
 daily_demand_units, inbound_units, inbound_eta_hours, supplier_delay_hours, carrier_delay_hours,
 warehouse_backlog_orders, warehouse_daily_capacity_orders) for P10/P50/P90 hours until stockout
 and delivery delay. Use only figures stated in the incident as tool inputs. Never propose
@@ -248,6 +255,9 @@ RISK_FEATURES = (
     "warehouse_backlog_orders",
     "daily_demand_units",
 )
+RISK_REQUIRED = ("inventory_coverage_hours", "daily_demand_units")
+RISK_INTEGER_FEATURES = ("warehouse_backlog_orders", "daily_demand_units")
+MAX_COVERAGE_HOURS = 8_760  # The most the risk model takes, and what stock without demand gets.
 
 
 def _message(
@@ -453,18 +463,7 @@ def _run_tools(
                 }
             )
         elif item.tool == "risk_score" and "risk_model" in services and item.features:
-            try:
-                values: dict[str, Any] = {
-                    name: item.features.get(name, 0.0) for name in RISK_FEATURES
-                }
-                values["warehouse_backlog_orders"] = int(values["warehouse_backlog_orders"])
-                values["daily_demand_units"] = int(values["daily_demand_units"])
-                score = services["risk_model"].predict(RiskFeatures(**values))
-                results.append({"tool": "risk_score", "features": values, "result": score})
-            except ValueError as error:
-                results.append({"tool": "risk_score", "error": str(error)[:200]})
-            except RiskModelUnavailableError:
-                results.append({"tool": "risk_score", "error": "risk model unavailable"})
+            results.append(_risk_score(services["risk_model"], item.features))
         elif (
             item.tool == "forecast"
             and "forecaster" in services
@@ -475,6 +474,31 @@ def _run_tools(
         else:
             results.append({"tool": item.tool, "error": "tool request incomplete or unavailable"})
     return evidence, results
+
+
+def _risk_score(model: RiskModel, features: dict[str, float]) -> dict[str, Any]:
+    """Score the named features only; stock coverage and demand are never guessed."""
+    try:
+        values: dict[str, Any] = {
+            name: features[name] for name in RISK_FEATURES if name in features
+        }
+        for name in RISK_INTEGER_FEATURES:
+            if name in values:
+                values[name] = int(values[name])
+        stock_and_demand = {"on_hand_units", "daily_demand_units"} <= features.keys()
+        if "inventory_coverage_hours" not in values and stock_and_demand:
+            demand = features["daily_demand_units"]
+            hours = 24 * features["on_hand_units"] / demand if demand > 0 else MAX_COVERAGE_HOURS
+            values["inventory_coverage_hours"] = min(hours, MAX_COVERAGE_HOURS)
+        missing = [name for name in RISK_REQUIRED if name not in values]
+        if missing:
+            return {"tool": "risk_score", "error": f"missing features: {', '.join(missing)}"}
+        score = model.predict(RiskFeatures.from_given(values))
+        return {"tool": "risk_score", "features": values, "result": score}
+    except (ValueError, OverflowError) as error:
+        return {"tool": "risk_score", "error": str(error)[:200]}
+    except RiskModelUnavailableError:
+        return {"tool": "risk_score", "error": "risk model unavailable"}
 
 
 def _forecast(forecaster: Forecaster, features: dict[str, float]) -> dict[str, Any]:
@@ -571,18 +595,37 @@ def _make_specialist(services: RuntimeServices):
                 confidence=0.0,
                 warnings=["citation_validation_failed"],
             )
-        kind = "revision" if mode == "revise" else "finding"
-        messages.append(
-            _message(
-                f"{kind}-{round_number}-{agent}",
-                round_number,
-                agent,
-                "all",
-                kind,
-                finding.summary,
-                cited=finding.cited_chunk_ids,
+        elif finding.status == "supported" and not finding.cited_chunk_ids:
+            finding = AgentFinding(
+                agent=agent,
+                status="insufficient_evidence",
+                summary="The model named no source for its finding.",
+                confidence=0.0,
+                warnings=["no_citation"],
             )
+        earlier = state.get("findings", {}).get(agent, {})
+        # Not knowing an answer says nothing against what the specialist found before.
+        keep = (
+            mode == "answer"
+            and earlier.get("status") == "supported"
+            and finding.status != "supported"
         )
+        if keep:
+            text = f"{agent} found no support for more; its earlier finding stays."
+            messages.append(_notice(round_number, agent, text))
+        else:
+            kind = "revision" if mode == "revise" else "finding"
+            messages.append(
+                _message(
+                    f"{kind}-{round_number}-{agent}",
+                    round_number,
+                    agent,
+                    "all",
+                    kind,
+                    finding.summary,
+                    cited=finding.cited_chunk_ids,
+                )
+            )
 
         asked_by = {item["id"]: item["from"] for item in task.get("questions", [])}
         for index, answer in enumerate(turn.answers):
@@ -627,7 +670,7 @@ def _make_specialist(services: RuntimeServices):
 
         cited = {chunk for item in messages for chunk in item["cited_chunk_ids"]}
         return {
-            "findings": {agent: finding.model_dump()},
+            "findings": {} if keep else {agent: finding.model_dump()},
             "evidence": {key: visible[key].model_dump() for key in cited},
             "messages": messages,
             "model_calls": calls,
@@ -791,7 +834,7 @@ def _make_synthesizer(services: RuntimeServices):
                 }
             )
             for option in draft.recommendations
-            if all(chunk_id in available for chunk_id in option.cited_chunk_ids)
+            if option.cited_chunk_ids and available.issuperset(option.cited_chunk_ids)
         ]
         enough_evidence = any(item.status == "supported" for item in findings) and bool(evidence)
         return {
@@ -817,6 +860,7 @@ def _dispatch(state: AgentState):
                     "request": state["request"],
                     "messages": state.get("messages", []),
                     "evidence": state.get("evidence", {}),
+                    "findings": state.get("findings", {}),
                 },
             )
             for task in state.get("next_tasks", [])

@@ -10,6 +10,9 @@ import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -57,6 +60,7 @@ import tools.jackson.databind.json.JsonMapper;
 @SpringBootTest(properties = {
         "commerce.events.enabled=true",
         "commerce.events.retry-interval-ms=50",
+        "spring.datasource.hikari.connection-timeout=1000",
         "commerce.schedules.enabled=false",
         "commerce.investigations.stream-poll=PT0.05S",
         "commerce.agent.triage.timeout=PT1S",
@@ -117,6 +121,15 @@ public abstract class PlatformTest {
             return server;
         } catch (IOException error) {
             throw new IllegalStateException(error);
+        }
+    }
+
+    /** Closes the database for everybody, open connections included, or opens it again. */
+    protected static void databaseAway(boolean away) throws SQLException {
+        try (Connection admin = POSTGRES.getDatabase("postgres", "template1").getConnection();
+             Statement sql = admin.createStatement()) {
+            sql.execute("ALTER DATABASE postgres ALLOW_CONNECTIONS " + !away);
+            if (away) sql.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'postgres'");
         }
     }
 

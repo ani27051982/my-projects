@@ -5,6 +5,7 @@ import com.animesh.commerce.casework.CaseAccess;
 import com.animesh.commerce.casework.DisruptionCase;
 import com.animesh.commerce.security.Caller;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.Pattern;
@@ -119,6 +120,13 @@ public class InvestigationController {
             @NotBlank @Size(max = 2000) String description,
             @NotBlank @Size(min = 10, max = 40) String observed_at,
             @Size(max = 30) Map<String, Object> attributes) {
+        /** The agents take text, numbers and yes or no. They would refuse anything else much later. */
+        @AssertTrue
+        boolean isAttributesPlain() {
+            return attributes == null || attributes.values().stream().allMatch(value ->
+                    value instanceof String || value instanceof Number || value instanceof Boolean);
+        }
+
         /** The agents expect an object for attributes, so an omitted value becomes empty. */
         Map<String, Object> toPayload() {
             return Map.of("source", source, "entity_id", entity_id, "description", description,

@@ -22,7 +22,8 @@ receivers:
       - to: operations@commerce-platform.invalid
         send_resolved: true
 inhibit_rules:
-  # When a service is down, its other alerts add nothing.
-  - source_matchers: [alertname="ServiceDown"]
-    target_matchers: [severity="warning"]
-    equal: [job]
+  # When a service is down, the alerts about what waits for it add nothing.
+  - source_matchers: [alertname="ServiceDown", job="commerce-agent-service"]
+    target_matchers: [alertname=~"TriageBreakerOpen|KnowledgeBreakerOpen|KnowledgeSagaStuck"]
+  - source_matchers: [alertname="ServiceDown", job="commerce-investigation-worker"]
+    target_matchers: [alertname="InvestigationsFailing"]

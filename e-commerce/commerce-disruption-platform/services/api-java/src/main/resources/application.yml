@@ -109,6 +109,8 @@ management:
   opentelemetry:
     resource-attributes:
       service.name: commerce-api
+      # The pod. Without it two copies would send the same series, and one would hide the other.
+      service.instance.id: ${HOSTNAME:${random.uuid}}
     tracing:
       export:
         otlp:

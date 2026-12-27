@@ -20,6 +20,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** Replacing a document across the database and the search index, with failures at every step. */
 class KnowledgeTest extends PlatformTest {
@@ -27,6 +28,7 @@ class KnowledgeTest extends PlatformTest {
     @Autowired private KnowledgeDocumentRepository documents;
     @Autowired private KnowledgeSaga saga;
     @Autowired private MeterRegistry meters;
+    @Autowired private TransactionTemplate transaction;
 
     @BeforeEach
     void index() {
@@ -67,6 +69,21 @@ class KnowledgeTest extends PlatformTest {
         get("/api/v1/knowledge/documents", analyst("t-know")).andExpect(jsonPath("$[0].chunkId").value("chunk-2"))
                 .andExpect(jsonPath("$[0].problem").isEmpty()).andExpect(jsonPath("$.length()").value(2));
         get("/api/v1/knowledge/documents", analyst("t-none")).andExpect(jsonPath("$.length()").value(0));
+    }
+
+    /** A claim lasts three minutes, which covers the calls for one document and not for ten. */
+    @Test
+    void onlyTheDocumentInWorkIsClaimed() throws Exception {
+        upload("one", "Text");
+        upload("two", "Text");
+        List<Integer> free = new java.util.ArrayList<>();
+        AGENT.put("activate", body -> {
+            free.add(transaction.execute(tx -> documents.lockDue(clock.instant(), 10)).size());
+            return Map.of("status", "active");
+        });
+        while (saga.runDue() > 0) { }
+        assertThat(free).as("another replica could take the second one").containsExactly(1, 0);
+        assertThat(states()).containsExactlyInAnyOrder("1:ACTIVE", "1:ACTIVE");
     }
 
     @Test

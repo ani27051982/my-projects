@@ -15,6 +15,7 @@ import {
   listCases,
   loadEvents,
   PAGE_SIZE,
+  READER_ROLES,
   realmRoles,
 } from "./api";
 import "./style.css";
@@ -37,6 +38,7 @@ export function App() {
   const [more, setMore] = useState(false);
   const canAnalyse = roles.some((role) => ANALYST_ROLES.includes(role));
   const canDecide = roles.includes(APPROVER_ROLE);
+  const canRead = canAnalyse || canDecide;
   const canEdit = roles.some((role) => EDITOR_ROLES.includes(role));
   const allowed = (panel: Panel) => panel === "timeline" || canAnalyse || (panel === "decision" && canDecide);
 
@@ -62,8 +64,10 @@ export function App() {
       .then(async (authenticated) => {
         setReady(authenticated);
         if (authenticated) {
-          setRoles(realmRoles());
-          await refresh();
+          const granted = realmRoles();
+          setRoles(granted);
+          if (granted.some((role) => READER_ROLES.includes(role))) await refresh();
+          else setNotice("Your account may not see cases. That needs the role of an analyst, commander or approver.");
         } else setNotice("Sign in is required to view tenant-scoped cases.");
       })
       .catch(() => setNotice("Identity provider unavailable. Check OIDC configuration."));
@@ -86,11 +90,10 @@ export function App() {
         <div className="actions">
           {canAnalyse && <button className="ghost" aria-expanded={creating} onClick={() => setCreating(!creating)}>{creating ? "Hide new case" : "New case"}</button>}
           {(canEdit || canAnalyse) && <button className="ghost" aria-expanded={showKnowledge} onClick={() => setShowKnowledge(!showKnowledge)}>{showKnowledge ? "Hide knowledge" : "Knowledge"}</button>}
-          <button onClick={refresh} disabled={!ready}>Refresh cases</button>
+          <button onClick={refresh} disabled={!ready || !canRead}>Refresh cases</button>
         </div>
       </div>
       <p className="notice">{notice}</p>
-      {ready && !canAnalyse && !canDecide && !canEdit && <p className="notice">Read-only access: your account can view cases but not open, investigate or decide them.</p>}
       {showKnowledge && <Knowledge canUpload={canEdit} />}
       {creating && <NewCase create={createCase} onCreated={refresh} />}
       {cases.length ? <div className="case-list">{cases.map((item) => <div className="case-item" key={item.id}>

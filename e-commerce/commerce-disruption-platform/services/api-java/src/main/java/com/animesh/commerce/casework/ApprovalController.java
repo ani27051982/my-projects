@@ -87,8 +87,12 @@ public class ApprovalController {
                              @AuthenticationPrincipal Jwt jwt) {
         DisruptionCase item = access.find(caseId, jwt);
         if (item.getStatus() != DisruptionCase.Status.DECIDED) throw new CaseStatusException();
-        return OutcomeView.from(service.close(item, new CaseOutcome(item, request.stockoutHours(),
-                request.delayHours(), request.notes(), jwt.getSubject(), clock.instant())));
+        try {
+            return OutcomeView.from(service.close(item, new CaseOutcome(item, request.stockoutHours(),
+                    request.delayHours(), request.notes(), jwt.getSubject(), clock.instant())));
+        } catch (DataIntegrityViolationException race) {
+            throw new CaseStatusException(); // a colleague closed it a moment before
+        }
     }
 
     /** actionType and estimatedCost are required to approve; a rejection may leave them out. */

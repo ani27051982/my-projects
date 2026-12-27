@@ -9,7 +9,8 @@ What it does when something goes wrong:
 - Two workers get the same request, for example while Kafka moves partitions: a PostgreSQL lock
   on the investigation lets only one of them run it. The other one waits, then finds it finished.
 - Kafka is away: the result waits, and the request is confirmed only when the result was sent.
-- A request that cannot be read goes to the dead-letter topic at once.
+- A request that cannot be read goes to the dead-letter topic at once. When it names its
+  investigation, that one fails at once too, so that nobody waits for it.
 - A failing agent step leaves a gap (see graph.py). When the whole run fails, the result says why.
 
 Run with:  python -m app.investigation_worker
@@ -65,6 +66,12 @@ class _Message(BaseModel):
 
     def encoded(self) -> bytes:
         return self.model_dump_json(by_alias=True).encode()
+
+
+class _Named(BaseModel):
+    """The one field of a request that says whose it is, whatever else is wrong with it."""
+
+    investigation_id: str = Field(alias="investigationId", min_length=1, max_length=80)
 
 
 class InvestigationRequest(_Message):
@@ -197,6 +204,9 @@ class InvestigationWorker:
             )
             log.warning("Request sent to the dead letters: %s", problem)
             await self._send(DEAD_LETTERS, body, message.key())
+            if refused := _refusal(body):
+                telemetry.record_investigation(refused.status, 0, 0.0)
+                await self._send(RESULTS, refused.encoded(), message.key())
         else:
             carrier = {key: value.decode() for key, value in message.headers() or []}
             with telemetry.investigation_span(job.investigation_id, carrier):
@@ -279,6 +289,15 @@ class InvestigationWorker:
             )
         except (kafka.DeliveryError, BufferError) as error:
             log.warning("Progress not shown: %s", error)
+
+
+def _refusal(body: bytes) -> Result | None:
+    """The result of a request that can never run, or None when nobody can tell whose it is."""
+    try:
+        investigation_id = _Named.model_validate_json(body).investigation_id
+    except ValidationError:
+        return None
+    return Result(investigation_id=investigation_id, status="FAILED", error_code="INVALID_REQUEST")
 
 
 def _error_code(error: Exception) -> str:

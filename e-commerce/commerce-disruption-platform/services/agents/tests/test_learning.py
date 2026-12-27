@@ -131,10 +131,37 @@ def registry(tmp_path, monkeypatch):
     return Registry(uri)
 
 
-def test_too_few_cases_change_nothing():
-    report = learn(RISK, [example(SOME)] * (MIN_REVIEWED - 1), None)
+def test_too_few_closed_cases_change_nothing():
+    closed = [example(SOME, end=(None, 30.0))] * (MIN_REVIEWED - 1)
+    report = learn(RISK, closed + [example(SOME)] * 100, None)
     assert report["promoted"] is False
-    assert report["skipped"] == f"needs {MIN_REVIEWED} reviewed cases"
+    assert report["reviewed"] == MIN_REVIEWED + 99
+    assert report["skipped"] == f"needs {MIN_REVIEWED} closed cases"
+
+
+def test_only_real_outcomes_judge_and_guesses_only_teach():
+    rows = risk_rows(
+        [example([n, 0, 0, 0, 1], end=(None, 30.0)) for n in range(8)]
+        + [example([n, 0, 0, 0, 1]) for n in range(100, 140)]
+    )
+    past, newest = rows.split()
+    assert newest.features[:, 0].tolist() == [6, 7]
+    assert set(newest.weights) == {1.0}
+    assert len(past) == 46 and past.weights.min() == 0.3
+
+
+def test_a_model_that_predicts_the_approver_is_not_promoted(registry):
+    """Approvers act on every backlog, and the outcomes do not bear that out."""
+    matrix, harmful = generate_synthetic_risk_data(100, 21)
+    closed = [
+        example(row, end=(None, 48.0 if harm else 1.0))
+        for row, harm in zip(matrix, harmful, strict=True)
+    ]
+    undecided = [
+        example(row, decision="APPROVED" if row[3] > 3_000 else "REJECTED")
+        for row in generate_synthetic_risk_data(800, 22)[0]
+    ]
+    assert learn(RISK, closed + undecided, registry)["promoted"] is False
 
 
 def risk_cases(count, seed, harmful):
@@ -206,7 +233,7 @@ def test_the_command_reads_the_database_and_reports_each_model(monkeypatch, caps
             return None
 
         def execute(self, query):
-            assert "commerce.training_example" in query
+            assert "commerce.training_example ORDER BY recorded_at" in query
             return self
 
         def fetchall(self):

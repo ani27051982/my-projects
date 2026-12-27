@@ -11,8 +11,9 @@ Every few minutes this small service reads the API's database and publishes four
 * ``commerce_forecast_error_hours``: how far the middle forecast was from the real outcome of the
   last closed cases, on average.
 
-A figure appears only when there is enough data behind it. Alerts on them are in the Prometheus
-rules. Run with:  python -m app.drift_monitor
+A figure appears only when there is enough data behind it, and a model input is compared only over
+the runs that gave it. Alerts on them are in the Prometheus rules.
+Run with:  python -m app.drift_monitor
 """
 
 from __future__ import annotations
@@ -100,13 +101,16 @@ def event_figures(rows: Iterable[Sequence[Any]]) -> Figures:
 
 
 def model_figures(rows: Iterable[Sequence[Any]]) -> Figures:
-    used: dict[str, list[list[float]]] = {"risk_score": [], "forecast": []}
     errors: dict[str, list[float]] = {target: [] for target in TARGETS}
     names = {"risk_score": RISK_FEATURE_NAMES, "forecast": FORECAST_FEATURE_NAMES}
+    given: dict[str, dict[str, list[float]]] = {
+        tool: {name: [] for name in features} for tool, features in names.items()
+    }
     for runs, stockout, delay, recorded_at in rows:
         last: dict[str, dict[str, Any]] = {run["tool"]: run for run in runs or []}
         for tool, run in last.items():
-            used[tool].append([float(run["features"].get(name, 0.0)) for name in names[tool]])
+            for name in given[tool].keys() & run["features"].keys():
+                given[tool][name].append(float(run["features"][name]))
         if recorded_at is not None and "forecast" in last:
             for target, actual in zip(TARGETS, (stockout, delay), strict=True):
                 if actual is not None:
@@ -116,11 +120,11 @@ def model_figures(rows: Iterable[Sequence[Any]]) -> Figures:
         "risk_score": generate_synthetic_risk_data()[0],
         "forecast": generate_synthetic_forecast_data()[0],
     }
-    for tool, given in used.items():
-        if len(given) < MIN_ROWS:
-            continue
-        for column, name in enumerate(names[tool]):
-            value = number_psi(trained_on[tool][:, column], np.asarray(given)[:, column])
+    for tool, features in given.items():
+        for column, (name, values) in enumerate(features.items()):
+            if len(values) < MIN_ROWS:
+                continue
+            value = number_psi(trained_on[tool][:, column], np.asarray(values))
             figures["commerce_model_input_drift"].append((value, {"model": tool, "feature": name}))
     for target, found in errors.items():
         if len(found) >= MIN_CLOSED_CASES:

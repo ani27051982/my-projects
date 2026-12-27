@@ -4,6 +4,9 @@
 A document changes in three steps, driven by the Java API: the new version is indexed but not yet
 searched, then it is switched on, and only then the older versions are removed. Each step can be
 repeated, so a failure in the middle never leaves a tenant without the document.
+
+A long document is stored in pieces, because an agent and the embedding model read only so much
+of one text. Every piece carries the document's source and version, so the steps treat them as one.
 """
 
 from __future__ import annotations
@@ -17,6 +20,29 @@ from qdrant_client import QdrantClient, models
 from app.domain import RetrievedEvidence
 from app.providers import Embedder, configured_embedding_dimension
 from app.rerank import Reranker, build_reranker
+
+PIECE_CHARS = 1_000  # About what the local embedding model reads.
+OVERLAP_CHARS = 150  # So that a rule at a cut is whole in one of the two pieces.
+MAX_EXCERPT_CHARS = 1_500
+
+
+def split(text: str) -> list[str]:
+    """Overlapping pieces, cut after a paragraph, a sentence or a word where there is one."""
+    pieces = []
+    start = 0
+    while len(text) - start > PIECE_CHARS:
+        end = start + PIECE_CHARS
+        for mark in ("\n\n", "\n", ". ", " "):
+            found = text.rfind(mark, start + PIECE_CHARS // 2, end)
+            if found >= 0:
+                end = found + len(mark)
+                break
+        pieces.append(text[start:end].strip())
+        start = end - OVERLAP_CHARS
+        word = text.find(" ", start, end)  # Start with a whole word.
+        start = word + 1 if word >= 0 else start
+    # A long gap gives a piece without any text, which no embedding model takes.
+    return [piece for piece in (*pieces, text[start:].strip()) if piece]
 
 
 class KnowledgeRetriever:
@@ -74,23 +100,25 @@ class KnowledgeRetriever:
         version: int = 0,
         active: bool = True,
     ) -> str:
-        """Index one version of a document. With ``active=False`` searches do not see it yet."""
+        """Index one version of a document and return the id of its first piece.
+
+        With ``active=False`` searches do not see it yet. The id of a piece comes from its text, so
+        indexing again changes nothing and a citation stays the same.
+        """
         normalized_text = text.strip()
         if not normalized_text or len(normalized_text) > 12_000:
-            raise ValueError("Document chunk must contain 1 to 12000 characters")
-        chunk_id = hashlib.sha256(
-            f"{tenant_id}:{source_id}:{version}:{normalized_text}".encode()
-        ).hexdigest()
-        vector = self._embedder.embed(normalized_text)
-        if len(vector) != self._vector_size:
-            raise ValueError("Embedding dimension does not match the Qdrant collection")
-        point_id = chunk_id[:32]
-        self._client.upsert(
-            collection_name=self._collection,
-            wait=True,
-            points=[
+            raise ValueError("Document must contain 1 to 12000 characters")
+        points = []
+        for piece in split(normalized_text):
+            chunk_id = hashlib.sha256(
+                f"{tenant_id}:{source_id}:{version}:{piece}".encode()
+            ).hexdigest()
+            vector = self._embedder.embed(piece)
+            if len(vector) != self._vector_size:
+                raise ValueError("Embedding dimension does not match the Qdrant collection")
+            points.append(
                 models.PointStruct(
-                    id=point_id,
+                    id=chunk_id[:32],
                     vector=vector,
                     payload={
                         "tenant_id": tenant_id,
@@ -98,14 +126,15 @@ class KnowledgeRetriever:
                         "chunk_id": chunk_id,
                         "title": title[:200],
                         "category": category,
-                        "text": normalized_text,
+                        "text": piece,
                         "version": version,
                         "active": active,
                     },
                 )
-            ],
-        )
-        return chunk_id
+            )
+        # All pieces in one request, so that none is missing when this version is switched on.
+        self._client.upsert(collection_name=self._collection, wait=True, points=points)
+        return points[0].payload["chunk_id"]
 
     def activate(self, tenant_id: str, source_id: str, version: int) -> None:
         """Search this version from now on, then remove the older ones.
@@ -180,7 +209,7 @@ class KnowledgeRetriever:
                     chunk_id=str(payload.get("chunk_id", "")),
                     source_id=str(payload.get("source_id", "")),
                     title=str(payload.get("title", "")),
-                    excerpt=str(payload.get("text", ""))[:1_500],
+                    excerpt=str(payload.get("text", ""))[:MAX_EXCERPT_CHARS],
                     score=max(0.0, min(float(point.score or 0.0), 1.0)),
                 )
             )

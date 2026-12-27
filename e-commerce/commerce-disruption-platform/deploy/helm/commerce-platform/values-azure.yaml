@@ -114,7 +114,7 @@ ai:
     model: sentence-transformers/all-MiniLM-L6-v2
     dimension: 384
   collection: commerce_knowledge_minilm
-  reranker: cross-encoder
+  reranker: huggingface
   triageProvider: huggingface
   # Set by the learning job (jobs.learning). Leave them out until it has run once.
   # riskModelUri: models:/commerce-risk-model@champion
@@ -214,6 +214,12 @@ publicRoute:
     alb.networking.azure.io/alb-name: commerce-alb
     alb.networking.azure.io/alb-namespace: alb-infra
   tls: {enabled: true, secretName: commerce-tls}
+
+networkPolicy:
+  # Application Gateway for Containers in its subnet of deploy/terraform/azure. Another vnet_cidr
+  # changes it: terraform output alb_subnet_cidr.
+  ingressFrom:
+    - ipBlock: {cidr: 10.50.18.0/24}
 
 monitoring:
   enabled: true

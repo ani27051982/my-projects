@@ -16,6 +16,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.animesh.commerce.PlatformTest;
 import com.animesh.commerce.outbox.OutboxRelay;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
@@ -26,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import tools.jackson.databind.JsonNode;
 
@@ -39,10 +41,15 @@ class InvestigationTest extends PlatformTest {
     @Autowired private InvestigationRepository investigations;
     @Autowired private InvestigationStepRepository steps;
     @Autowired private InvestigationService service;
+    @Autowired private MeterRegistry meters;
 
     private String start(String tenant, String caseId) throws Exception {
         return json(post("/api/v1/cases/" + caseId + "/investigations", INPUT, analyst(tenant))
                 .andExpect(status().isAccepted())).get("id").asString();
+    }
+
+    private double expired() {
+        return meters.get("commerce.investigations.expired").counter().count();
     }
 
     private void result(String id, String status, Object analysis) {
@@ -112,13 +119,73 @@ class InvestigationTest extends PlatformTest {
         assertThat(find(InvestigationMessages.PROGRESS + ".dlt", value -> value.contains("\"a\""))).isNotNull();
     }
 
+    /** The agents' work is done and paid for, so no outage may cost its result. */
+    @Test
+    void aResultWaitsUntilTheDatabaseIsBack() throws Exception {
+        String id = start("t-away", newCase("t-away", "Hub 11 closed"));
+        databaseAway(true);
+        try {
+            kafka.send(InvestigationMessages.RESULTS, id, "{\"schemaVersion\":1,\"investigationId\":\"" + id
+                    + "\",\"status\":\"DONE\",\"analysis\":{\"risk_band\":\"high\"},\"modelCalls\":9}").get();
+            Thread.sleep(6000); // More than three tries, each of which waits a second for a connection.
+        } finally {
+            databaseAway(false);
+        }
+        await(() -> {
+            try {
+                return investigations.findById(id).orElseThrow().getStatus() == Investigation.Status.DONE;
+            } catch (CannotCreateTransactionException stillAway) {
+                return false;
+            }
+        });
+    }
+
+    /** After a long outage the timer runs before the waiting result is read. */
+    @Test
+    void aResultThatWaitedLongerThanTheTimeLimitIsStillStored() throws Exception {
+        String caseId = newCase("t-long", "Hub 14 closed");
+        String id = start("t-long", caseId);
+        clock.forward(Duration.ofMinutes(11));
+        service.expire();
+        service.apply(new InvestigationMessages.Result(1, id, "FAILED", null, 3, "MODEL_UNAVAILABLE"));
+        assertThat(investigations.findById(id).orElseThrow().getErrorCode()).as("nothing to keep").isEqualTo("TIMED_OUT");
+
+        result(id, "DONE", Map.of("risk_band", "high"));
+        result(id, "DONE", Map.of("risk_band", "low"));  // a repeat changes nothing
+        get("/api/v1/cases/" + caseId + "/investigations/" + id, approver("t-long"))
+                .andExpect(jsonPath("$.status").value("DONE")).andExpect(jsonPath("$.errorCode").isEmpty())
+                .andExpect(jsonPath("$.modelCalls").value(7)).andExpect(jsonPath("$.result.risk_band").value("high"));
+        post("/api/v1/cases/" + caseId + "/approvals", Map.of("decision", "REJECTED", "reason", "r"), approver("t-long"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("NEWER_INVESTIGATION_EXISTS"));
+        start("t-long", caseId);
+    }
+
+    @Test
+    void attributesTheAgentsCannotReadAreRefusedAtOnce() throws Exception {
+        String caseId = newCase("t-attr", "Hub 12 closed");
+        String body = "{\"affectedSkus\":[\"SKU-1\"],\"region\":\"west\",\"signals\":[{\"source\":\"carrier\","
+                + "\"entity_id\":\"hub-7\",\"description\":\"Closed\",\"observed_at\":\"2026-12-20T05:00:00Z\","
+                + "\"attributes\":{\"x\":%s}}]}";
+        for (String wrong : List.of("null", "[1]", "{\"y\":1}")) {
+            post("/api/v1/cases/" + caseId + "/investigations", body.formatted(wrong), analyst("t-attr"))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        }
+        for (String right : List.of("\"text\"", "5", "2.5", "true")) {
+            post("/api/v1/cases/" + newCase("t-attr", "Hub 13 closed") + "/investigations", body.formatted(right),
+                    analyst("t-attr")).andExpect(status().isAccepted());
+        }
+    }
+
     @Test
     void everyInvestigationEndsAndMayThenBeStartedAgain() throws Exception {
         String caseId = newCase("t-end", "Hub 9 closed");
         String late = start("t-end", caseId);
         assertThat(service.expire()).isZero();
         clock.forward(Duration.ofMinutes(11));
-        assertThat(service.expire()).isPositive();
+        double before = expired();
+        int ended = service.expire();
+        assertThat(ended).isPositive();
+        assertThat(expired() - before).as("the alert counts them").isEqualTo(ended);
         Investigation expired = investigations.findById(late).orElseThrow();
         assertThat(expired.getStatus()).isEqualTo(Investigation.Status.FAILED);
         assertThat(expired.getErrorCode()).isEqualTo("TIMED_OUT");
@@ -126,14 +193,15 @@ class InvestigationTest extends PlatformTest {
         assertThat(expired.getRequestedBy()).isEqualTo("analyst-1");
         assertThat(expired.getRequest()).contains("SKU-1");
 
-        result(late, "DONE", Map.of("risk_band", "low"));  // too late, changes nothing
+        String second = start("t-end", caseId);
+        result(late, "DONE", Map.of("risk_band", "low"));  // there is a newer one, so this changes nothing
         result("inv-unknown", "DONE", Map.of());
         service.progress(new InvestigationMessages.Progress(1, late, 1, "inventory", "finding", "late"));
         assertThat(investigations.findById(late).orElseThrow().getStatus()).isEqualTo(Investigation.Status.FAILED);
         assertThat(steps.after(late, 0)).isEmpty();
 
-        String second = start("t-end", caseId);
-        service.apply(new InvestigationMessages.Result(1, second, "FAILED", null, 0, "MODEL_UNAVAILABLE"));
+        service.apply(new InvestigationMessages.Result(1, second, "FAILED", null, 3, "MODEL_UNAVAILABLE"));
+        assertThat(investigations.findById(second).orElseThrow().getModelCalls()).as("they were paid for").isEqualTo(3);
         String third = start("t-end", caseId);
         result(third, "DONE", null);                 // finished without an analysis is a failure
         String fourth = start("t-end", caseId);

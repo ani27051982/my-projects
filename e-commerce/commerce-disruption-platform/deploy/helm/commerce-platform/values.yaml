@@ -71,7 +71,7 @@ ai:
     device: cpu
   # Vectors of different models must not mix, so change the collection with the model.
   collection: commerce_knowledge
-  reranker: lexical                  # none | lexical | cross-encoder
+  reranker: lexical                  # none | lexical | huggingface (cross-encoder)
   triageProvider: keyword            # keyword | huggingface (zero-shot model)
   requestTimeoutSeconds: 30
   riskModelUri: ""                   # e.g. models:/commerce-risk-model@champion
@@ -194,7 +194,7 @@ investigationWorker:
   replicaCount: 1
   investigationsAtOnce: 2
   tokensPerTenantHour: 200000
-  maxAgentCalls: 24
+  maxAgentCalls: 24                  # at least 8
   agentStepSeconds: 60
   extraEnv: []
   podLabels: {}
@@ -313,11 +313,14 @@ monitoring:
 
 networkPolicy:
   enabled: true
-  # Pods allowed to reach the API gateway, such as the namespace of the public load balancer's proxy.
+  # Who may reach the API gateway: the pods of the public load balancer's proxy, or its addresses
+  # (ipBlock) when it runs outside the cluster, as in the cloud values files.
   ingressFrom:
     - namespaceSelector:
         matchLabels:
           kubernetes.io/metadata.name: envoy-gateway-system
+  # Lets the same callers reach the gateway's health port, for a load balancer that checks it there.
+  healthPort: false
 
 # --- External Secrets Operator ----------------------------------------------------------------
 # Renders an ExternalSecret that fills the Secret above from a cloud secret store (AWS Secrets

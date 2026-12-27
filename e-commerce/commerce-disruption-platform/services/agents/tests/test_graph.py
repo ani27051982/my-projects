@@ -299,6 +299,82 @@ def test_supervisor_follow_up_is_answered_and_unknown_follow_up_refused():
     assert any(m.content == "No open questions." for m in result.conversation)
 
 
+def ask_inventory_once(answer_turn):
+    """Fulfillment asks, and inventory answers with ``answer_turn``."""
+
+    def specialist(agent, mode, prompt):
+        if mode == "answer":
+            answer = PeerAnswer(question_id=question_ids(prompt)[0], answer="I cannot say.")
+            return answer_turn.model_copy(update={"answers": [answer]})
+        if agent == "fulfillment":
+            question = PeerQuestion(to="inventory", question="Is there stock in the east?")
+            return finding(
+                "No evidence.",
+                status="insufficient_evidence",
+                cited_chunk_ids=[],
+                questions=[question],
+            )
+        return finding("Stock lasts for six hours.")
+
+    return ScriptedModel(
+        plan=plan_for("inventory", "fulfillment"),
+        specialist=specialist,
+        coordinate=lambda prompt: SupervisorDecision(rationale="Let them talk."),
+    )
+
+
+@pytest.mark.parametrize(
+    "turn",
+    [
+        finding("Cannot answer.", status="insufficient_evidence", cited_chunk_ids=[]),
+        finding("Cites something else.", cited_chunk_ids=["made-up"]),
+    ],
+)
+def test_an_answer_without_support_does_not_wipe_out_a_good_finding(turn):
+    result = run(ask_inventory_once(turn))
+    by_agent = {item.agent: item for item in result.findings}
+    assert by_agent["inventory"].summary == "Stock lasts for six hours."
+    assert result.status == "recommendations_ready"
+    assert [m.content for m in result.conversation if m.kind == "answer"] == ["I cannot say."]
+    assert notices(result) == ["inventory found no support for more; its earlier finding stays."]
+
+
+def test_an_answer_with_support_replaces_the_finding():
+    result = run(ask_inventory_once(finding("Stock lasts for nine hours.")))
+    by_agent = {item.agent: item for item in result.findings}
+    assert by_agent["inventory"].summary == "Stock lasts for nine hours."
+
+
+def test_a_specialist_can_answer_every_question_it_may_get():
+    """Two from each colleague and three from the supervisor."""
+
+    def specialist(agent, mode, prompt):
+        if mode == "answer":
+            ids = question_ids(prompt)
+            return finding(
+                answers=[{"question_id": item, "answer": f"About {item}."} for item in ids]
+            )
+        if agent == "inventory":
+            return finding()
+        return finding(questions=[PeerQuestion(to="inventory", question=f"Q{n}?") for n in "12"])
+
+    decisions = iter(
+        [
+            SupervisorDecision(
+                follow_up_questions=[
+                    PeerQuestion(to="inventory", question=f"And {n}?") for n in "abc"
+                ],
+                rationale="More.",
+            ),
+            SupervisorDecision(proceed_to_review=True, rationale="Enough."),
+        ]
+    )
+    model = ScriptedModel(specialist=specialist, coordinate=lambda prompt: next(decisions))
+    result = run(model)
+    assert len([m for m in result.conversation if m.kind == "answer"]) == 7
+    assert notices(result) == []
+
+
 def test_question_rounds_are_capped():
     def specialist(agent, mode, prompt):
         target = "fulfillment" if agent == "inventory" else "inventory"
@@ -326,17 +402,24 @@ def test_zero_question_rounds_go_straight_to_review():
 
 def test_call_budget_stops_discussion_and_revision():
     model = ScriptedModel(review=lambda prompt: revise("inventory"))
-    result = run(model, limits=WorkflowLimits(max_model_calls=6))
+    result = run(model, limits=WorkflowLimits(max_model_calls=8))
     assert "coordinate" not in model.calls
     assert any("budget reached" in m.content for m in result.conversation)
     assert "inventory:revise" not in model.calls
     assert model.calls[-1] == "synth"
-    assert result.model_calls <= 6
+    assert result.model_calls <= 8
 
 
-def tool_using_model() -> ScriptedModel:
+def test_the_call_limit_holds_when_every_specialist_uses_a_tool():
+    model = tool_using_model(*ALL_AGENTS)
+    result = run(model, limits=WorkflowLimits(max_model_calls=8))
+    assert len(model.calls) == result.model_calls == 8
+    assert model.calls[-1] == "synth"
+
+
+def tool_using_model(*agents) -> ScriptedModel:
     return ScriptedModel(
-        plan=plan_for("inventory"),
+        plan=plan_for(*agents or ["inventory"]),
         specialist=lambda agent, mode, prompt: finding(
             tool_requests=[ToolRequest(tool="search_evidence", query="tool: more stock")]
         ),
@@ -345,7 +428,7 @@ def tool_using_model() -> ScriptedModel:
 
 def test_review_runs_when_it_fits_the_budget():
     model = tool_using_model()
-    result = run(model, limits=WorkflowLimits(max_model_calls=6, max_question_rounds=0))
+    result = run(model, limits=WorkflowLimits(max_model_calls=8, max_question_rounds=0))
     # plan 1 + one specialist turn with a tool round 2 + review 1 + synthesis 1.
     assert model.calls == [
         "plan",
@@ -362,7 +445,7 @@ def test_review_is_skipped_when_only_synthesis_fits_the_budget():
     graph = create_graph(
         InMemorySaver(),
         {"model": model, "retriever": FakeRetriever()},
-        WorkflowLimits(max_model_calls=6, max_question_rounds=0),
+        WorkflowLimits(max_model_calls=8, max_question_rounds=0),
     )
     running = graph.ainvoke(
         {
@@ -370,14 +453,14 @@ def test_review_is_skipped_when_only_synthesis_fits_the_budget():
             "messages": [],
             "findings": {},
             "evidence": {},
-            "model_calls": 2,
+            "model_calls": 4,
             "phase": "start",
         },
         config={"configurable": {"thread_id": "budget"}},
     )
     state = asyncio.run(running)
     assert "review" not in model.calls
-    assert state["model_calls"] == 6
+    assert state["model_calls"] == 8
 
 
 def test_revisions_are_limited_to_the_configured_rounds():
@@ -396,13 +479,24 @@ def test_tools_add_evidence_and_risk_scores_without_changing_anything():
                     ToolRequest(tool="search_evidence", query="tool: spare carrier capacity"),
                     ToolRequest(
                         tool="risk_score",
-                        features={"inventory_coverage_hours": 6, "supplier_delay_hours": 48},
+                        features={
+                            "inventory_coverage_hours": 6,
+                            "daily_demand_units": 500,
+                            "supplier_delay_hours": 48,
+                        },
                     ),
                 ]
             )
         return finding(
             tool_requests=[
-                ToolRequest(tool="risk_score", features={"carrier_delay_hours": -1}),
+                ToolRequest(
+                    tool="risk_score",
+                    features={
+                        "inventory_coverage_hours": 6,
+                        "daily_demand_units": 500,
+                        "carrier_delay_hours": -1,
+                    },
+                ),
                 ToolRequest(tool="search_evidence"),
             ]
         )
@@ -436,6 +530,50 @@ def test_risk_tool_is_unavailable_without_a_risk_model():
     assert run(model).findings[0].status == "supported"
 
 
+@pytest.mark.parametrize(
+    ("features", "message"),
+    [
+        (
+            {"supplier_delay_hours": 10.0},
+            "missing features: inventory_coverage_hours, daily_demand_units",
+        ),
+        ({"on_hand_units": 50.0}, "missing features: inventory_coverage_hours, daily_demand_units"),
+        ({"inventory_coverage_hours": 6.0}, "missing features: daily_demand_units"),
+        ({"on_hand_units": -5.0, "daily_demand_units": 10.0}, "must be finite"),
+        ({"on_hand_units": 5.0, "daily_demand_units": float("inf")}, "infinity"),
+    ],
+)
+def test_risk_tool_reports_bad_inputs_instead_of_guessing(features, message):
+    def specialist(agent, mode, prompt):
+        if "Tool results:" in prompt:
+            assert message in prompt
+            return finding()
+        return finding(tool_requests=[ToolRequest(tool="risk_score", features=features)])
+
+    model = ScriptedModel(plan=plan_for("inventory"), specialist=specialist)
+    result = run(model, risk_model=RiskScorer())
+    assert result.findings[0].status == "supported"
+    assert result.tool_runs == []
+
+
+@pytest.mark.parametrize(("demand", "coverage"), [(240.0, 12.0), (0.0, 8_760)])
+def test_stock_coverage_is_worked_out_from_stock_and_demand(demand, coverage):
+    given = {"on_hand_units": 120.0, "daily_demand_units": demand, "supplier_delay_hours": 48.0}
+
+    def specialist(agent, mode, prompt):
+        if "Tool results:" in prompt:
+            return finding()
+        return finding(tool_requests=[ToolRequest(tool="risk_score", features=given)])
+
+    model = ScriptedModel(plan=plan_for("inventory"), specialist=specialist)
+    (tool_run,) = run(model, risk_model=RiskScorer()).tool_runs
+    assert tool_run.features == {
+        "inventory_coverage_hours": coverage,
+        "daily_demand_units": demand,
+        "supplier_delay_hours": 48.0,
+    }
+
+
 def test_unverifiable_citations_are_replaced_and_recommendations_dropped():
     model = ScriptedModel(
         specialist=lambda a, m, p: finding(cited_chunk_ids=["unknown-chunk"]),
@@ -451,6 +589,28 @@ def test_recommendation_citing_evidence_nobody_shared_is_dropped():
     result = run(ScriptedModel(synth=lambda prompt: default_draft("chunk-other")))
     assert result.recommendations == []
     assert result.status == "insufficient_evidence"
+
+
+def test_a_recommendation_without_a_source_is_dropped():
+    draft = default_draft()
+    draft.recommendations.append(
+        draft.recommendations[0].model_copy(
+            update={"action_type": "split_shipment", "cited_chunk_ids": []}
+        )
+    )
+    result = run(ScriptedModel(synth=lambda prompt: draft))
+    assert [item.action_type for item in result.recommendations] == ["reroute_inventory"]
+
+
+def test_a_finding_without_a_source_is_not_supported():
+    def specialist(agent, mode, prompt):
+        return finding(cited_chunk_ids=[] if agent == "inventory" else ["chunk-1"])
+
+    result = run(ScriptedModel(specialist=specialist))
+    by_agent = {item.agent: item for item in result.findings}
+    assert by_agent["inventory"].status == "insufficient_evidence"
+    assert by_agent["inventory"].warnings == ["no_citation"]
+    assert by_agent["fulfillment"].status == "supported"
 
 
 def test_no_retrieved_evidence_means_no_recommendation():
@@ -470,7 +630,7 @@ def test_tenant_scope_is_used_for_every_search():
 
 def test_limits_and_services_are_validated():
     with pytest.raises(ValueError, match="max_model_calls"):
-        WorkflowLimits(max_model_calls=5)
+        WorkflowLimits(max_model_calls=7)
     with pytest.raises(ValueError, match="negative"):
         WorkflowLimits(max_question_rounds=-1)
     with pytest.raises(ValueError, match="Runtime services"):
@@ -551,9 +711,8 @@ def test_unavailable_risk_model_is_reported_as_a_tool_error():
             assert "risk model unavailable" in prompt
             assert "10.0.0.9" not in prompt
             return finding()
-        return finding(
-            tool_requests=[ToolRequest(tool="risk_score", features={"supplier_delay_hours": 4})]
-        )
+        known = {"inventory_coverage_hours": 4, "daily_demand_units": 10}
+        return finding(tool_requests=[ToolRequest(tool="risk_score", features=known)])
 
     model = ScriptedModel(plan=plan_for("inventory"), specialist=specialist)
     assert run(model, risk_model=Unavailable()).findings[0].status == "supported"
@@ -675,7 +834,11 @@ def test_a_cut_off_run_continues_and_pays_for_no_step_twice():
 
 
 def test_tool_inputs_are_kept_for_learning():
-    features = {"inventory_coverage_hours": 6.0, "supplier_delay_hours": 48.0}
+    features = {
+        "inventory_coverage_hours": 6.0,
+        "daily_demand_units": 500.0,
+        "supplier_delay_hours": 48.0,
+    }
 
     def specialist(agent, mode, prompt):
         if agent == "inventory" and "Tool results" not in prompt:
@@ -690,8 +853,7 @@ def test_tool_inputs_are_kept_for_learning():
     result = run(ScriptedModel(specialist=specialist), risk_model=RiskScorer())
     (tool_run,) = result.tool_runs
     assert (tool_run.agent, tool_run.tool) == ("inventory", "risk_score")
-    assert tool_run.features["supplier_delay_hours"] == 48.0
-    assert tool_run.features["warehouse_backlog_orders"] == 0
+    assert tool_run.features == features  # Only what was given; nothing is made up.
     assert tool_run.result["risk_band"] in {"low", "medium", "high"}
 
 

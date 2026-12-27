@@ -39,9 +39,8 @@ PostgreSQL, Redis, Qdrant, Kafka and Keycloak are **not** part of the chart; poi
      --from-literal=OPENAI_API_KEY='...'
    ```
 
-   `SERVICE_CLIENT_SECRET` is the secret of the `commerce-api` client in Keycloak. The Python parts build
-   their database address from `DATABASE_PASSWORD`, so characters with a meaning in URLs
-   (`@ : / ? #` ...) must be stored URL-encoded.
+   `SERVICE_CLIENT_SECRET` is the secret of the `commerce-api` client in Keycloak. Store
+   `DATABASE_PASSWORD` as it is; it may hold any character.
 
 2. Write a values file, for example `my-values.yaml`:
 
@@ -141,6 +140,7 @@ passwords go straight into the cloud secret store; the OpenAI key slot is filled
 - Every pod of ours runs as a normal user with a read-only root file system, no added rights and the
   `RuntimeDefault` seccomp profile.
 - With `networkPolicy.enabled` (default) every connection to the release's pods is refused except the
-  listed ones. The gateway takes traffic only from `networkPolicy.ingressFrom`; the API only from the
+  listed ones. The gateway takes traffic only from `networkPolicy.ingressFrom`, which has to name the load balancer; the
+  cloud values files name its addresses. The API takes it only from the
   gateway; the agent service only from the API.
 - Only the AI gateway has the model key.

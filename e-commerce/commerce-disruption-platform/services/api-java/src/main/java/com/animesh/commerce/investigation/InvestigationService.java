@@ -4,6 +4,8 @@ package com.animesh.commerce.investigation;
 import com.animesh.commerce.casework.DisruptionCase;
 import com.animesh.commerce.investigation.Investigation.Status;
 import com.animesh.commerce.outbox.OutboxWriter;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -29,15 +31,19 @@ public class InvestigationService {
     private final ObjectMapper json;
     private final InvestigationProperties settings;
     private final Clock clock;
+    private final Counter expired;
 
     public InvestigationService(InvestigationRepository investigations, InvestigationStepRepository steps,
-                                OutboxWriter outbox, ObjectMapper json, InvestigationProperties settings, Clock clock) {
+                                OutboxWriter outbox, ObjectMapper json, InvestigationProperties settings, Clock clock,
+                                MeterRegistry meters) {
         this.investigations = investigations;
         this.steps = steps;
         this.outbox = outbox;
         this.json = json;
         this.settings = settings;
         this.clock = clock;
+        this.expired = Counter.builder("commerce.investigations.expired")
+                .description("Investigations that ended because no result came in time").register(meters);
     }
 
     /**
@@ -71,27 +77,38 @@ public class InvestigationService {
         });
     }
 
-    /** Stores the result once. A repeat, or an answer after the deadline, changes nothing. */
+    /**
+     * Stores the result once. A repeat changes nothing. The workers stop at the deadline, so an analysis for
+     * an investigation that has timed out was ready in time and only waited, for example for the database. It
+     * still counts, unless the case has a newer investigation.
+     */
     @Transactional
     public void apply(InvestigationMessages.Result result) {
         Investigation run = investigations.findById(result.investigationId()).orElse(null);
-        if (run == null || !run.getStatus().open()) {
+        Status status = Status.valueOf(result.status());
+        boolean failed = status == Status.FAILED || result.analysis() == null || !result.analysis().isObject();
+        if (run == null || !run.getStatus().open() && (failed || !timedOutAndNewest(run))) {
             LOG.info("Dropped a result for investigation {}, which is not running", result.investigationId());
             return;
         }
-        Status status = Status.valueOf(result.status());
-        if (status == Status.FAILED || result.analysis() == null || !result.analysis().isObject()) {
-            run.failed(result.errorCode() == null ? "NO_RESULT" : result.errorCode(), clock.instant());
+        if (failed) {
+            run.failed(result.errorCode() == null ? "NO_RESULT" : result.errorCode(), result.modelCalls(), clock.instant());
         } else {
             run.finished(status, json.writeValueAsString(result.analysis()), result.modelCalls(), clock.instant());
         }
+    }
+
+    private boolean timedOutAndNewest(Investigation run) {
+        return TIMED_OUT.equals(run.getErrorCode()) && !investigations
+                .existsByTenantIdAndCaseIdAndCreatedAtAfter(run.getTenantId(), run.getCaseId(), run.getCreatedAt());
     }
 
     /** Fails every investigation whose time is up, so that the analyst can start again. */
     @Transactional
     public int expire() {
         List<String> late = investigations.expired(clock.instant());
-        investigations.findAllById(late).forEach(run -> run.failed(TIMED_OUT, clock.instant()));
+        investigations.findAllById(late).forEach(run -> run.failed(TIMED_OUT, 0, clock.instant()));
+        expired.increment(late.size());
         return late.size();
     }
 

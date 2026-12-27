@@ -98,7 +98,7 @@ ai:
     model: sentence-transformers/all-MiniLM-L6-v2
     dimension: 384
   collection: commerce_knowledge_minilm
-  reranker: cross-encoder
+  reranker: huggingface
   triageProvider: huggingface
   # Set by the learning job (jobs.learning). Leave them out until it has run once.
   # riskModelUri: models:/commerce-risk-model@champion
@@ -179,6 +179,12 @@ publicRoute:
   gatewayClassName: gke-l7-global-external-managed
   addresses: [{type: NamedAddress, value: <public_static_ip_name>}]   # terraform output public_static_ip_name
   tls: {enabled: true, secretName: commerce-tls}
+
+networkPolicy:
+  # Google's load balancers and their health checks always come from these two ranges.
+  ingressFrom:
+    - ipBlock: {cidr: 130.211.0.0/22}
+    - ipBlock: {cidr: 35.191.0.0/16}
 
 monitoring:
   enabled: true

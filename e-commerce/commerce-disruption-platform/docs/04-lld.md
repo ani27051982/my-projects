@@ -53,7 +53,11 @@ Java calls these private addresses of the agent service with its own token: `POS
 
 ## Error answers
 
-Errors have a stable code and a safe message, for example `INVALID_REQUEST`, `CASE_NOT_FOUND`, `IDEMPOTENCY_KEY_REUSED`, `INVESTIGATION_RUNNING`, `NEWER_INVESTIGATION_EXISTS`, `MAKER_CHECKER_SEPARATION_REQUIRED`, `POLICY_CHECK_FAILED` (with the reasons) and `TEMPORARILY_UNAVAILABLE`. Every answer carries `X-Trace-Id`, which finds the request in Jaeger and Loki. A case of another tenant looks the same as one that does not exist.
+Errors have a stable code and a safe message, for example `INVALID_REQUEST`, `CASE_NOT_FOUND`, `IDEMPOTENCY_KEY_REUSED`, `INVESTIGATION_RUNNING`, `NEWER_INVESTIGATION_EXISTS`, `MAKER_CHECKER_SEPARATION_REQUIRED`, `POLICY_CHECK_FAILED` (with the reasons) and `TEMPORARILY_UNAVAILABLE`. The gateway answers `413` to a body over 64 KB and `411` to one without a `Content-Length`. Every answer carries `X-Trace-Id`, which finds the request in Jaeger and Loki. A case of another tenant looks the same as one that does not exist.
+
+## Investigation messages
+
+A request that the agents can never read, such as one with a list or an empty value among the attributes, is refused by the API with `INVALID_REQUEST`. When one reaches the worker anyway, it goes to the dead letters and the investigation ends at once as `FAILED` with the same code.
 
 ## Limits
 
@@ -70,9 +74,9 @@ Per address 500 requests a second, per person 20, per company 5 investigations a
 
 ## Retrieval
 
-1. A document is split into stable pieces, embedded, and stored with tenant, source, version and category. New points are not in use yet.
+1. A document is split into pieces of at most 1,000 characters, which overlap by 150. They are embedded and stored with tenant, source, version and category. The id of a piece comes from its text, so indexing it again changes nothing. A document that was indexed before pieces existed keeps showing only its first 1,500 characters until it is uploaded again. New points are not in use yet.
 2. Activation switches the new version on and the old one off in one step.
 3. A search always filters by tenant, category and "in use", takes more candidates than needed, and the reranker puts the best first.
-4. The agents see each piece as quoted evidence with an id. A finding or option that cites an id nobody retrieved is dropped.
+4. The agents see each piece as quoted evidence with an id. A finding or option that cites an id nobody retrieved, or nothing at all, is dropped.
 
 [Back to the project](../README.md)

@@ -8,7 +8,7 @@ figures the models saw, the approver's decision and, once the case is closed, wh
 happened. For each model this command
 
 1. adds the reviewed cases to the synthetic starter data, with more weight per row,
-2. trains a candidate without the newest quarter of the reviewed cases,
+2. trains a candidate without the newest quarter of the closed cases,
 3. compares it on that quarter with the model in use (the ``champion`` in MLflow, or the built-in
    baseline), and checks on fresh synthetic data that it still beats a plain guess,
 4. registers it, and makes it the champion only when it is clearly better.
@@ -18,7 +18,8 @@ Services use the champion with ``RISK_MODEL_URI=models:/commerce-risk-model@cham
 
 What counts as harm for the risk model: a delivery delay of a day or more, or a stockout within
 two days. For a case without an outcome yet, an approved recovery action counts as weak evidence
-of harm, and a rejection or a hold as weak evidence against it.
+of harm, and a rejection or a hold as weak evidence against it. Such a case only teaches; real
+outcomes alone judge the models.
 """
 
 from __future__ import annotations
@@ -53,19 +54,23 @@ from app.risk import (
 RISK_MODEL = "commerce-risk-model"
 FORECAST_MODEL = "commerce-forecast-model"
 EXPERIMENT = "commerce-learning"
-MIN_REVIEWED = 40
+MIN_REVIEWED = 40  # Closed cases, so at least ten judge.
 REVIEWED_SHARE = 0.5  # Reviewed cases together weigh as much as this share of all training data.
 WEAK_LABEL_WEIGHT = 0.3
 MUST_IMPROVE = 0.02  # A candidate must cut the error on real outcomes by 2 percent.
 QUERY = """
     SELECT result, decision, action_type, stockout_hours, delay_hours
-    FROM commerce.training_example ORDER BY decided_at
+    FROM commerce.training_example ORDER BY recorded_at, decided_at
 """
 
 
 @dataclass(frozen=True)
 class Reviewed:
-    """Rows from reviewed cases, oldest first."""
+    """Rows from reviewed cases in the order their outcomes became known, undecided ones last.
+
+    In this order new cases only ever join at the end. So the newest quarter never holds an outcome
+    that the model in use has learned from.
+    """
 
     features: np.ndarray
     targets: np.ndarray
@@ -74,10 +79,15 @@ class Reviewed:
     def __len__(self) -> int:
         return len(self.targets)
 
+    @property
+    def closed(self) -> np.ndarray:
+        """Positions of the rows with a real outcome."""
+        return np.flatnonzero(self.weights == 1.0)
+
     def split(self) -> tuple[Reviewed, Reviewed]:
-        """The older three quarters to learn from, the newest quarter to be judged by."""
-        cut = len(self) - max(len(self) // 4, 1)
-        parts = (slice(None, cut), slice(cut, None))
+        """The newest quarter of the closed cases judges, and everything else teaches."""
+        newest = self.closed[-max(len(self.closed) // 4, 1) :]
+        parts = (np.setdiff1d(np.arange(len(self)), newest), newest)
         return tuple(  # type: ignore[return-value]
             Reviewed(self.features[p], self.targets[p], self.weights[p]) for p in parts
         )
@@ -109,7 +119,7 @@ def risk_rows(examples: Iterable[Sequence[Any]]) -> Reviewed:
         else:
             harm = decision == "APPROVED" and action != "hold_for_review"
             weight = WEAK_LABEL_WEIGHT
-        rows.append((RiskFeatures(**features).as_vector(), int(harm), weight))
+        rows.append((RiskFeatures.from_given(features).as_vector(), int(harm), weight))
     return _reviewed(rows, 5, ())
 
 
@@ -221,8 +231,8 @@ def learn(lesson: Lesson, examples: list[Sequence[Any]], registry: Registry) -> 
     """One training round for one model. Returns what happened, also when nothing did."""
     reviewed = lesson.rows(examples)
     report: dict[str, Any] = {"model": lesson.name, "reviewed": len(reviewed), "promoted": False}
-    if len(reviewed) < MIN_REVIEWED:
-        return report | {"skipped": f"needs {MIN_REVIEWED} reviewed cases"}
+    if len(reviewed.closed) < MIN_REVIEWED:
+        return report | {"skipped": f"needs {MIN_REVIEWED} closed cases"}
     past, newest = reviewed.split()
     candidate = lesson.train(*_with_starter(lesson.starter(2_000, 11), past))
     champion = registry.champion(lesson.name) or lesson.baseline()

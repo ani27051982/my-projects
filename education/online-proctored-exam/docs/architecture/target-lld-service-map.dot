@@ -32,4 +32,11 @@ proctor -> media [label="signaling / credentials"];
 media -> kafka [label="health metadata"];
 kafka -> ai [label="async event"];
 ai -> review [label="signals + evidence refs"];
+// Color key: what the box and line colors mean. Change it together with the colors above.
+colorkey [shape=plain, style="", color="#000000", fontname="Arial", fontsize=11, fontcolor="#172B4D", label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="6" CELLPADDING="1">
+  <TR><TD COLSPAN="9" ALIGN="LEFT"><B>Color key</B></TD></TR>
+  <TR><TD ALIGN="LEFT">Boxes</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#4C78C9" BGCOLOR="#E7F0FF" STYLE="rounded"></TD><TD ALIGN="LEFT">web app</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#A9B8CC" BGCOLOR="#EAF5FF" STYLE="rounded"></TD><TD ALIGN="LEFT">gateway and exam services</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#4C9B83" BGCOLOR="#E7F7F1" STYLE="rounded"></TD><TD ALIGN="LEFT">proctoring and live media</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#C98938" BGCOLOR="#FFF3E0" STYLE="rounded"></TD><TD ALIGN="LEFT">Kafka and outbox</TD></TR>
+  <TR><TD ALIGN="LEFT"></TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#C76E6E" BGCOLOR="#FFF0F0" STYLE="rounded"></TD><TD ALIGN="LEFT">AI and review</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#8B6BB2" BGCOLOR="#F2EAFE" STYLE="rounded"></TD><TD ALIGN="LEFT">database and cache</TD><TD COLSPAN="4"></TD></TR>
+  <TR><TD ALIGN="LEFT">Lines</TD><TD ALIGN="LEFT"><FONT COLOR="#536B8A">&#8212;&#9654;</FONT></TD><TD ALIGN="LEFT">call, media or event, as labeled</TD><TD COLSPAN="6"></TD></TR>
+</TABLE>>];
 }

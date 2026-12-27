@@ -15,7 +15,6 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class AccommodationService {
@@ -31,19 +30,34 @@ public class AccommodationService {
         this.clock = clock;
     }
 
-    /** Extra time also counts for an attempt that is open now. Its deadline can only move back, never forward. */
-    @Transactional
+    /**
+     * Extra time also counts for an attempt that is open now. Its deadline can only move back, never forward.
+     * No transaction around it: whoever starts from here on finds the accommodation, and whoever started before is
+     * found here. A start that is just on its way looks again when it is done, see {@link #applyTo}. So does the
+     * student's page when it is loaded again, in case this breaks off between the two.
+     */
     public AccommodationDocument save(String tenantId, String examId, String studentId, int extraTimePercent,
             List<ProctorSignal> disabledSignals) {
         ExamDocument exam = requireExam(tenantId, examId);
         if (disabledSignals.contains(ProctorSignal.BROWSER)) {
             throw new InvalidRequest("only camera, microphone and keystrokes can be switched off");
         }
+        AccommodationDocument saved =
+                mongo.save(new AccommodationDocument(tenantId, examId, studentId, extraTimePercent, disabledSignals));
         Instant now = clock.instant();
         attempts.findByExamAndStudent(examId, tenantId, studentId).stream().filter(attempt -> attempt.isOpenAt(now))
                 .forEach(attempt -> attempts.extendDeadline(attempt.getId(), tenantId,
                         AttemptDocument.deadline(exam, attempt.getCreatedAt(), extraTimePercent)));
-        return mongo.save(new AccommodationDocument(tenantId, examId, studentId, extraTimePercent, disabledSignals));
+        return saved;
+    }
+
+    /** Gives an open attempt the extra time that was saved after it had read the accommodation. */
+    public AttemptDocument applyTo(AttemptDocument attempt) {
+        Optional<AccommodationDocument> latest = find(attempt.getTenantId(), attempt.getExamId(), attempt.getStudentId());
+        if (latest.isEmpty() || !attempt.isOpenAt(clock.instant())) return attempt;
+        attempts.extendDeadline(attempt.getId(), attempt.getTenantId(), AttemptDocument.deadline(
+                requireExam(attempt.getTenantId(), attempt.getExamId()), attempt.getCreatedAt(), latest.get().getExtraTimePercent()));
+        return attempts.findById(attempt.getId(), attempt.getTenantId()).orElseThrow(() -> new NotFound("attempt"));
     }
 
     public List<AccommodationDocument> list(String tenantId, String examId) {

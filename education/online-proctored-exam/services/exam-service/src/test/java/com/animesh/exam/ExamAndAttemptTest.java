@@ -2,13 +2,17 @@
 package com.animesh.exam;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 import static org.awaitility.Awaitility.await;
 import static org.springframework.http.HttpMethod.POST;
 
+import com.animesh.exam.domain.AccommodationDocument;
+import com.animesh.exam.domain.AttemptDocument;
 import com.animesh.exam.domain.AttemptExpiryJob;
 import com.animesh.exam.domain.AttemptService;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,11 +20,15 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.bson.Document;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationListener;
+import org.springframework.context.event.ApplicationEventMulticaster;
+import org.springframework.data.mongodb.core.mapping.event.AfterSaveEvent;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.http.HttpEntity;
@@ -35,6 +43,7 @@ import tools.jackson.databind.JsonNode;
 class ExamAndAttemptTest extends IntegrationTest {
     @Autowired AttemptExpiryJob expiryJob;
     @Autowired AttemptService attempts;
+    @Autowired ApplicationEventMulticaster events;
 
     @Test
     void draftIsForStaffOnlyAndStudentsNeverGetTheSolution() {
@@ -285,6 +294,46 @@ class ExamAndAttemptTest extends IntegrationTest {
         put(path, "teacher", "instructor", Map.of("extra_time_percent", 200));
         assertThat(expiresAt(attemptId, "s1")).as("time that is over doesn't come back").isEqualTo(before.plus(Duration.ofMinutes(30)));
         assertThat(attempts.closeExpired(attemptId, tenant)).isTrue();
+    }
+
+    /** Both changes are on their way at once, and neither sees the other in its own view of the data. */
+    @Test
+    void extraTimeAndAStartAtTheSameMomentFindEachOther() {
+        String examId = publishedExam(1);
+        String path = "/v1/exams/" + examId + "/accommodations/";
+        Map<String, Integer> half = Map.of("extra_time_percent", 50);
+        whileSaving(AttemptDocument.class, () -> put(path + "s1", "teacher", "instructor", half));
+        Instant shown = Instant.parse(post("/v1/exams/" + examId + "/attempts", "s1", "student", null).getBody()
+                .get("expires_at").asString());
+        assertThat(shown).as("the accommodation came during the start")
+                .isCloseTo(clock.instant().plus(Duration.ofMinutes(90)), within(1, ChronoUnit.MINUTES));
+
+        whileSaving(AccommodationDocument.class, () -> start(examId, "s2"));
+        put(path + "s2", "teacher", "instructor", half);
+        assertThat(expiresAt(attemptOf(examId, "s2"), "s2")).as("the start came during the accommodation")
+                .isCloseTo(clock.instant().plus(Duration.ofMinutes(90)), within(1, ChronoUnit.MINUTES));
+    }
+
+    /** The save broke off between the accommodation and the open attempt. */
+    @Test
+    void aRefreshGivesTheExtraTimeThatTheOpenAttemptMissed() {
+        String examId = publishedExam(1);
+        start(examId, "s1");
+        mongo.save(new AccommodationDocument(tenant, examId, "s1", 50, List.of()));
+        assertThat(expiresAt(attemptOf(examId, "s1"), "s1"))
+                .isCloseTo(clock.instant().plus(Duration.ofMinutes(90)), within(1, ChronoUnit.MINUTES));
+    }
+
+    /** Runs once, after the first document of this kind is written and before its transaction ends. */
+    private void whileSaving(Class<?> kind, Runnable other) {
+        AtomicBoolean done = new AtomicBoolean();
+        events.addApplicationListener((ApplicationListener<AfterSaveEvent<?>>) event -> {
+            if (kind.isInstance(event.getSource()) && done.compareAndSet(false, true)) other.run();
+        });
+    }
+
+    private String attemptOf(String examId, String student) {
+        return get("/v1/exams/" + examId + "/attempts/current", student, "student").getBody().get("attempt_id").asString();
     }
 
     @Test

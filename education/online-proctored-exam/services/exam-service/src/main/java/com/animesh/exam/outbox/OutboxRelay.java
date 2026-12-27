@@ -17,6 +17,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.errors.AuthenticationException;
 import org.apache.kafka.common.errors.RetriableException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -104,10 +105,11 @@ public class OutboxRelay {
         return waiting.size() == claimed.size() ? 0 : claimed.size();
     }
 
-    /** Kafka can't be reached. That says nothing about the event, so it uses up no try. */
+    /** Kafka can't be reached, or it refuses our login. That says nothing about the event, so it uses up no try. */
     private static boolean isOutage(Throwable error) {
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
-            if (cause instanceof RetriableException || cause instanceof TimeoutException) return true;
+            if (cause instanceof RetriableException || cause instanceof TimeoutException
+                    || cause instanceof AuthenticationException) return true;
         }
         return false;
     }
@@ -158,7 +160,7 @@ public class OutboxRelay {
                         .inc("attempts", -1).unset("claimedBy"),
                 OutboxEventDocument.class);
         failed.increment(ids.size());
-        log.warn("kafka can't be reached, events wait events={}", ids.size());
+        log.warn("kafka can't be reached or refuses the login, events wait events={}", ids.size());
     }
 
     private void scheduleRetry(OutboxEventDocument event, Exception error) {

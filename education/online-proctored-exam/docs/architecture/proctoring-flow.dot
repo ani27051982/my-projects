@@ -25,4 +25,12 @@ model -> queue [label="above the\nthreshold only"];
 queue -> person -> student -> second;
 {rank=same; queue; person; student; second;}
 server -> gone [style=dashed];
+// Color key: what the box and line colors mean. Change it together with the colors above.
+colorkey [shape=plain, style="", color="#000000", fontname="DejaVu Sans", fontsize=10, fontcolor="#172B4D", label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="6" CELLPADDING="1">
+  <TR><TD COLSPAN="11" ALIGN="LEFT"><B>Color key</B></TD></TR>
+  <TR><TD ALIGN="LEFT">Boxes</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#7A8CA5" BGCOLOR="#FFFFFF" STYLE="rounded"></TD><TD ALIGN="LEFT">step on the device</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#C98A2B" BGCOLOR="#FFF6E5" STYLE="rounded"></TD><TD ALIGN="LEFT">consent</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#7A8CA5" BGCOLOR="#EAF5FF" STYLE="rounded"></TD><TD ALIGN="LEFT">exam service and review queue</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#C76B6B" BGCOLOR="#FFF0F0" STYLE="rounded"></TD><TD ALIGN="LEFT">risk model</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#4C9B83" BGCOLOR="#E9F7F1" STYLE="rounded"></TD><TD ALIGN="LEFT">decision by a person</TD></TR>
+  <TR><TD ALIGN="LEFT"></TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#4C78C9" BGCOLOR="#E7F0FF" STYLE="rounded"></TD><TD ALIGN="LEFT">student</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#7A8CA5" BGCOLOR="#F4F4F4" STYLE="rounded"></TD><TD ALIGN="LEFT">deletion</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#4C78C9" BGCOLOR="#F1F6FF" STYLE="rounded"></TD><TD ALIGN="LEFT">large box: the student&#39;s device</TD><TD COLSPAN="4"></TD></TR>
+  <TR><TD ALIGN="LEFT">Lines</TD><TD ALIGN="LEFT"><FONT COLOR="#536B8A">&#8212;&#9654;</FONT></TD><TD ALIGN="LEFT">next step</TD><TD ALIGN="LEFT"><FONT COLOR="#536B8A">- - &#9654;</FONT></TD><TD ALIGN="LEFT">deletion after 30 days</TD><TD COLSPAN="6"></TD></TR>
+</TABLE>>];
+queue -> colorkey [style=invis, weight=0];
 }

@@ -48,7 +48,7 @@ Policy search has a circuit breaker of its own. After five failures in ten calls
 
 ## Events
 
-A change and its event are written in one transaction, in `outbox_events`. The relay marks up to 100 due events with its own token, sends them, and waits for the broker. If it dies, the lease ends after 60 seconds and another copy sends them. While Kafka can't be reached, events wait and are tried again every 30 seconds, for as long as it takes. An event that Kafka refuses is retried with growing pauses and set aside after 12 tries.
+A change and its event are written in one transaction, in `outbox_events`. The relay marks up to 100 due events with its own token, sends them, and waits for the broker. If it dies, the lease ends after 60 seconds and another copy sends them. While Kafka can't be reached or refuses the service's login, events wait and are tried again every 30 seconds, for as long as it takes. An event that Kafka refuses is retried with growing pauses and set aside after 12 tries.
 
 Delivery is therefore at least once. The AI worker gives a repeated event the same signal ID and stores it once. The review listener keeps the highest signal of an attempt, one that asks for a review before any other, and opens at most one case, whatever arrives and in whichever order. Unreadable messages go to a dead letter topic at once, so they don't hold up the next ones.
 

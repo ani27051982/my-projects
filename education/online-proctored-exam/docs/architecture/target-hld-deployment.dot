@@ -55,4 +55,15 @@ kafka -> lake [label="stream ingestion"];
 object -> lake [label="controlled references / approved datasets"];
 mlflow -> ai [label="approved model versions"];
 ai -> review [label="review signals; humans decide"];
+// Color key: what the box and line colors mean. Change it together with the colors above.
+colorkey [shape=plain, style="", color="#000000", fontname="Arial", fontsize=11, fontcolor="#172B4D", label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="6" CELLPADDING="1">
+  <TR><TD COLSPAN="11" ALIGN="LEFT"><B>Color key</B></TD></TR>
+  <TR><TD ALIGN="LEFT">Boxes</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#4C78C9" BGCOLOR="#E7F0FF" STYLE="rounded"></TD><TD ALIGN="LEFT">web apps of the people</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#4C78C9" BGCOLOR="#EAF5FF" STYLE="rounded"></TD><TD ALIGN="LEFT">network edge</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#A9B8CC" BGCOLOR="#EAF5FF" STYLE="rounded"></TD><TD ALIGN="LEFT">application service</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#4C9B83" BGCOLOR="#E7F7F1" STYLE="rounded"></TD><TD ALIGN="LEFT">live media</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#8B6BB2" BGCOLOR="#F2EAFE" STYLE="rounded"></TD><TD ALIGN="LEFT">database and cache</TD></TR>
+  <TR><TD ALIGN="LEFT"></TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#C98938" BGCOLOR="#FFF3E0" STYLE="rounded"></TD><TD ALIGN="LEFT">Kafka and evidence files</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#C76E6E" BGCOLOR="#FFF0F0" STYLE="rounded"></TD><TD ALIGN="LEFT">AI service</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#4F93A5" BGCOLOR="#EAF7FA" STYLE="rounded"></TD><TD ALIGN="LEFT">analytics and ML platform</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#93A7C2" STYLE="dashed"></TD><TD ALIGN="LEFT">application zone</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#73A99A" STYLE="dashed"></TD><TD ALIGN="LEFT">media zone</TD></TR>
+  <TR><TD ALIGN="LEFT"></TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#B6A1D5" STYLE="dashed"></TD><TD ALIGN="LEFT">data zone</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#D49A9A" STYLE="dashed"></TD><TD ALIGN="LEFT">AI zone</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#7FA9B7" STYLE="dashed"></TD><TD ALIGN="LEFT">analytics zone</TD><TD COLSPAN="4"></TD></TR>
+  <TR><TD ALIGN="LEFT">Lines</TD><TD ALIGN="LEFT"><FONT COLOR="#536B8A">&#8212;&#9654;</FONT></TD><TD ALIGN="LEFT">call or data</TD><TD COLSPAN="8"></TD></TR>
+</TABLE>>];
+warehouse -> colorkey [style=invis, weight=0];
+vision -> colorkey [style=invis, weight=0];
+llm -> colorkey [style=invis, weight=0];
 }

@@ -21,4 +21,11 @@ gold -> train -> registry -> serve -> review;
 silver -> vector [label="approved course content only"];
 vector -> serve [label="tenant/course filtered retrieval"];
 review -> source [label="curated labels only; governed feedback"];
+// Color key: what the box and line colors mean. Change it together with the colors above.
+colorkey [shape=plain, style="", color="#000000", fontname="Arial", fontsize=11, fontcolor="#172B4D", label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="6" CELLPADDING="1">
+  <TR><TD COLSPAN="9" ALIGN="LEFT"><B>Color key</B></TD></TR>
+  <TR><TD ALIGN="LEFT">Boxes</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#C98938" BGCOLOR="#FFF3E0" STYLE="rounded"></TD><TD ALIGN="LEFT">sources</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#C98938" BGCOLOR="#FFF8E8" STYLE="rounded"></TD><TD ALIGN="LEFT">Bronze: raw data</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#4C78C9" BGCOLOR="#EEF7FF" STYLE="rounded"></TD><TD ALIGN="LEFT">Silver: cleaned data</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#4C9B83" BGCOLOR="#E8F7EF" STYLE="rounded"></TD><TD ALIGN="LEFT">Gold: curated data</TD></TR>
+  <TR><TD ALIGN="LEFT"></TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#4F93A5" BGCOLOR="#EAF7FA" STYLE="rounded"></TD><TD ALIGN="LEFT">reports</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#8B6BB2" BGCOLOR="#F2EAFE" STYLE="rounded"></TD><TD ALIGN="LEFT">model training and registry</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#4C78C9" BGCOLOR="#E7F0FF" STYLE="rounded"></TD><TD ALIGN="LEFT">vector search</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#C76E6E" BGCOLOR="#FFF0F0" STYLE="rounded"></TD><TD ALIGN="LEFT">model serving and review</TD></TR>
+  <TR><TD ALIGN="LEFT">Lines</TD><TD ALIGN="LEFT"><FONT COLOR="#536B8A">&#8212;&#9654;</FONT></TD><TD ALIGN="LEFT">data flow</TD><TD COLSPAN="6"></TD></TR>
+</TABLE>>];
 }

@@ -25,4 +25,11 @@ ai -> kafka [label="signal: type, confidence, modelVersion"];
 kafka -> review [label="create/update case"];
 review -> staff [label="timeline + evidence reference"];
 staff -> review [label="human outcome + reason + appeal state"];
+// Color key: what the box and line colors mean. Change it together with the colors above.
+colorkey [shape=plain, style="", color="#000000", fontname="Arial", fontsize=11, fontcolor="#172B4D", label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="6" CELLPADDING="1">
+  <TR><TD COLSPAN="11" ALIGN="LEFT"><B>Color key</B></TD></TR>
+  <TR><TD ALIGN="LEFT">Boxes</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#4C78C9" BGCOLOR="#E7F0FF" STYLE="rounded"></TD><TD ALIGN="LEFT">student or reviewer</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#A9B8CC" BGCOLOR="#EAF5FF" STYLE="rounded"></TD><TD ALIGN="LEFT">application service</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#8B6BB2" BGCOLOR="#F2EAFE" STYLE="rounded"></TD><TD ALIGN="LEFT">database</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#C98938" BGCOLOR="#FFF3E0" STYLE="rounded"></TD><TD ALIGN="LEFT">Kafka</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#C76E6E" BGCOLOR="#FFF0F0" STYLE="rounded"></TD><TD ALIGN="LEFT">AI and review</TD></TR>
+  <TR><TD ALIGN="LEFT">Lines</TD><TD ALIGN="LEFT"><FONT COLOR="#536B8A">&#8212;&#9654;</FONT></TD><TD ALIGN="LEFT">call, reply or event</TD><TD COLSPAN="8"></TD></TR>
+</TABLE>>];
+staff -> colorkey [style=invis, weight=0];
 }

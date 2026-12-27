@@ -26,4 +26,12 @@ primary -> shard [style=dashed, label="scale-out migration after evidence"];
 notes [shape=note, label="Never cache as source of truth:\nresponses · submit state · review decisions\n\nMonitor: replication lag · write latency · storage\nCache: hit rate · evictions · stale-read complaints", fillcolor="#FFFFFF", color="#A9B8CC"];
 redis -> notes [style=dotted, arrowhead=none];
 shard -> notes [style=dotted, arrowhead=none];
+// Color key: what the box and line colors mean. Change it together with the colors above.
+colorkey [shape=plain, style="", color="#000000", fontname="Arial", fontsize=11, fontcolor="#172B4D", label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="6" CELLPADDING="1">
+  <TR><TD COLSPAN="11" ALIGN="LEFT"><B>Color key</B></TD></TR>
+  <TR><TD ALIGN="LEFT">Boxes</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#4C78C9" BGCOLOR="#EAF5FF" STYLE="rounded"></TD><TD ALIGN="LEFT">Java services</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#8B6BB2" BGCOLOR="#F2EAFE" STYLE="rounded"></TD><TD ALIGN="LEFT">MongoDB server</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#4C9B83" BGCOLOR="#E7F7F1" STYLE="rounded"></TD><TD ALIGN="LEFT">Redis cache</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#C98938" BGCOLOR="#FFF3E0" STYLE="rounded"></TD><TD ALIGN="LEFT">later, only if needed</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#A9B8CC" BGCOLOR="#FFFFFF" STYLE="rounded"></TD><TD ALIGN="LEFT">note</TD></TR>
+  <TR><TD ALIGN="LEFT"></TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#8B6BB2" STYLE="dashed"></TD><TD ALIGN="LEFT">MongoDB replica set</TD><TD WIDTH="26" HEIGHT="15" FIXEDSIZE="TRUE" BORDER="1" COLOR="#4C9B83" STYLE="dashed"></TD><TD ALIGN="LEFT">Redis group</TD><TD COLSPAN="6"></TD></TR>
+  <TR><TD ALIGN="LEFT">Lines</TD><TD ALIGN="LEFT"><FONT COLOR="#536B8A">&#8212;&#9654;</FONT></TD><TD ALIGN="LEFT">reads, writes and replication</TD><TD ALIGN="LEFT"><FONT COLOR="#536B8A">- - &#9654;</FONT></TD><TD ALIGN="LEFT">possible later step</TD><TD ALIGN="LEFT"><FONT COLOR="#536B8A">&#183; &#183; &#183;</FONT></TD><TD ALIGN="LEFT">points to a note</TD><TD COLSPAN="4"></TD></TR>
+</TABLE>>];
+notes -> colorkey [style=invis, weight=0];
 }

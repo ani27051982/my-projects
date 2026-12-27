@@ -2,6 +2,7 @@
 package com.animesh.exam.api;
 
 import com.animesh.exam.api.ExamController.QuestionResponse;
+import com.animesh.exam.domain.AccommodationService;
 import com.animesh.exam.domain.AttemptDocument;
 import com.animesh.exam.domain.AttemptService;
 import com.animesh.exam.domain.Mark;
@@ -38,12 +39,15 @@ import org.springframework.web.bind.annotation.RestController;
 public class AttemptController {
     private final AttemptService attempts;
     private final MarkingService marking;
+    private final AccommodationService accommodations;
     private final TransactionRetry retry;
     private final Clock clock;
 
-    public AttemptController(AttemptService attempts, MarkingService marking, TransactionRetry retry, Clock clock) {
+    public AttemptController(AttemptService attempts, MarkingService marking, AccommodationService accommodations,
+            TransactionRetry retry, Clock clock) {
         this.attempts = attempts;
         this.marking = marking;
+        this.accommodations = accommodations;
         this.retry = retry;
         this.clock = clock;
     }
@@ -53,13 +57,14 @@ public class AttemptController {
     public AttemptResponse start(Caller caller, @PathVariable String examId,
             @RequestHeader("Idempotency-Key") @Size(min = 8, max = 128) String idempotencyKey) {
         caller.requireStudent();
-        return respondWithPaper(retry.execute(() -> attempts.start(examId, caller.tenantId(), caller.userId(), idempotencyKey)));
+        AttemptDocument started = retry.execute(() -> attempts.start(examId, caller.tenantId(), caller.userId(), idempotencyKey));
+        return respondWithPaper(accommodations.applyTo(started));
     }
 
     @GetMapping("/exams/{examId}/attempts/current")
     public AttemptResponse current(Caller caller, @PathVariable String examId) {
         caller.requireStudent();
-        return respondWithPaper(attempts.current(examId, caller.tenantId(), caller.userId()));
+        return respondWithPaper(accommodations.applyTo(attempts.current(examId, caller.tenantId(), caller.userId())));
     }
 
     @GetMapping("/exams/{examId}/attempts")

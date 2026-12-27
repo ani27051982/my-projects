@@ -68,7 +68,7 @@ The users are `student-1`, `student-2`, `instructor-1`, `reviewer-1` and `review
 
 | Part | Tests |
 |---|---|
-| Exam service, against real MongoDB and Kafka | 76 |
+| Exam service, against real MongoDB and Kafka | 79 |
 | Gateway | 27 |
 | Python risk service, against real MongoDB and Kafka | 164 |
 | React app | 218 |

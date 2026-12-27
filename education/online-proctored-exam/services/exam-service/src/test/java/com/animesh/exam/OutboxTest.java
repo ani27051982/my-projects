@@ -23,6 +23,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.errors.SaslAuthenticationException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -146,6 +147,24 @@ class OutboxTest extends IntegrationTest {
         brokerIsUp = true;
         relay.publishDue();
         assertThat(sent).hasSize(250).doesNotHaveDuplicates();
+    }
+
+    @Test
+    void aLoginThatKafkaRefusesUsesUpNoTries() {
+        mongo.insert(event("e1"));
+        failure = new KafkaException("Send failed", new SaslAuthenticationException("wrong password"));
+        brokerIsUp = false;
+        OutboxRelay relay = relay();
+        for (int run = 0; run < 14; run++) {
+            relay.publishDue();
+            clock.advance(Duration.ofMinutes(6));
+        }
+        assertThat(stored("e1").getStatus()).isEqualTo("PENDING");
+        assertThat(stored("e1").getAttempts()).isZero();
+
+        brokerIsUp = true;
+        relay.publishDue();
+        assertThat(sent).containsExactly("e1");
     }
 
     @Test

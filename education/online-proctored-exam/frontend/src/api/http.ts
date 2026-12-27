@@ -61,6 +61,7 @@ export function createHttp(auth: AuthSource): Http {
 }
 
 function toApiError(status: number, text: string): ApiError {
+  if (status === 413) return new ApiError(status, 'TOO_LARGE', 'This is too large to save in one go. The limit is 256 KB.');
   try {
     const { error } = JSON.parse(text) as { error: { code: string; message: string } };
     return new ApiError(status, error.code, error.message);

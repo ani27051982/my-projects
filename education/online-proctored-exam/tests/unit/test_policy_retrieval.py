@@ -192,6 +192,14 @@ def test_words_and_vectors():
     assert not empty.any()
 
 
+def test_a_model_that_cannot_be_loaded_does_not_stop_the_service(monkeypatch, caplog):
+    monkeypatch.setitem(sys.modules, "sentence_transformers", None)  # as without the extra
+    library = build_library(ROOT / "policies", embedding_model="Example/Mini-LM")
+    assert isinstance(library.embedder, HashingEmbedder)
+    assert sections(library, "Who decides an appeal?")
+    assert "Example/Mini-LM" in caplog.text
+
+
 def test_a_sentence_transformers_model_can_be_chosen(monkeypatch):
     """Uses a stand-in, since the real models could not be downloaded here."""
 

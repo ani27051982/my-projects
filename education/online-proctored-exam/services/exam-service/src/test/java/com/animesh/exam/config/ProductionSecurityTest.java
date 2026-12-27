@@ -9,11 +9,15 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.animesh.exam.api.ExamController;
 import com.animesh.exam.api.ReviewController;
 import com.animesh.exam.domain.AccommodationService;
+import com.animesh.exam.domain.ExamDocument;
+import com.animesh.exam.domain.ExamDraft;
 import com.animesh.exam.domain.ExamService;
 import com.animesh.exam.policy.PolicySearchClient;
 import com.animesh.exam.proctoring.ProctoringService;
@@ -21,6 +25,7 @@ import com.animesh.exam.review.ReviewService;
 import com.animesh.exam.support.Caller;
 import com.animesh.exam.support.TransactionRetry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
@@ -102,6 +107,25 @@ class ProductionSecurityTest {
         expect("reviewer", get("/v1/reviews"), 200);
         expect("no-role", get("/v1/exams"), 403);
         expect("no-tenant", get("/v1/exams"), 400);
+    }
+
+    @Test
+    void aRefusedRoleGetsTheUsualAnswer() throws Exception {
+        mvc.perform(get("/v1/reviews").header("Authorization", "Bearer student")).andExpect(status().isForbidden())
+                .andExpect(content().contentType("application/json"))
+                .andExpect(jsonPath("$.error.code").value("FORBIDDEN"))
+                .andExpect(jsonPath("$.error.message").value("your role may not do this"))
+                .andExpect(jsonPath("$.timestamp").isString());
+    }
+
+    @Test
+    void aRoleInAnotherSpellingGetsTheStudentsView() throws Exception {
+        token("spelled", Map.of("tenant_id", "north", "role", "Student"));
+        ExamDraft draft = new ExamDraft("T", null, 10, 1, false, List.of(new ExamDocument.Question("q", "?", "multiple_choice",
+                List.of("A", "B"), 1, "B", null)), List.of(), false, false, null, null);
+        when(exams.get(any(), any())).thenReturn(new ExamDocument("e", "north", draft, Instant.EPOCH));
+        String seen = mvc.perform(get("/v1/exams/e").header("Authorization", "Bearer spelled")).andReturn().getResponse().getContentAsString();
+        assertThat(seen).contains("exam_id").doesNotContain("correct_option");
     }
 
     @Test

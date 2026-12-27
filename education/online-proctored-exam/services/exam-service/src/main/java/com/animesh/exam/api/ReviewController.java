@@ -62,7 +62,7 @@ public class ReviewController {
         caller.requireReviewer();
         ReviewCaseDocument review = reviews.get(caseId, caller.tenantId());
         String attemptId = review.getAttemptId();
-        return new CaseDetailResponse(CaseResponse.from(review),
+        return new CaseDetailResponse(CaseResponse.from(review), reviews.attemptStatus(review).name().toLowerCase(),
                 reviews.findRisk(attemptId, caller.tenantId()).orElse(null),
                 proctoring.findSession(attemptId, caller.tenantId()).map(ProctoringController.SessionResponse::from).orElse(null),
                 proctoring.timeline(attemptId, caller.tenantId()).stream().map(ProctoringController.WindowResponse::from).toList());
@@ -121,7 +121,8 @@ public class ReviewController {
         }
     }
 
-    public record CaseDetailResponse(@JsonUnwrapped CaseResponse review, RiskSignal risk,
+    /** attemptStatus: a decision is refused while the attempt is in progress. */
+    public record CaseDetailResponse(@JsonUnwrapped CaseResponse review, String attemptStatus, RiskSignal risk,
             ProctoringController.SessionResponse session, List<ProctoringController.WindowResponse> timeline) { }
 
     /** The student sees the decision and its reason, not who made it. */

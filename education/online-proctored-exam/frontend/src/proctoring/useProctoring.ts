@@ -39,6 +39,12 @@ export function useProctoring({ attemptId, enabled, clock, answers }: Options): 
   const monitor = useRef<ProctorMonitor | null>(null);
   const life = useRef<{ over: boolean; pause: Pause }>({ over: true, pause: new Pause() });
 
+  /** An accommodation can switch a signal off during the exam. Nothing is ever switched on this way. */
+  const keepOnly = useCallback((allowed: readonly Signal[]) => {
+    monitor.current?.limitTo(allowed);
+    setSession((now) => now && { ...now, active_signals: now.active_signals.filter((signal) => allowed.includes(signal)) });
+  }, []);
+
   const begin = useCallback((next: ProctorSession) => {
     setSession(next);
     if (!answers.current) return;
@@ -46,11 +52,14 @@ export function useProctoring({ attemptId, enabled, clock, answers }: Options): 
       session: next,
       answers: answers.current,
       toIso: (at) => clock.toIso(at),
-      send: (measured) => api.sendWindow(attemptId, measured),
+      send: async (measured) => {
+        const taken = await api.sendWindow(attemptId, measured);
+        if (taken) keepOnly(taken.active_signals);
+      },
       onReadings: setReadings,
     });
     void monitor.current.start();
-  }, [answers, api, attemptId, clock]);
+  }, [answers, api, attemptId, clock, keepOnly]);
 
   /** Sensors stop first. Telling the server can take as long as it needs. */
   const withdraw = useCallback(async () => {

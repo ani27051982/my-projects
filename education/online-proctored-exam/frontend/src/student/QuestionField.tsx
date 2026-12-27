@@ -11,7 +11,11 @@ interface Props {
   value: string;
   error?: string;
   disabled: boolean;
+  /** Versions of the answer that were typed here while another one was saved somewhere else. */
+  others?: readonly string[];
   onChange: (questionId: string, answer: string) => void;
+  onUse: (questionId: string, text: string) => void;
+  onDiscard: (questionId: string, text: string) => void;
 }
 
 export const QuestionField = memo(function QuestionField(props: Props) {
@@ -28,9 +32,30 @@ export const QuestionField = memo(function QuestionField(props: Props) {
         ? <Options {...props} anchor={anchor} />
         : <ShortText {...props} anchor={anchor} />}
       {error && <p id={`${anchor}-error`} className="field-error">Not saved: {error}</p>}
+      {props.others?.map((text) => <OtherVersion key={text} {...props} text={text} />)}
     </section>
   );
 });
+
+function OtherVersion({ question, text, disabled, onUse, onDiscard }: Props & { text: string }) {
+  return (
+    <div className="message message-warning stack">
+      <p>
+        This question was also answered on another computer or in another tab. Only the answer above counts. This other
+        version is kept here until you choose:
+      </p>
+      <blockquote className="answer-text">{text || 'No answer'}</blockquote>
+      <div className="button-row">
+        <button type="button" className="button" disabled={disabled} onClick={() => onUse(question.id, text)}>
+          Use this version
+        </button>
+        <button type="button" className="button" disabled={disabled} onClick={() => onDiscard(question.id, text)}>
+          Drop this version
+        </button>
+      </div>
+    </div>
+  );
+}
 
 type FieldProps = Props & { anchor: string };
 

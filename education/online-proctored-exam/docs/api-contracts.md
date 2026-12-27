@@ -14,13 +14,15 @@ Every call needs a tenant, a user and a role (`student`, `instructor`, `reviewer
 
 `{"error": {"code": "CONFLICT", "message": "exam time is over"}, "timestamp": "..."}`
 
+`timestamp` is missing where the gateway or the priority guard refuses a request before the exam service has looked at it.
+
 | Status | Code | When |
 |---|---|---|
 | 400 | `INVALID_REQUEST` | A field, header or answer is missing or not allowed |
 | 401 | `UNAUTHORIZED` | No valid token (`prod`) |
 | 403 | `FORBIDDEN` | The role may not do this, or the attempt belongs to someone else |
 | 404 | `NOT_FOUND` | Nothing with this ID in this tenant |
-| 409 | `CONFLICT` | Stale sequence, time over, already submitted, no attempts left, not open yet or closed, already decided, a question bank that somebody else changed |
+| 409 | `CONFLICT` | Stale sequence, time over, already submitted, no attempts left, not open yet or closed, already decided, not decidable yet because the exam is still running, a question bank that somebody else changed |
 | 413 | none | The request is larger than 256 KB |
 | 429 | `TOO_MANY_REQUESTS` | One person sends too much. `Retry-After` says when to come back. |
 | 503 | `BUSY` | The exam service has too much to do and refuses this kind of request for now. `Retry-After: 2` |
@@ -39,18 +41,18 @@ A client waits and sends the same request again after 429 and 503. That is safe:
 | Method and path | Role | Body or notes |
 |---|---|---|
 | `POST /v1/exams` | instructor, admin | `{"title", "description", "duration_minutes": 1..600, "max_attempts": 1..10 (default 1), "proctored": true, "opens_at": null, "closes_at": null, "shuffle_questions": false, "shuffle_options": false, "draws": [{"bank_id", "count": 1..200}], "questions": [{"id", "prompt", "type": "multiple_choice" or "short_text", "options": [], "points": 1.., "correct_option": "B"}]}`. Returns 201 and a draft. `correct_option` is required for multiple choice. An exam needs a question or a draw. `opens_at` and `closes_at` limit when a student may start; who starts in time gets the whole time. |
-| `POST /v1/exams/{exam_id}/publish` | instructor, admin | Safe to repeat. Copies the questions of the banks it draws from into the exam, so a later change to a bank doesn't reach it. 409 when a bank is gone or too small. |
+| `POST /v1/exams/{exam_id}/publish` | instructor, admin | Safe to repeat. Copies the questions of the banks it draws from into the exam, so a later change to a bank doesn't reach it. 404 when a bank is gone, 400 when it is too small or its questions are worth different points. |
 | `GET /v1/exams` | any | Staff see every exam in the tenant, students see published ones. Items: `exam_id, title, description, duration_minutes, max_attempts, proctored, question_count, opens_at, closes_at, status, version, server_time`. `question_count` is the length of one student's paper. |
 | `GET /v1/exams/{exam_id}` | any | Staff get the exam with all `questions`, `correct_option` and, for copies, `bank_id`. Students get it without questions: theirs come with the attempt. |
-| `GET /v1/exams/{exam_id}/attempts` | instructor, admin | Up to 500 attempts, newest first, with answers and `"marks": [{"question_id", "points", "marked_by", "comment"}]` |
-| `PUT /v1/exams/{exam_id}/accommodations/{student_id}` | instructor, admin | `{"extra_time_percent": 0..200, "disabled_signals": ["camera", "microphone", "keystrokes"]}`. The reason is never asked for or stored. |
+| `GET /v1/exams/{exam_id}/attempts?after=...` | instructor, admin | Up to 500 attempts, newest first. `after` is optional: the `attempt_id` that ended the page before. Each one has the answers and `"marks": [{"question_id", "points", "marked_by", "comment"}]` |
+| `PUT /v1/exams/{exam_id}/accommodations/{student_id}` | instructor, admin | `{"extra_time_percent": 0..200, "disabled_signals": ["camera", "microphone", "keystrokes"]}`. The reason is never asked for or stored. Both also count for an attempt that is open now: its `expires_at` moves back, never forward, and a signal is switched off at once. A signal that is allowed again counts from the student's next consent. |
 | `GET /v1/exams/{exam_id}/accommodations` | instructor, admin | List |
 
 ## Question banks
 
 | Method and path | Role | Body or notes |
 |---|---|---|
-| `POST /v1/question-banks` | instructor, admin | `{"name", "description", "questions": [1 to 500, as in an exam]}`. 201, version 1 |
+| `POST /v1/question-banks` | instructor, admin | `{"name", "description", "questions": [1 to 500, as in an exam]}`. 201, version 1. The whole request may have 256 KB, so 500 questions fit only at about 500 bytes each |
 | `GET /v1/question-banks` | instructor, admin | `bank_id, name, description, question_count, points, version, updated_at`. `points` is null when the questions are worth different points. An exam can't draw from such a bank, because the papers would not be worth the same. |
 | `GET /v1/question-banks/{bank_id}` | instructor, admin | With its `questions` |
 | `PUT /v1/question-banks/{bank_id}` | instructor, admin | The same body and the `version` that was loaded. 409 when somebody else saved in between |
@@ -66,10 +68,10 @@ A client waits and sends the same request again after 429 and 503. That is safe:
 | `GET /v1/attempts/{attempt_id}` | student | |
 | `PUT /v1/attempts/{attempt_id}/answers` | student | `{"question_id", "answer": "text", "sequence": n}`. `sequence` must be higher than the last accepted one. Sending the same save again returns 200. |
 | `POST /v1/attempts/{attempt_id}/submit` | student | Safe to repeat |
-| `GET /v1/attempts/{attempt_id}/result` | student | `{"attempt_id", "status": "in_progress" or "awaiting_marking" or "final", "score", "max_score", "questions": [{"question_id", "points", "max_points", "marked_by": "auto" or "instructor" or null, "comment"}]}`. `score` is null until `final`. |
+| `GET /v1/attempts/{attempt_id}/result` | student | `{"attempt_id", "status": "in_progress" or "awaiting_marking" or "final", "score", "max_score", "questions": [{"question_id", "points", "max_points", "marked_by": "auto" or "instructor" or null, "comment"}]}`. `score` is null until `final`. The points for multiple choice are there right after submitting, also when the student has attempts left. |
 | `PUT /v1/attempts/{attempt_id}/marks` | instructor, admin | `{"question_id", "points", "comment"}` for a short text question of a submitted attempt |
 
-Attempt: `{"attempt_id", "exam_id", "exam_version", "attempt_number", "student_id", "status": "in_progress" or "submitted", "submit_reason": "student" or "time_expired" or null, "sequence", "answers": {"q-1": "text"}, "question_ids": ["q-2", "q-1"], "questions": [...], "created_at", "expires_at", "submitted_at", "server_time"}`. `questions` is the student's own paper in its own order, without solutions; a save and a submission leave it out. The browser shows the time left from `expires_at` minus `server_time`, so a wrong clock on the student's computer doesn't matter. The server closes attempts whose time is over.
+Attempt: `{"attempt_id", "exam_id", "exam_version", "attempt_number", "student_id", "status": "in_progress" or "submitted", "submit_reason": "student" or "time_expired" or null, "sequence", "answers": {"q-1": "text"}, "question_ids": ["q-2", "q-1"], "questions": [...], "created_at", "expires_at", "submitted_at", "server_time"}`. `questions` is the student's own paper in its own order, without solutions; a save and a submission leave it out. `expires_at` can become later while the attempt is open, so a client asks for the attempt once more before it submits at zero. The browser shows the time left from `expires_at` minus `server_time`, so a wrong clock on the student's computer doesn't matter. The server closes attempts whose time is over.
 
 ## Proctoring
 
@@ -79,7 +81,7 @@ Attempt: `{"attempt_id", "exam_id", "exam_version", "attempt_number", "student_i
 | `PUT /v1/attempts/{attempt_id}/proctor/consent` | student | `{"notice_version", "camera": bool, "microphone": bool, "keystrokes": bool}`. Each signal is a separate choice. Saying no never blocks the exam. |
 | `DELETE /v1/attempts/{attempt_id}/proctor/consent` | student | Withdraws consent for the rest of the attempt |
 | `GET /v1/attempts/{attempt_id}/proctor` | student | Session, or 404 before a choice is made |
-| `POST /v1/attempts/{attempt_id}/proctor/windows` | student | One window of measurements. 202. The same `sequence` again is ignored. |
+| `POST /v1/attempts/{attempt_id}/proctor/windows` | student | One window of measurements. 202 with `{"active_signals": [...]}`, what may still be measured. The same `sequence` again is ignored. |
 
 Session: `{"attempt_id", "notice_version", "camera", "microphone", "keystrokes", "withdrawn": bool, "active_signals": ["browser", "camera", ...], "windows_received", "consented_at"}`. `active_signals` leaves out what the student declined and what an accommodation switches off; `browser` is always there for a proctored exam.
 
@@ -102,7 +104,7 @@ Every value is 0 or more and at most: seconds fields `duration_seconds` (1 to 60
 | `GET /v1/reviews?status=open` | reviewer, admin | Up to 100 cases, highest score first. `status` is optional: `open`, `decided`, `appealed`, `closed`. |
 | `POST /v1/reviews` | reviewer, admin | `{"attempt_id"}` opens a case by hand |
 | `GET /v1/reviews/{case_id}` | reviewer, admin | Case, risk, session and timeline |
-| `PUT /v1/reviews/{case_id}/decision` | reviewer, admin | `{"outcome": "no_action" or "needs_follow_up" or "confirmed_violation", "reason"}`. Once only. |
+| `PUT /v1/reviews/{case_id}/decision` | reviewer, admin | `{"outcome": "no_action" or "needs_follow_up" or "confirmed_violation", "reason"}`. Once only, and 409 while the attempt is in progress. |
 | `PUT /v1/reviews/{case_id}/appeal-decision` | reviewer, admin | `{"outcome": "upheld" or "overturned", "reason"}`. Must be a different person from the first reviewer. |
 | `GET /v1/attempts/{attempt_id}/review` | student | `{"status", "outcome", "reason", "decided_at", "appeal"}`, or 404 when there is no case or the attempt isn't submitted yet. The student never sees who the reviewers are. |
 | `POST /v1/attempts/{attempt_id}/appeal` | student | `{"statement": 20 to 4000 characters}` after a decision other than `no_action` |
@@ -110,7 +112,7 @@ Every value is 0 or more and at most: seconds fields `duration_seconds` (1 to 60
 
 Case: `{"case_id", "attempt_id", "source": "risk_model" or "manual", "status", "score", "reviewer_id", "outcome", "reason", "created_at", "decided_at", "appeal": {"statement", "created_at", "reviewer_id", "outcome", "reason", "decided_at"} or null}`.
 
-Case detail adds `"risk"` (the signal below, or null), `"session"` (or null) and `"timeline"` (windows in order, same fields as sent).
+Case detail adds `"attempt_status"` (`in_progress` or `submitted`), `"risk"` (the signal below, or null), `"session"` (or null) and `"timeline"` (windows in order, same fields as sent).
 
 ## AI risk service (internal)
 
@@ -122,7 +124,7 @@ Case detail adds `"risk"` (the signal below, or null), `"session"` (or null) and
 | `POST /v1/signals` | `{"attempt_id", "active_signals": [...], "session": {...}}` returns a signal |
 | `GET /v1/policies/search?tenant_id=...&q=...&limit=5` | Passages from the tenant's policies and the shared ones |
 
-Signal: `{"signal_id", "attempt_id", "model_version", "model_kind": "additive" or "rules", "score": 0..1, "threshold", "requires_human_review": bool, "reasons": [{"feature", "label", "value", "contribution"}], "data_quality": [{"code", "message"}], "observed_seconds"}`. `reasons` holds what raised the score, largest first, and the contributions are exact, not estimated. A signal is a request for a person to look, never a verdict.
+Signal: `{"signal_id", "attempt_id", "model_version", "model_kind": "additive" or "rules", "score": 0..1, "threshold", "requires_human_review": bool, "reasons": [{"feature", "label", "value", "contribution"}], "data_quality": [{"code", "message"}], "observed_seconds"}`. `reasons` holds what raised the score, largest first, and the contributions are exact, not estimated. `label` says what was measured. `value` is what the model used, taken over at least five minutes, so for a shorter session it is lower. A signal is a request for a person to look, never a verdict.
 
 ## Events (Kafka)
 
@@ -131,7 +133,7 @@ Every message has a `traceparent` header, so one trace goes from the browser's r
 | Topic | From | Payload |
 |---|---|---|
 | `exam.draft.created.v1`, `exam.published.v1` | exam API | `exam_id, version` |
-| `exam.attempt.started.v1` | exam API | `attempt_id, exam_id, exam_version, attempt_number, expires_at` |
+| `exam.attempt.started.v1` | exam API | `attempt_id, exam_id, exam_version, attempt_number, expires_at` at the start. Extra time given later sends no event |
 | `exam.answer.saved.v1` | exam API | `attempt_id, question_id, sequence`, never the answer |
 | `exam.attempt.submitted.v1` | exam API | `attempt_id, exam_id, exam_version, answer_count, submit_reason` |
 | `proctor.features.v1` | exam API | `attempt_id, exam_id, window_sequence, active_signals, session` |

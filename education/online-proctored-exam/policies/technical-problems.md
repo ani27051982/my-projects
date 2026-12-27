@@ -33,5 +33,6 @@ If you could not return in time, write to your instructor on the same day and sa
 
 ## Getting lost time back
 
-An instructor can give a new attempt when a technical failure took a meaningful part of the exam.
+An instructor can give extra time during the exam when a technical failure took a meaningful part of
+it. Afterwards the software can't add an attempt, so the instructor has to set up another exam.
 Screenshots or an outage notice from your provider help, but they are not required.

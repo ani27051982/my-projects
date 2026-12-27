@@ -7,8 +7,9 @@ out, so an empty answer is possible and means that the policies say nothing abou
 
 The default embedder hashes words and word parts. It needs no download and copes with word forms
 and typing errors, but it does not know synonyms. Set EMBEDDING_MODEL to use a
-sentence-transformers model instead (`vector` extra). That path has not been run with a real
-model here, because the model host could not be reached.
+sentence-transformers model instead (`vector` extra). If it can't be loaded, the default is used
+and the log says so. That path has not been run with a real model here, because the model host
+could not be reached.
 """
 
 import logging
@@ -299,13 +300,24 @@ class PolicyLibrary:
         return [(str(point.id), point.score) for point in points]
 
 
+def choose_embedder(model_name: str | None) -> Embedder:
+    """Scoring runs in the same process, so a model that can't be loaded must not stop it."""
+    if model_name:
+        try:
+            return SentenceTransformerEmbedder(model_name)
+        except Exception as error:  # noqa: BLE001 - no package, no files, or not a model
+            logger.warning(
+                "EMBEDDING_MODEL %s can't be loaded, using the default search: %s",
+                model_name,
+                type(error).__name__,
+            )
+    return HashingEmbedder()
+
+
 def build_library(
     directory: Path, qdrant_url: str | None = None, embedding_model: str | None = None
 ) -> PolicyLibrary:
     client = QdrantClient(url=qdrant_url, timeout=5) if qdrant_url else QdrantClient(":memory:")
-    embedder: Embedder = (
-        SentenceTransformerEmbedder(embedding_model) if embedding_model else HashingEmbedder()
-    )
-    library = PolicyLibrary(load_policies(directory), embedder, client)
+    library = PolicyLibrary(load_policies(directory), choose_embedder(embedding_model), client)
     library.index()
     return library

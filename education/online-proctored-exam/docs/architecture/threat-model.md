@@ -5,8 +5,8 @@
 |---|---|---|
 | A student pretends to be someone else to the API | Signed tokens, audience check, identity headers dropped. Tested with missing, forged and wrong tokens. | Nobody checks who sits at the computer |
 | A user of one tenant reads another's data | Every query has the tenant from the token | Reviewers see every case in their tenant |
-| A student reads the solutions or the questions too early | `correct_option` is left out of every answer to a student, and the questions come only with a started attempt | Other students can still pass on questions |
-| A delayed or repeated request destroys an answer | Rising sequence, idempotency key, unique indexes | |
+| A student reads the solutions or the questions too early | `correct_option` is left out of every answer to a student, and the questions come only with a started attempt | Other students can still pass on questions. The result page shows the points of every multiple choice question right after submitting. A student with another attempt, or a friend who starts later, learns from it which answers were right. |
+| A delayed or repeated request destroys an answer | Rising sequence, idempotency key, unique indexes. The page never sends its text over an answer that was changed elsewhere. | Two computers that save the same question in the same moment, right after one of them was offline |
 | More time through a wrong clock or a reload | The server owns the deadline | |
 | A changed browser sends good-looking measurements | Ranges and elapsed time are checked. A person decides. | It can't be prevented on a computer that the student controls |
 | An honest student is accused | Consent, accommodations, unusable readings count zero, reasons are exact, a written decision, an appeal to a second person | The model was never tested with real students |

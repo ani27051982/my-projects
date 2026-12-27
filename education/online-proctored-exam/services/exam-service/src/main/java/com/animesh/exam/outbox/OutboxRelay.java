@@ -9,11 +9,15 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.errors.RetriableException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Sort;
@@ -36,6 +40,7 @@ public class OutboxRelay {
     static final int MAX_BATCHES_PER_RUN = 50;
     static final int MAX_ATTEMPTS = 12;
     private static final Duration LEASE = Duration.ofSeconds(60);
+    private static final Duration OUTAGE_PAUSE = Duration.ofSeconds(30);
     private static final long SEND_TIMEOUT_SECONDS = 15;
     private static final Logger log = LoggerFactory.getLogger(OutboxRelay.class);
 
@@ -51,7 +56,7 @@ public class OutboxRelay {
         this.clock = clock;
         this.published = metrics.counter("exam.outbox.published");
         this.failed = metrics.counter("exam.outbox.send.failures");
-        Gauge.builder("exam.outbox.waiting", this, relay -> relay.count(OutboxEventDocument.PENDING)).register(metrics);
+        Gauge.builder("exam.outbox.waiting", this, relay -> relay.count(OutboxEventDocument.PENDING, OutboxEventDocument.PUBLISHING)).register(metrics);
         Gauge.builder("exam.outbox.given.up", this, relay -> relay.count(OutboxEventDocument.FAILED)).register(metrics);
     }
 
@@ -62,9 +67,25 @@ public class OutboxRelay {
         }
     }
 
-    /** Claims up to a batch, sends it at once, then waits for the broker. Returns how many were claimed. */
+    /**
+     * Claims up to a batch, sends it at once, then waits for the broker. Returns how many were claimed, or 0
+     * when Kafka couldn't be reached for any of them, so that this run ends.
+     */
     int publishBatch() {
-        List<Sending> batch = claimDue().stream().map(event -> new Sending(event, send(event))).toList();
+        List<OutboxEventDocument> claimed = claimDue();
+        List<Sending> batch = new ArrayList<>();
+        Set<String> outOfReach = new HashSet<>();
+        List<String> waiting = new ArrayList<>();
+        for (OutboxEventDocument event : claimed) {
+            if (outOfReach.contains(event.getTopic())) {
+                waiting.add(event.getId());
+                continue;
+            }
+            CompletableFuture<?> result = send(event);
+            // Looking for a topic in vain takes seconds, so one event is enough to find out.
+            if (result.isCompletedExceptionally() && isOutage(result.exceptionNow())) outOfReach.add(event.getTopic());
+            batch.add(new Sending(event, result));
+        }
         List<String> sent = new ArrayList<>();
         for (Sending sending : batch) {
             try {
@@ -74,11 +95,21 @@ public class OutboxRelay {
                 Thread.currentThread().interrupt();
                 break; // the leases end by themselves
             } catch (Exception error) {
-                scheduleRetry(sending.event(), error);
+                if (isOutage(error)) waiting.add(sending.event().getId());
+                else scheduleRetry(sending.event(), error);
             }
         }
         if (!sent.isEmpty()) markPublished(sent);
-        return batch.size();
+        if (!waiting.isEmpty()) waitForKafka(waiting);
+        return waiting.size() == claimed.size() ? 0 : claimed.size();
+    }
+
+    /** Kafka can't be reached. That says nothing about the event, so it uses up no try. */
+    private static boolean isOutage(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof RetriableException || cause instanceof TimeoutException) return true;
+        }
+        return false;
     }
 
     /**
@@ -121,6 +152,15 @@ public class OutboxRelay {
         published.increment(ids.size());
     }
 
+    private void waitForKafka(List<String> ids) {
+        mongo.updateMulti(Query.query(Criteria.where("id").in(ids)),
+                new Update().set("status", OutboxEventDocument.PENDING).set("nextAttemptAt", clock.instant().plus(OUTAGE_PAUSE))
+                        .inc("attempts", -1).unset("claimedBy"),
+                OutboxEventDocument.class);
+        failed.increment(ids.size());
+        log.warn("kafka can't be reached, events wait events={}", ids.size());
+    }
+
     private void scheduleRetry(OutboxEventDocument event, Exception error) {
         boolean giveUp = event.getAttempts() >= MAX_ATTEMPTS;
         long delaySeconds = Math.min(300, 1L << Math.min(8, event.getAttempts()));
@@ -135,8 +175,8 @@ public class OutboxRelay {
                 event.getId(), event.getAttempts(), giveUp, error.getClass().getSimpleName());
     }
 
-    private double count(String status) {
-        return mongo.count(Query.query(Criteria.where("status").is(status)), OutboxEventDocument.class);
+    private double count(Object... statuses) {
+        return mongo.count(Query.query(Criteria.where("status").in(statuses)), OutboxEventDocument.class);
     }
 
     private record Sending(OutboxEventDocument event, CompletableFuture<?> result) { }

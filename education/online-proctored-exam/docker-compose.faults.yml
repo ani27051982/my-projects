@@ -1,6 +1,7 @@
 # Author: Animesh Kumar Dubey
 # For infra/faults/run_faults.py: MongoDB with three members, so that one can be stopped, and Toxiproxy in
-# front of Kafka and the AI service, which cuts one connection at a time.
+# front of Kafka and the AI service, which cuts one connection at a time. Start it with `make faults`, or with
+# COMPOSE_PROJECT_NAME of its own: a database that was started with one member never gets the other two.
 x-member: &member
   image: mongo:8.0
   command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]

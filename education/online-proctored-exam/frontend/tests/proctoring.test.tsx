@@ -491,6 +491,21 @@ describe('panel', () => {
     expect(screen.queryByRole('button', { name: 'Stop measuring me' })).toBeNull();
   });
 
+  it('stops a device that an accommodation switches off during the exam', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fakeServer({
+      [SESSION]: sessionWith(all()),
+      'POST /v1/attempts/a-1/proctor/windows': new Answer(202, { active_signals: ['browser', 'microphone', 'keystrokes'] }),
+    });
+    renderAs('student-1', <Room />);
+    await waitFor(() => expect(row('Camera')).toHaveTextContent('On'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    await waitFor(() => expect(row('Camera')).toHaveTextContent('Switched off for you by your instructor.'));
+    expect(camera.track.stop).toHaveBeenCalled();
+    expect(microphone.track.stop).not.toHaveBeenCalled();
+    expect(row('Microphone')).toHaveTextContent('On');
+  });
+
   it('asks again when the choice never reached the server', async () => {
     const server = fakeServer({
       'GET /v1/proctoring/notice': notice,

@@ -145,10 +145,13 @@ function receiveWindow(attemptId, user, measured) {
   if (!windows.some(({ sequence }) => sequence === measured.sequence)) windows.push(measured);
   db.windows.set(attemptId, windows);
   session.windows_received = Math.max(session.windows_received, measured.sequence);
+  return { active_signals: session.active_signals };
 }
 
 const caseOf = (caseId) => db.reviews.find(({ case_id }) => case_id === caseId) ?? (() => { throw notFound(); })();
 const listed = ({ risk: _risk, session: _session, timeline: _timeline, ...item }) => item;
+/** The attempts of the invented cases are not in the list. They ended long ago. */
+const attemptStatus = ({ attempt_id }) => db.attempts.get(attempt_id)?.status ?? 'submitted';
 
 function openCase({ attempt_id }) {
   const attempt = db.attempts.get(attempt_id);
@@ -165,6 +168,7 @@ function openCase({ attempt_id }) {
 function decide(caseId, user, body) {
   const item = caseOf(caseId);
   if (item.status !== 'open') throw conflict('already decided');
+  if (attemptStatus(item) === 'in_progress') throw conflict('the exam is still running; decide when it has been submitted');
   return Object.assign(item, { ...body, status: 'decided', reviewer_id: user.id, decided_at: now() });
 }
 
@@ -235,6 +239,15 @@ function visibleExam(examId, user) {
 function saveAccommodation(examId, studentId, body) {
   const saved = { exam_id: examId, student_id: studentId, ...body };
   db.accommodations = [...db.accommodations.filter((item) => item.student_id !== studentId || item.exam_id !== examId), saved];
+  // Both also count for an attempt that is open now. Time is only added, and signals are only switched off.
+  const open = current(examId, { id: studentId, role: 'student' });
+  if (open) {
+    const minutes = (examOf(examId).duration_minutes * (100 + (body.extra_time_percent ?? 0))) / 100;
+    const expires = Math.max(Date.parse(open.expires_at), Date.parse(open.created_at) + minutes * 60_000);
+    open.expires_at = new Date(expires).toISOString();
+    const session = db.sessions.get(open.attempt_id);
+    if (session) session.active_signals = session.active_signals.filter((signal) => !body.disabled_signals?.includes(signal));
+  }
   return saved;
 }
 
@@ -242,6 +255,14 @@ function mark(attemptId, body) {
   const attempt = db.attempts.get(attemptId) ?? (() => { throw notFound(); })();
   attempt.marks = [...attempt.marks.filter(({ question_id }) => question_id !== body.question_id), { ...body, marked_by: 'instructor' }];
   return result(attemptId, { role: 'instructor' });
+}
+
+/** Up to 500, newest first, from the one that follows `after`. */
+function attemptsOf(examId, after) {
+  const all = [...db.attempts.values()].filter(({ exam_id }) => exam_id === examId).reverse();
+  const from = after ? all.findIndex(({ attempt_id }) => attempt_id === after) + 1 : 0;
+  if (after && from === 0) throw notFound();
+  return all.slice(from, from + 500).map((attempt) => ({ ...show(attempt), marks: attempt.marks }));
 }
 
 const EVERYONE = ['student', 'instructor', 'reviewer', 'admin'];
@@ -259,8 +280,7 @@ const routes = [
   ['GET', '/v1/question-banks/:id', STAFF, ({ id }) => bankOf(id)],
   ['PUT', '/v1/question-banks/:id', STAFF, ({ id, body }) => replaceBank(id, body)],
   ['DELETE', '/v1/question-banks/:id', STAFF, ({ id }) => deleteBank(id), 204],
-  ['GET', '/v1/exams/:id/attempts', STAFF, ({ id }) => [...db.attempts.values()]
-    .filter(({ exam_id }) => exam_id === id).map((attempt) => ({ ...show(attempt), marks: attempt.marks }))],
+  ['GET', '/v1/exams/:id/attempts', STAFF, ({ id, query }) => attemptsOf(id, query.get('after'))],
   ['POST', '/v1/exams/:id/attempts', STUDENT, ({ id, user }) => startAttempt(id, user), 201],
   ['GET', '/v1/exams/:id/attempts/current', STUDENT, ({ id, user }) => show(current(id, user) ?? (() => { throw notFound(); })())],
   ['GET', '/v1/exams/:id/accommodations', STAFF, ({ id }) => db.accommodations.filter(({ exam_id }) => exam_id === id)],
@@ -284,7 +304,7 @@ const routes = [
     .filter(({ status }) => !query.get('status') || status === query.get('status'))
     .sort((a, b) => (b.score ?? 0) - (a.score ?? 0)).map(listed)],
   ['POST', '/v1/reviews', REVIEWERS, ({ body }) => listed(openCase(body)), 201],
-  ['GET', '/v1/reviews/:id', REVIEWERS, ({ id }) => caseOf(id)],
+  ['GET', '/v1/reviews/:id', REVIEWERS, ({ id }) => ({ ...caseOf(id), attempt_status: attemptStatus(caseOf(id)) })],
   ['PUT', '/v1/reviews/:id/decision', REVIEWERS, ({ id, user, body }) => listed(decide(id, user, body))],
   ['PUT', '/v1/reviews/:id/appeal-decision', REVIEWERS, ({ id, user, body }) => listed(decideAppeal(id, user, body))],
   ['GET', '/v1/attempts/:id/review', STUDENT, ({ id }) => studentReview(id)],

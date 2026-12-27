@@ -281,6 +281,24 @@ describe('instructor', () => {
     expect(await toMark('from-before-banks')).toEqual(['Essay q-2', 'Essay q-3']);
   });
 
+  it('reaches the oldest attempts of a large exam', async () => {
+    const attempt = (n: number) => ({ ...attemptWith({ attempt_id: `a-${n}`, student_id: `student-${n}`, status: n % 250 === 0 ? 'submitted' : 'in_progress' }), marks: [] });
+    const page = (from: number, count: number) => Array.from({ length: count }, (_, index) => attempt(from + index));
+    const server = fakeServer({
+      'GET /v1/exams/e-1': exam, 'GET /v1/exams/e-1/attempts': page(1, 500), 'GET /v1/exams/e-1/attempts?after=a-500': offline,
+    });
+    window.location.hash = '/marking/e-1';
+    renderAs('instructor-1', <InstructorWorkspace />);
+    expect(await screen.findByText('These are the newest 500 attempts. There can be older ones.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Show older attempts' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be reached');
+    server.routes['GET /v1/exams/e-1/attempts?after=a-500'] = page(700, 51);
+    await user.click(screen.getByRole('button', { name: 'Show older attempts' }));
+    expect(await screen.findByRole('heading', { name: 'student-750, attempt 1' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Save mark' })).toHaveLength(3);
+    expect(screen.queryByRole('button', { name: 'Show older attempts' })).toBeNull();
+  });
+
   it('says when an exam has nothing to mark by hand', async () => {
     fakeServer({
       'GET /v1/exams/e-1': { ...exam, questions: [exam.questions[0]!] },
@@ -381,7 +399,7 @@ function windowAt(index: number, changes: Partial<ProctorWindow> = {}): ProctorW
 
 const reviewCase = (id: string, changes: Partial<ReviewCaseDetail> = {}): ReviewCaseDetail => ({
   case_id: id, attempt_id: `att-${id}`, source: 'risk_model', status: 'open', score: 0.8, reviewer_id: null, outcome: null,
-  reason: null, created_at: '2026-12-22T11:00:00Z', decided_at: null, appeal: null,
+  reason: null, created_at: '2026-12-22T11:00:00Z', decided_at: null, appeal: null, attempt_status: 'submitted',
   risk: {
     signal_id: 's', attempt_id: `att-${id}`, model_version: 'm1', model_kind: 'additive', score: 0.8, threshold: 0.6, requires_human_review: true,
     reasons: [{ feature: 'multiple_faces_share', label: 'More than one face was seen for about 12% of the usable camera time', value: 0.123, contribution: 2 }, { feature: 'something_new', label: 'Something new', value: 0.4, contribution: 0.5 }],
@@ -535,6 +553,17 @@ describe('reviewer', () => {
     expect(await screen.findByRole('heading', { name: 'First decision: Needs a follow-up' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Record decision' })).toBeNull();
     expect(server.sent('PUT /v1/reviews/1/decision').at(-1)?.body).toEqual({ outcome: 'needs_follow_up', reason: 'Seen on the seating plan' });
+  });
+
+  it('asks for no decision while the exam is still running', async () => {
+    const server = fakeServer({ 'GET /v1/reviews/1': reviewCase('1', { attempt_status: 'in_progress' }) });
+    window.location.hash = '/case/1';
+    renderAs('reviewer-1', <ReviewerWorkspace />);
+    expect(await screen.findByText(/The student is still writing this exam/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Record decision' })).toBeNull();
+    server.routes['GET /v1/reviews/1'] = reviewCase('1');
+    await user.click(screen.getByRole('button', { name: 'Look again' }));
+    expect(await screen.findByRole('button', { name: 'Record decision' })).toBeInTheDocument();
   });
 
   it('blocks the first reviewer from the appeal and lets a second one decide', async () => {

@@ -100,9 +100,12 @@ public class AttemptService {
         return repository.findByStudent(tenantId, studentId);
     }
 
-    public List<AttemptDocument> listForExam(String examId, String tenantId) {
+    /** One page, newest first. The next one starts after the last attempt of this one. */
+    public List<AttemptDocument> listForExam(String examId, String tenantId, String afterAttemptId) {
         exams.findByIdAndTenant(examId, tenantId).orElseThrow(() -> new NotFound("exam"));
-        return repository.findByExam(examId, tenantId);
+        AttemptDocument after = afterAttemptId == null ? null
+                : repository.findById(afterAttemptId, tenantId).orElseThrow(() -> new NotFound("attempt"));
+        return repository.findByExam(examId, tenantId, after);
     }
 
     /** The attempt a student can continue after a refresh or a crash. */
@@ -144,11 +147,13 @@ public class AttemptService {
         return close(current, reason, now).orElseThrow(() -> new Conflict(ALREADY_SUBMITTED));
     }
 
-    /** Submits what the student had saved when the time ran out. Returns false if it was closed meanwhile. */
+    /** Submits what the student had saved when the time ran out. False if it was closed or got extra time meanwhile. */
     @Transactional
     public boolean closeExpired(String attemptId, String tenantId) {
         AttemptDocument attempt = repository.findById(attemptId, tenantId).orElseThrow(() -> new NotFound("attempt"));
-        return close(attempt, SubmitReason.TIME_EXPIRED, clock.instant()).isPresent();
+        Instant now = clock.instant();
+        if (!attempt.getExpiresAt().isBefore(now.minus(saveGrace))) return false;
+        return close(attempt, SubmitReason.TIME_EXPIRED, now).isPresent();
     }
 
     public List<AttemptDocument> findExpired(int limit) {

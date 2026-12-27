@@ -1,6 +1,7 @@
 // Author: Animesh Kumar Dubey
 package com.animesh.exam.config;
 
+import com.animesh.exam.api.ApiExceptionHandler.ErrorBody;
 import com.animesh.exam.support.Caller;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.FilterChain;
@@ -9,6 +10,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletRequestWrapper;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.time.Instant;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
@@ -18,6 +20,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -29,13 +32,14 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import org.springframework.web.filter.OncePerRequestFilter;
+import tools.jackson.databind.ObjectMapper;
 
 /** Every call needs a signed token. Tenant, user and role come from its claims, never from the client. */
 @Configuration
 @Profile("prod")
 public class ProductionSecurityConfiguration {
     @Bean
-    SecurityFilterChain productionSecurity(HttpSecurity http) throws Exception {
+    SecurityFilterChain productionSecurity(HttpSecurity http, ObjectMapper mapper) throws Exception {
         return http.csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(requests -> requests
@@ -53,6 +57,12 @@ public class ProductionSecurityConfiguration {
                         .anyRequest().denyAll())
                 .oauth2ResourceServer(server -> server
                         .jwt(jwt -> jwt.jwtAuthenticationConverter(roleConverter())))
+                .exceptionHandling(refusals -> refusals.accessDeniedHandler((request, response, error) -> {
+                    response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+                    response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                    mapper.writeValue(response.getWriter(), new ErrorBody(
+                            new ErrorBody.Detail("FORBIDDEN", "your role may not do this"), Instant.now()));
+                }))
                 // After authorization, so that an anonymous request (a health probe) is already settled.
                 .addFilterAfter(new TokenIdentityFilter(), AuthorizationFilter.class)
                 .build();

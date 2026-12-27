@@ -1,6 +1,7 @@
 """Failure tests on the running stack: break one thing, watch what students and operators get.
 
-Author: Animesh Kumar Dubey. Start the stack with docker-compose.yml and docker-compose.faults.yml.
+Author: Animesh Kumar Dubey. Start the stack with docker-compose.yml and docker-compose.faults.yml,
+or let `make faults` do both. This script needs the same COMPOSE_FILE and COMPOSE_PROJECT_NAME.
 After every failure the same must be true: students could go on, no answer was lost, and the right
 alert reached the mailbox. Uses only the Python standard library and Docker.
 

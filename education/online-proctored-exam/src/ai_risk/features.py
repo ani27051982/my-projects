@@ -32,11 +32,16 @@ class Feature:
     upper: float  # larger values count the same as this one
     label: str  # {} is replaced by the measured amount
 
-    def describe(self, value: float) -> str:
-        """Say in plain words what was measured, without judging it."""
+    def describe(self, value: float, minutes: float) -> str:
+        """Say in plain words what was measured in these minutes, without judging it."""
         if self.unit == "share":
             return self.label.format(f"{100 * value:.0f}%")
-        return self.label.format(f"{10 * value if self.unit == 'rate' else value:.1f}")
+        if self.unit == "level":
+            return self.label.format(f"{value:.1f}")
+        times, whole = round(value * minutes), round(minutes)
+        return self.label.format(
+            f"{times} time{'' if times == 1 else 's'} in {whole} minute{'' if whole == 1 else 's'}"
+        )
 
 
 _OF_CAMERA = "for about {} of the usable camera time"
@@ -46,7 +51,7 @@ FEATURES: tuple[Feature, ...] = (
         "browser",
         "rate",
         3.0,
-        "Left the exam window about {} times every 10 minutes",
+        "Left the exam window {}",
     ),
     Feature(
         "focus_away_share",
@@ -60,14 +65,14 @@ FEATURES: tuple[Feature, ...] = (
         "browser",
         "rate",
         1.0,
-        "Left full screen about {} times every 10 minutes",
+        "Left full screen {}",
     ),
     Feature(
         "paste_per_min",
         "browser",
         "rate",
         1.0,
-        "Pasted text into answers about {} times every 10 minutes",
+        "Pasted text into answers {}",
     ),
     Feature("face_missing_share", "camera", "share", 0.6, f"No face was seen {_OF_CAMERA}"),
     Feature(
@@ -124,21 +129,26 @@ def reliable_camera_seconds(totals: Mapping[str, np.ndarray]) -> np.ndarray:
 
 
 def feature_matrix(
-    totals: Mapping[str, np.ndarray], active: Mapping[str, np.ndarray]
+    totals: Mapping[str, np.ndarray],
+    active: Mapping[str, np.ndarray],
+    floor: float = RATE_FLOOR_SECONDS,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return feature values and their mask, both shaped (..., number of features).
 
     `totals` holds the session fields and `active` one boolean per optional signal. The totals
     do not say which camera readings were taken in poor light, so poor light gets the benefit
     of the doubt twice: it is taken off the time looked at and off each camera reading.
+
+    Rates and shares are taken over at least `floor` seconds. The model needs the default. With
+    MIN_RELIABLE_SECONDS they are the real ones, since shorter readings are masked anyway.
     """
     observed = np.asarray(totals["observed_seconds"], dtype=float)
     camera = reliable_camera_seconds(totals)
-    minutes = np.maximum(observed, RATE_FLOOR_SECONDS) / 60.0
+    minutes = np.maximum(observed, floor) / 60.0
 
     def camera_share(field: str) -> np.ndarray:
         reliable = np.maximum(totals[field] - totals["low_light_seconds"], 0.0)
-        return reliable / np.maximum(camera, RATE_FLOOR_SECONDS)
+        return reliable / np.maximum(camera, floor)
 
     columns = {
         "focus_loss_per_min": totals["focus_loss_count"] / minutes,
@@ -148,8 +158,7 @@ def feature_matrix(
         "face_missing_share": camera_share("face_missing_seconds"),
         "multiple_faces_share": camera_share("multiple_faces_seconds"),
         "gaze_away_share": camera_share("gaze_away_seconds"),
-        "voice_share": totals["voice_seconds"]
-        / np.maximum(totals["microphone_seconds"], RATE_FLOOR_SECONDS),
+        "voice_share": totals["voice_seconds"] / np.maximum(totals["microphone_seconds"], floor),
         "typing_rhythm_shift": totals["typing_rhythm_shift"],
     }
     usable = {

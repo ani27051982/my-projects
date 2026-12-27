@@ -3,6 +3,7 @@ package com.animesh.exam.support;
 
 import com.animesh.exam.domain.ApiExceptions.Forbidden;
 import java.util.Arrays;
+import java.util.List;
 
 /** Who is calling. In production every part comes from a verified token, see ProductionSecurityConfiguration. */
 public record Caller(String tenantId, String userId, String role) {
@@ -18,7 +19,8 @@ public record Caller(String tenantId, String userId, String role) {
     public Caller requireStudent() { return require(STUDENT); }
     public Caller requireInstructor() { return require(INSTRUCTOR, ADMIN); }
     public Caller requireReviewer() { return require(REVIEWER, ADMIN); }
-    public boolean isStudent() { return STUDENT.equals(role); }
+    /** Anybody who isn't known as staff sees no more than a student. */
+    public boolean isStudent() { return !List.of(INSTRUCTOR, REVIEWER, ADMIN).contains(role); }
 
     private Caller require(String... allowed) {
         if (!Arrays.asList(allowed).contains(role)) {

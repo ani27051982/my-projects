@@ -6,6 +6,7 @@ import static org.awaitility.Awaitility.await;
 import static org.springframework.http.HttpMethod.POST;
 
 import com.animesh.exam.domain.AttemptExpiryJob;
+import com.animesh.exam.domain.AttemptService;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
@@ -17,6 +18,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import org.bson.Document;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -32,6 +34,7 @@ import tools.jackson.databind.JsonNode;
 
 class ExamAndAttemptTest extends IntegrationTest {
     @Autowired AttemptExpiryJob expiryJob;
+    @Autowired AttemptService attempts;
 
     @Test
     void draftIsForStaffOnlyAndStudentsNeverGetTheSolution() {
@@ -116,8 +119,10 @@ class ExamAndAttemptTest extends IntegrationTest {
         JsonNode published = post("/v1/exams/" + examId + "/publish", "teacher", "instructor", null).getBody();
         assertThat(published.get("questions")).hasSize(12);
         assertThat(published.get("question_count").asInt()).isEqualTo(6);
+        String draft = "/v1/exams/" + post("/v1/exams", "teacher", "instructor", body).getBody().get("exam_id").asString();
         assertThat(code(call(HttpMethod.DELETE, "/v1/question-banks/" + bankId, "teacher", "instructor", null)))
                 .as("the exam has its own copy").isEqualTo(204);
+        assertThat(code(post(draft + "/publish", "teacher", "instructor", null))).as("a draft has none").isEqualTo(404);
 
         String attemptId = start(examId, "s1");
         JsonNode first = get("/v1/attempts/" + attemptId, "s1", "student").getBody();
@@ -255,6 +260,56 @@ class ExamAndAttemptTest extends IntegrationTest {
         assertThat(closed.at("/answers/mc").asString()).as("saved work is kept").isEqualTo("B");
         assertThat(get("/v1/attempts/" + extraTime, "slow", "student").getBody().get("status").asString()).isEqualTo("in_progress");
         assertThat(code(startWithKey(examId, "one-more-try"))).as("no attempts left").isEqualTo(409);
+    }
+
+    @Test
+    void extraTimeGivenDuringTheExamMovesTheDeadline() {
+        String examId = publishedExam(1);
+        String path = "/v1/exams/" + examId + "/accommodations/s1";
+        String attemptId = start(examId, "s1");
+        String other = start(examId, "s2");
+        Instant before = expiresAt(attemptId, "s1");
+        Instant ofOther = expiresAt(other, "s2");
+        put(path, "teacher", "instructor", Map.of("extra_time_percent", 50));
+        assertThat(expiresAt(attemptId, "s1")).isEqualTo(before.plus(Duration.ofMinutes(30)));
+        assertThat(expiresAt(other, "s2")).isEqualTo(ofOther);
+
+        clock.advance(Duration.ofMinutes(61));
+        expiryJob.closeExpiredAttempts();
+        assertThat(code(save(attemptId, "s1", "mc", "B", 1))).isEqualTo(200);
+        assertThat(attempts.closeExpired(attemptId, tenant)).as("the job had read the old deadline").isFalse();
+        put(path, "teacher", "instructor", Map.of("extra_time_percent", 0));
+        assertThat(expiresAt(attemptId, "s1")).as("time is never taken away").isEqualTo(before.plus(Duration.ofMinutes(30)));
+
+        clock.advance(Duration.ofMinutes(30));
+        put(path, "teacher", "instructor", Map.of("extra_time_percent", 200));
+        assertThat(expiresAt(attemptId, "s1")).as("time that is over doesn't come back").isEqualTo(before.plus(Duration.ofMinutes(30)));
+        assertThat(attempts.closeExpired(attemptId, tenant)).isTrue();
+    }
+
+    @Test
+    void everyAttemptOfALargeExamCanBeReached() {
+        String examId = publishedExam(1);
+        start(examId, "s1");
+        Document first = mongo.findOne(Query.query(Criteria.where("exam_id").is(examId)), Document.class, "attempts");
+        mongo.insert(IntStream.range(0, 500).mapToObj(n -> {
+            Document copy = new Document(first);
+            copy.putAll(Map.of("_id", first.getString("_id") + "-" + n, "student_id", "other-" + n));
+            return copy;
+        }).toList(), "attempts");
+        String path = "/v1/exams/" + examId + "/attempts";
+
+        JsonNode newest = get(path, "teacher", "instructor").getBody();
+        String last = newest.get(499).get("attempt_id").asString();
+        JsonNode rest = get(path + "?after=" + last, "teacher", "instructor").getBody();
+        assertThat(rest).hasSize(1);
+        Set<String> seen = newest.valueStream().map(attempt -> attempt.get("attempt_id").asString()).collect(Collectors.toSet());
+        assertThat(seen).hasSize(500).doesNotContain(rest.at("/0/attempt_id").asString());
+        assertThat(code(get(path + "?after=missing", "teacher", "instructor"))).isEqualTo(404);
+    }
+
+    private Instant expiresAt(String attemptId, String student) {
+        return Instant.parse(get("/v1/attempts/" + attemptId, student, "student").getBody().get("expires_at").asString());
     }
 
     @Test

@@ -1,5 +1,6 @@
 // Author: Animesh Kumar Dubey
 import { useState, type FormEvent } from 'react';
+import { ATTEMPTS_PER_PAGE } from '../api/examApi';
 import type { AttemptForMarking, Question } from '../api/types';
 import { Field } from '../components/Field';
 import { LoadState, Message } from '../components/Message';
@@ -12,11 +13,20 @@ export function MarkingPage({ examId }: { examId: string }) {
   const api = useApi();
   const page = useLoad(async () => {
     const [exam, attempts] = await Promise.all([api.getExam(examId), api.listAttempts(examId)]);
-    return { exam, attempts: attempts.filter(({ status }) => status === 'submitted') };
+    return { exam, attempts };
   }, examId);
+  const [older, setOlder] = useState<AttemptForMarking[][]>([]);
+  const { busy, error, run } = useAction();
 
   if (!page.data) return <LoadState loading={page.loading} error={page.error} onRetry={() => void page.reload()} />;
-  const { exam, attempts } = page.data;
+  const { exam } = page.data;
+  const pages = [page.data.attempts, ...older];
+  const attempts = pages.flat().filter(({ status }) => status === 'submitted');
+  const lastPage = pages.at(-1) ?? [];
+  const showOlder = () => run(async () => {
+    const next = await api.listAttempts(examId, lastPage.at(-1)?.attempt_id);
+    setOlder((now) => [...now, next]);
+  });
   const questions = exam.questions.filter(({ type }) => type === 'short_text');
   /** Every student can have other questions. Attempts from before question banks have all of them. */
   const paperOf = ({ question_ids }: AttemptForMarking) =>
@@ -37,6 +47,13 @@ export function MarkingPage({ examId }: { examId: string }) {
           {paperOf(attempt).map((question) => <MarkForm key={question.id} attempt={attempt} question={question} />)}
         </section>
       ))}
+      {questions.length > 0 && lastPage.length === ATTEMPTS_PER_PAGE && (
+        <div className="card stack">
+          <p>These are the newest {pages.flat().length} attempts. There can be older ones.</p>
+          <Message tone="error">{error}</Message>
+          <button type="button" className="button" disabled={busy} onClick={() => void showOlder()}>Show older attempts</button>
+        </div>
+      )}
     </>
   );
 }

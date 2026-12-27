@@ -12,7 +12,7 @@
 | Proctoring | Consent per signal, withdrawal, face, gaze, light, voice, typing, page and paste measuring | Browser tests with a fake camera; the face model ran in Chromium on one public sample picture |
 | Risk model | Trained additive model, exact reasons, calibration, fairness gate, model card | Python tests, 24,000 synthetic test sessions |
 | Reviews | Queue, case page, decision, appeal by a second person | Java tests, browser journey, end-to-end check |
-| Policy search | BM25, optional Qdrant hybrid | Python tests; 32 own questions |
+| Policy search | BM25 and vectors, merged; the index in memory or in Qdrant | Python tests; 32 own questions |
 | Sign-in | Keycloak with PKCE, roles and tenant from the token | A browser signing in as five users, and calls with missing, forged and wrong tokens |
 | Gateway | Token check, limits for each person, one address for app and API | Java tests, end-to-end check with and without Keycloak |
 | Overload | Priority guard with three lanes, breaker around policy search | Java tests, load tests with real sign-in |

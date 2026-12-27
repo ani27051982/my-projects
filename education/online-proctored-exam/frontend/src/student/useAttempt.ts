@@ -9,10 +9,12 @@ import { AnswerSaver, type SaverState } from './answerSaver';
 import { draftStore } from './browserStore';
 import { useCountdown } from './countdown';
 
-const START: SaverState = { phase: 'idle', savedAt: null, rejected: {} };
+const START: SaverState = { phase: 'idle', savedAt: null, rejected: {}, others: {} };
 
 export const UNSAVED_TEXT =
   'Some answers are not saved yet, so nothing was submitted. They are kept on this device. Check your connection and try again.';
+const TWO_VERSIONS_TEXT =
+  'One of your answers has two versions, so nothing was submitted. Close this, choose one of them and try again.';
 const REFUSED_TEXT = 'The server did not accept one of your answers. Close this, change the marked answer and try again.';
 
 interface Options {
@@ -56,21 +58,21 @@ export function useAttempt({ initial, onSubmitted, onBeforeSubmit }: Options) {
   }, [clock]);
 
   useEffect(() => {
-    const drafts = draftStore(attemptId);
-    const typed = drafts.read();
     const current = new AnswerSaver({
       attempt: initial,
-      drafts,
+      drafts: draftStore(attemptId),
       save: (questionId, answer, sequence) => api.saveAnswer(attemptId, questionId, answer, sequence),
       reload: () => api.getAttempt(attemptId),
       onState: setSaving,
       onAttempt: receive,
     });
     saver.current = current;
-    setAnswers((shown) => ({ ...shown, ...typed }));
+    setAnswers((shown) => ({ ...shown, ...current.unsavedTexts }));
     current.sendNow();
 
-    const refresh = () => void api.getAttempt(attemptId).then(receive).catch(() => undefined);
+    // This request runs beside the saves, so its answer can be older than theirs.
+    const refresh = () => void api.getAttempt(attemptId)
+      .then((next) => { if (current.take(next)) receive(next); }).catch(() => undefined);
     const onOnline = () => { current.sendNow(); refresh(); };
     const onVisibility = () => (document.hidden ? current.sendNow() : refresh());
     const onLeave = (event: BeforeUnloadEvent) => {
@@ -93,16 +95,26 @@ export function useAttempt({ initial, onSubmitted, onBeforeSubmit }: Options) {
     saver.current?.edit(questionId, text);
   }, []);
 
+  /** The student takes a kept version of an answer back, or drops it. */
+  const useVersion = useCallback((questionId: string, text: string) => {
+    setAnswers((shown) => ({ ...shown, [questionId]: text }));
+    saver.current?.use(questionId, text);
+  }, []);
+  const discardVersion = useCallback((questionId: string, text: string) => saver.current?.discard(questionId, text), []);
+
+  /** Shows a state that was read from the server, unless a newer one is on screen. */
+  const show = useCallback((next: Attempt) => { if (saver.current?.take(next)) receive(next); }, [receive]);
+
   const send = useCallback(async () => {
     try {
       receive(await api.submitAttempt(attemptId));
     } catch (error) {
       if (!isStatus(error, 409)) throw error;
       const now = await api.getAttempt(attemptId);
-      receive(now);
+      show(now);
       if (now.status !== 'submitted') throw error;
     }
-  }, [api, attemptId, receive]);
+  }, [api, attemptId, receive, show]);
 
   /** Submits after every typed answer is saved. Returns an error to show, or '' when it worked. */
   const submit = useCallback(async (): Promise<string> => {
@@ -110,9 +122,9 @@ export function useAttempt({ initial, onSubmitted, onBeforeSubmit }: Options) {
     const allSaved = (await saver.current?.flush()) ?? false;
     try {
       if (!allSaved) {
-        const unsent = saver.current?.hasUnsaved ?? true;
         setStage('open');
-        return unsent ? UNSAVED_TEXT : REFUSED_TEXT;
+        if (saver.current?.hasOthers) return TWO_VERSIONS_TEXT;
+        return saver.current?.hasUnsaved ?? true ? UNSAVED_TEXT : REFUSED_TEXT;
       }
       callbacks.current.onBeforeSubmit();
       await send();
@@ -131,28 +143,37 @@ export function useAttempt({ initial, onSubmitted, onBeforeSubmit }: Options) {
     return () => { alive.current = false; pause.cut(); };
   }, []);
 
-  /** At zero nobody can press a button any more, so this keeps trying until the server confirms. */
-  const finishAtZero = useCallback(async () => {
+  /**
+   * At zero nobody can press a button any more, so this keeps trying until the server confirms. The server is
+   * asked first, because an instructor can have given extra time since it was last heard.
+   */
+  const finishAtZero = useCallback(async (deadline: string) => {
     setStage('time_over');
     callbacks.current.onBeforeSubmit();
     await saver.current?.flush();
     for (let failures = 1; alive.current; failures += 1) {
       try {
+        const now = await api.getAttempt(attemptId);
+        if (now.status === 'in_progress' && Date.parse(now.expires_at) > Date.parse(deadline)) {
+          show(now);
+          setStage('open');
+          return;
+        }
         await send();
         return;
       } catch {
         await unmounted.current.wait(backoffDelay(failures));
       }
     }
-  }, [send]);
+  }, [api, attemptId, send, show]);
 
   const { seconds, announcement } = useCountdown({
     clock,
     expiresAt: attempt.expires_at,
     running: stage !== 'time_over' && attempt.status === 'in_progress',
     onLastSeconds: () => saver.current?.sendNow(),
-    onZero: () => void finishAtZero(),
+    onZero: () => void finishAtZero(attempt.expires_at),
   });
 
-  return { attempt, answers, answer, saving, stage, submit, seconds, announcement, clock };
+  return { attempt, answers, answer, useVersion, discardVersion, saving, stage, submit, seconds, announcement, clock };
 }

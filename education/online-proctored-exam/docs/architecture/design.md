@@ -23,8 +23,8 @@ An exam has its own questions, draws a number of questions from question banks, 
 
 ## An attempt
 
-1. **Start.** The student sends an `Idempotency-Key`. If an attempt is already open, that one comes back, so a refresh or a second tab continues the same exam and never restarts the timer. The deadline is fixed on the server from the exam's length and any extra time.
-2. **Save.** The browser sends each answer with a `sequence` that has to go up. MongoDB changes the document only if the stored sequence is lower, so a delayed save can't replace a newer answer. The same save sent twice is a success. Answers are checked against the published question first.
+1. **Start.** The student sends an `Idempotency-Key`. If an attempt is already open, that one comes back, so a refresh or a second tab continues the same exam and never restarts the timer. The deadline is set on the server from the exam's length and any extra time. Extra time that is given while the attempt is open moves it back; nothing moves it forward. At zero the browser asks once more before it submits.
+2. **Save.** The browser sends each answer with a `sequence` that has to go up. MongoDB changes the document only if the stored sequence is lower, so a delayed save can't replace a newer answer. The same save sent twice is a success. Answers are checked against the published question first. When a question was also answered on another computer or in another tab, the answer on the server stays. The page keeps the other text and lets the student exchange the two with one press.
 3. **Lost connection.** The browser keeps unsaved text for the session, retries, and shows whether it is saved.
 4. **Submit.** The student submits, or the server does it a few seconds after the deadline with what was saved. Multiple choice is marked at once, text waits for an instructor.
 
@@ -35,6 +35,7 @@ Two starts or two saves can collide inside MongoDB transactions. `TransactionRet
 Two things protect the exam service, and both know three lanes: answers, measurements, everything else.
 
 - **Limits for each person** in the gateway stop one broken script from using up everybody's room. They count people and not internet addresses, because a whole campus can share one address. Each copy of the gateway counts for itself, in memory, so with three copies a person can get up to three times as much.
+- **A thread for new connections** in the gateway. Otherwise the threads that work on requests also let people in, and with much to do a student's first request, the start of the exam, waited longest. In the overload test on a slowed computer 95% of the starts took up to 9.1 seconds before and 1.1 seconds now.
 - **The priority guard** at the front of the exam service counts the requests in progress. Lists and searches are refused first, then measurements, and answers last. In the overload test, with three times the students and 200 reviewers who never stop reloading, 30% of the lists and 4% of the answers were told to wait. Every answer was saved in the end.
 
 ![A busy minute](lld-overload-sequence.png)
@@ -47,9 +48,9 @@ Policy search has a circuit breaker of its own. After five failures in ten calls
 
 ## Events
 
-A change and its event are written in one transaction, in `outbox_events`. The relay marks up to 100 due events with its own token, sends them, and waits for the broker. If it dies, the lease ends after 60 seconds and another copy sends them. Failed events are retried with growing pauses and set aside after 12 tries.
+A change and its event are written in one transaction, in `outbox_events`. The relay marks up to 100 due events with its own token, sends them, and waits for the broker. If it dies, the lease ends after 60 seconds and another copy sends them. While Kafka can't be reached, events wait and are tried again every 30 seconds, for as long as it takes. An event that Kafka refuses is retried with growing pauses and set aside after 12 tries.
 
-Delivery is therefore at least once. The AI worker gives a repeated event the same signal ID and stores it once. The review listener keeps the highest signal of an attempt and opens at most one case, whatever arrives and in whichever order. Unreadable messages go to a dead letter topic at once, so they don't hold up the next ones.
+Delivery is therefore at least once. The AI worker gives a repeated event the same signal ID and stores it once. The review listener keeps the highest signal of an attempt, one that asks for a review before any other, and opens at most one case, whatever arrives and in whichever order. Unreadable messages go to a dead letter topic at once, so they don't hold up the next ones.
 
 ## Proctoring
 
@@ -57,9 +58,10 @@ Delivery is therefore at least once. The AI worker gives a repeated event the sa
 
 Every 15 seconds the browser sends one window of numbers: seconds without a face, with several faces, looking away, in poor light, with a voice, and counts such as pastes and page losses. Pictures, sound and typed keys never leave the device.
 
-- **Choice.** Camera, microphone and typing rhythm are three separate choices. The server drops the numbers of a signal that was declined, withdrawn or switched off by an accommodation, whatever the browser sent.
+- **Choice.** Camera, microphone and typing rhythm are three separate choices. The server drops the numbers of a signal that was declined, withdrawn or switched off by an accommodation, whatever the browser sent. This also works during the exam: the answer to every window says what may still be measured, and the browser stops the rest.
 - **Calibration.** Looking away is measured against the student's own normal position, and typing against the student's own first minutes.
 - **Limits.** The browser belongs to the student, so its numbers are hints and not proof. The server refuses values that can't be true, such as more measured time than has passed.
+- **One page.** Windows are numbered for each attempt and not for each page. When an exam is open on two pages at once, one window of the two is kept, and the page in the background counts as left. Answers are not affected.
 - **Retention.** Windows, sessions and signals carry a deletion time of 30 days. An open case or appeal removes it, a decision sets it again.
 
 ## Risk score
@@ -72,18 +74,18 @@ A score above the threshold opens a review case. Nothing else happens.
 
 ## Review and appeal
 
-The reviewer sees the score, the reasons, what to keep in mind, a timeline of every window, and passages from the exam policies. A decision needs a written reason, which the student can read. After an outcome other than "no action" the student can appeal, and a different reviewer has to settle it. No outcome changes a mark.
+The reviewer sees the score, the reasons, what to keep in mind, a timeline of every window, and passages from the exam policies. The words of a reason state what was really measured. The model itself takes rates over five minutes at least, so that one early event is not a high rate. A case can open during the exam, but it can be decided only after the attempt was submitted. A decision needs a written reason, which the student can read. After an outcome other than "no action" the student can appeal, and a different reviewer has to settle it. No outcome changes a mark.
 
 ## Policy search
 
-Six example policies ship with the project. Search uses BM25 by default. With Qdrant and an embedding model it combines both rankings. It returns passages with their source and never writes an answer of its own, and it stays silent when nothing fits.
+Six example policies ship with the project. Every search runs twice, with BM25 for the exact words and with vectors for similar wording, and merges both rankings. By default the vectors come from hashed words and stay in memory. `QDRANT_URL` moves them to Qdrant and `EMBEDDING_MODEL` takes them from a language model. The search returns passages with their source and never writes an answer of its own, and it stays silent when nothing fits.
 
 ## When something is down
 
 | Down | What still works |
 |---|---|
 | AI risk service | The whole exam. Measurements wait in Kafka and are scored later. Policy search says that it isn't available. |
-| Kafka | The whole exam. Events wait in the outbox. |
+| Kafka | The whole exam. Events wait in the outbox, however long it takes. |
 | One MongoDB server | Everything. When it was the main one, saves wait about ten seconds until another takes over. |
 | All of MongoDB | Nothing can be saved. The browser keeps the text and retries. The service reports that it isn't ready. |
 | The student's connection | Typing goes on. Answers and measurements are sent afterwards. |

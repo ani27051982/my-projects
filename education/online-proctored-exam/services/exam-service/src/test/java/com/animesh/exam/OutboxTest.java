@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.kafka.KafkaException;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.IllegalTransactionStateException;
@@ -42,8 +44,10 @@ class OutboxTest extends IntegrationTest {
     @Autowired Tracer tracer;
     @Autowired PlatformTransactionManager transactions;
     private final ConcurrentLinkedQueue<String> sent = new ConcurrentLinkedQueue<>();
+    private final AtomicInteger asked = new AtomicInteger();
     private final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
     private volatile boolean brokerIsUp = true;
+    private volatile RuntimeException failure = new IllegalStateException("broker is down");
 
     @BeforeEach
     void emptyOutbox() { mongo.remove(new Query(), OutboxEventDocument.class); }
@@ -125,6 +129,40 @@ class OutboxTest extends IntegrationTest {
     }
 
     @Test
+    void aLongOutageOfKafkaUsesUpNoTries() {
+        mongo.insertAll(IntStream.range(0, 250).mapToObj(n -> event("e" + n)).toList());
+        failure = new KafkaException("Send failed", new org.apache.kafka.common.errors.TimeoutException("no metadata"));
+        brokerIsUp = false;
+        OutboxRelay relay = relay();
+        for (int run = 0; run < 14; run++) {
+            asked.set(0);
+            relay.publishDue();
+            assertThat(asked.get()).as("one message is enough to see that a topic can't be reached").isEqualTo(1);
+            clock.advance(Duration.ofMinutes(6));
+        }
+        assertThat(mongo.count(Query.query(Criteria.where("status").is("PENDING").and("attempts").is(0)), OutboxEventDocument.class))
+                .isEqualTo(250);
+
+        brokerIsUp = true;
+        relay.publishDue();
+        assertThat(sent).hasSize(250).doesNotHaveDuplicates();
+    }
+
+    @Test
+    void aTopicThatCantBeReachedDoesntHoldUpTheOthers() {
+        mongo.insert(event("lost"));
+        mongo.insert(new OutboxEventDocument("e1", "other", "e1", tenant, "{}", null, clock.instant()));
+        KafkaTemplate<String, String> kafka = kafka();
+        when(kafka.send(anyRecord())).thenAnswer(call -> call.<ProducerRecord<String, String>>getArgument(0).topic().equals("other")
+                ? CompletableFuture.completedFuture(null)
+                : CompletableFuture.failedFuture(new java.util.concurrent.TimeoutException()));
+        new OutboxRelay(mongo, kafka, clock, metrics).publishDue();
+        assertThat(stored("e1").getStatus()).isEqualTo("PUBLISHED");
+        assertThat(stored("lost").getStatus()).isEqualTo("PENDING");
+        assertThat(stored("lost").getAttempts()).isZero();
+    }
+
+    @Test
     void anEventWhoseRelayDiedIsSentWhenTheLeaseEnds() throws InterruptedException {
         mongo.insert(event("e1"));
         KafkaTemplate<String, String> hanging = kafka();
@@ -144,7 +182,8 @@ class OutboxTest extends IntegrationTest {
     private OutboxRelay relay() {
         KafkaTemplate<String, String> kafka = kafka();
         when(kafka.send(anyRecord())).thenAnswer(call -> {
-            if (!brokerIsUp) throw new IllegalStateException("broker is down");
+            asked.incrementAndGet();
+            if (!brokerIsUp) throw failure;
             sent.add(call.<ProducerRecord<String, String>>getArgument(0).key());
             return CompletableFuture.completedFuture(null);
         });

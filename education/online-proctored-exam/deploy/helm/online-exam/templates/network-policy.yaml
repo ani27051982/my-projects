@@ -5,6 +5,7 @@
 {{- $web := dict "root" $ "component" "web" }}
 {{- $exam := dict "root" $ "component" "exam" }}
 {{- $ai := dict "root" $ "component" "ai" }}
+{{- $smoke := dict "root" $ "component" "smoke" }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -17,7 +18,10 @@ spec:
   ingress:
     - ports: [{port: http}]
       {{- with .Values.networkPolicy.publicFrom }}
-      from: {{- toYaml . | nindent 8 }}
+      from:
+        {{- toYaml . | nindent 8 }}
+        - podSelector:  # helm test
+            matchLabels: {{- include "online-exam.selector" $smoke | nindent 14 }}
       {{- end }}
     {{- with .Values.networkPolicy.monitoringFrom }}
     - ports: [{port: management}]

@@ -24,7 +24,8 @@ Installing with Helm is described in [deploy/README.md](../../deploy/README.md).
 | | `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD`, `KAFKA_CA_FILE` | none | The worker's own login |
 | | `SIGNAL_RETENTION_DAYS` | `30` | |
 | | `MODEL_PATH`, `POLICY_DIR` | in the image | |
-| | `QDRANT_URL`, `EMBEDDING_MODEL` | empty | Both are needed for hybrid search |
+| | `QDRANT_URL` | empty, which keeps the index in memory | Where the policy search keeps its vectors. It always searches by words and by vectors |
+| | `EMBEDDING_MODEL` | empty, which hashes words and their parts | Name or folder of a sentence-transformers model. Build the image with `--build-arg EXTRAS=[vector]` for it, give it more memory, and make the model's files reachable. If it can't be loaded, the default is used and the log says so |
 | web app | `AUTH_MODE` | `local` | `oidc` for a real sign-in. `local` shows a menu of demo users. The Helm chart sets `oidc`. |
 | | `OIDC_AUTHORITY`, `OIDC_CLIENT_ID` | empty | Also put into the content security policy |
 | all | `OTEL_EXPORTER_OTLP_ENDPOINT` | none | Where traces and logs go. The Java services also need `OTEL_ENABLED` and `OTEL_LOGS_ENABLED` set to `true`; `TRACE_SAMPLING` is the share of requests that they trace. |
@@ -41,7 +42,7 @@ The rules are in [alerts.yml](../../monitoring/alerts.yml), the dashboards in [m
 | `PeopleOverTheirLimit` | Usually one program in a loop. If students see it too, the limits are too low. |
 | `PolicySearchBreakerOpen` | Reviewing goes on without the search. Look at the AI service. |
 | Events wait in the outbox | Is Kafka reachable? Nothing is lost, they are sent when it is back. |
-| Events were given up | Look at `last_error` in `outbox_events`. After the cause is gone, set `status` to `PENDING` and `next_attempt_at` to now. |
+| Events were given up | Kafka refused them 12 times; an outage doesn't count. Look at `last_error` in `outbox_events`. After the cause is gone, set `status` to `PENDING`, `attempts` to 0 and `next_attempt_at` to now. |
 | Messages in a dead letter topic | Read them, fix the sender, send them again |
 | Windows arrive but no signals | The AI worker has stopped. Exams go on, scoring catches up. |
 | Slow saves | Look at MongoDB first. Answers are safe in the browser meanwhile. |

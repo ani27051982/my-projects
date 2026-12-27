@@ -74,8 +74,8 @@ public class ExamController {
     public AccommodationResponse saveAccommodation(Caller caller, @PathVariable String examId,
             @PathVariable String studentId, @Valid @RequestBody AccommodationRequest request) {
         caller.requireInstructor();
-        return AccommodationResponse.from(accommodations.save(caller.tenantId(), examId, studentId,
-                request.extraTimePercent(), request.disabledSignals() == null ? List.of() : request.disabledSignals()));
+        return AccommodationResponse.from(retry.execute(() -> accommodations.save(caller.tenantId(), examId, studentId,
+                request.extraTimePercent(), request.disabledSignals() == null ? List.of() : request.disabledSignals())));
     }
 
     @GetMapping("/{examId}/accommodations")

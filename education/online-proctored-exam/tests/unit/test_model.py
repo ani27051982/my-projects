@@ -210,3 +210,24 @@ def test_model_info(released_model):
     assert info["features"] == list(FEATURE_NAMES)
     assert info["evaluation"]["data"] == "synthetic"
     assert info["version"].startswith("additive-1.0.0-")
+
+
+@pytest.mark.regression
+def test_reasons_of_a_short_session_state_what_was_measured(released_model):
+    """The model takes rates over five minutes or more. A person reads the real ones."""
+    totals = session(
+        observed_seconds=120,
+        camera_seconds=120,
+        low_light_seconds=6,
+        multiple_faces_seconds=44,
+        microphone_seconds=120,
+        voice_seconds=48,
+        paste_count=2,
+    )
+    signal = build_signal(released_model, "a", ALL_SIGNALS, Session(**totals))
+    labels = {reason["feature"]: reason["label"] for reason in signal["reasons"]}
+    assert labels["voice_share"] == "Speech was heard for about 40% of the time"
+    assert "33% of the usable camera time" in labels["multiple_faces_share"]
+    assert labels["paste_per_min"].endswith("2 times in 2 minutes")
+    values = {reason["feature"]: reason["value"] for reason in signal["reasons"]}
+    assert values["voice_share"] == 0.16  # what the model used

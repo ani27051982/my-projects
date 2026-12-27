@@ -35,11 +35,12 @@ describe('http', () => {
   });
 
   it('tells a refusal from a lost connection', async () => {
-    fakeServer({ 'GET /v1/a': refuse(409, 'CONFLICT', 'exam time is over'), 'GET /v1/b': offline, 'GET /v1/c': new Answer(502, 'x') });
+    fakeServer({ 'GET /v1/a': refuse(409, 'CONFLICT', 'exam time is over'), 'GET /v1/b': offline, 'GET /v1/c': new Answer(502, 'x'), 'GET /v1/d': new Answer(413) });
     const http = createHttp(auth([]));
     await expect(http('/v1/a')).rejects.toMatchObject({ status: 409, code: 'CONFLICT', message: 'exam time is over' });
     await expect(http('/v1/b')).rejects.toBeInstanceOf(NetworkError);
     await expect(http('/v1/c')).rejects.toMatchObject({ status: 502, code: 'UNKNOWN' });
+    await expect(http('/v1/d')).rejects.toMatchObject({ status: 413, message: expect.stringContaining('256 KB') });
     await expect(orNull(http('/v1/none'))).resolves.toBeNull();
     await expect(orNull(http('/v1/a'))).rejects.toBeInstanceOf(ApiError);
     expect(isTemporary(new ApiError(400, 'x', 'x'))).toBe(false);
@@ -92,7 +93,7 @@ describe('small helpers', () => {
     sessionStorage.setItem('northstar.drafts.a', '{broken');
     expect(draftStore('a').read()).toEqual({});
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('full'); });
-    expect(() => draftStore('a').write({ q: 'text' })).not.toThrow();
+    expect(() => draftStore('a').write({ q: { text: 'text', expected: [''], others: [] } })).not.toThrow();
   });
 
   it('needs a session', () => {

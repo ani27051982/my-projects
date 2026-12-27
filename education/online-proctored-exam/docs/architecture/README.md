@@ -14,6 +14,6 @@
 
 ## Original target design
 
-What the platform could grow into with live video, several clouds and GPU models. **Most of it is not built.** These pictures are rendered from the `.dot` files next to them. [Implementation status](implementation-status.md) says what is.
+What the platform could grow into with live video, several clouds and GPU models. **Most of it is not built.** These pictures were drawn from the `.dot` files next to them. The color key was added to the pictures afterwards, so it is missing when you draw one again. [Implementation status](implementation-status.md) says what is.
 
 [Deployment](target-hld-deployment.png) · [Service map](target-lld-service-map.png) · [Attempt sequence](target-lld-attempt-sequence.png) · [Data and AI pipeline](target-lld-data-ai-pipeline.png) · [MongoDB and Redis](target-lld-mongodb-redis-topology.png) · [System context](target-system-context.png) · [Domain model](target-domain-model.png) · [Trust boundaries](target-security-trust-boundaries.png)

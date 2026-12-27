@@ -27,7 +27,7 @@ More screens: [consent](docs/images/student-consent.png), [question editor](docs
 4. The **gateway** (Spring Cloud Gateway) is the only way in. It checks the token and gives each person, not each address, an allowance. When too much arrives, the exam service refuses lists first, then measurements, and answers last. Browsers wait and send again.
 5. The **exam service** (Java 21, Spring Boot 4.2) stores every change with its event in one MongoDB transaction. A leased relay sends the events to Kafka.
 6. The **risk worker** (Python, FastAPI) scores the running totals with a **neural additive model**, trained in PyTorch and served as NumPy tables. Each reason's share of the score is exact. Readings in poor light count zero.
-7. Above the threshold a case opens for a **reviewer**: score, reasons, what to keep in mind, a timeline, and search in the exam policies (BM25, or hybrid with Qdrant).
+7. Above the threshold a case opens for a **reviewer**: score, reasons, what to keep in mind, a timeline, and search in the exam policies (by words and by similar wording at once).
 8. The decision needs a written reason. The student can **appeal**, and a different reviewer settles it. Proctoring never changes a mark.
 
 ![Architecture](docs/architecture/hld.png)
@@ -68,12 +68,12 @@ The users are `student-1`, `student-2`, `instructor-1`, `reviewer-1` and `review
 
 | Part | Tests |
 |---|---|
-| Exam service, against real MongoDB and Kafka | 67 |
-| Gateway | 26 |
-| Python risk service, against real MongoDB and Kafka | 162 |
-| React app | 197 |
+| Exam service, against real MongoDB and Kafka | 76 |
+| Gateway | 27 |
+| Python risk service, against real MongoDB and Kafka | 164 |
+| React app | 218 |
 
-- **Coverage:** each of the four parts has a 99% gate on lines and on branches in CI. The badges above show the measured figures. The React count leaves out the entry file `main.tsx` and files that hold only types.
+- **Coverage:** each of the four parts has a 99% gate in CI, on lines and on branches. For Python the second one counts lines and branches together. The badges above show the measured figures. The React count leaves out the entry file `main.tsx` and files that hold only types.
 - **End to end:** [check_stack.py](infra/e2e/check_stack.py) goes through the whole story over the API, with demo users and again with Keycloak.
 - **Browser:** Playwright plays it in Chromium with a fake camera, from the question bank to the appeal, signs in through Keycloak as every role, and checks every page for accessibility ([e2e](frontend/e2e)).
 - **Load:** an exam day, an overload with three times the students, and 500 submissions in the same ten seconds. No answer was lost ([results](docs/architecture/deployment.md#load)).
@@ -85,8 +85,11 @@ The users are `student-1`, `student-2`, `instructor-1`, `reviewer-1` and `review
 make test                                 # the four suites
 make check                                # the running stack
 make load                                 # the three load tests
-make faults                               # restarts the stack with three MongoDB servers, then breaks things
+make faults                               # stops the stack, starts one with three MongoDB servers and breaks things
+make down                                 # stops either of them
 ```
+
+With the Keycloak stack, put `AUTH=1` in front: `AUTH=1 make check`, `AUTH=1 make load`.
 
 ## Not built, and why
 

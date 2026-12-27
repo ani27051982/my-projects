@@ -19,6 +19,7 @@ from ai_risk.features import (
     FEATURE_NAMES,
     FEATURES,
     MIN_OBSERVED_SECONDS,
+    MIN_RELIABLE_SECONDS,
     Session,
     data_quality,
     feature_matrix,
@@ -120,9 +121,12 @@ class AdditiveModel:
     def explain(self, totals: Arrays, active: Arrays) -> list[Reason]:
         values, mask = feature_matrix(totals, active)
         added = self.contributions(values, mask)
+        # The words are for people, who compare them with the timeline.
+        measured, _ = feature_matrix(totals, active, floor=MIN_RELIABLE_SECONDS)
+        minutes = float(totals["observed_seconds"]) / 60.0
         return [
-            Reason(feature.name, feature.describe(value), float(value), float(amount))
-            for feature, value, amount in zip(FEATURES, values, added, strict=True)
+            Reason(feature.name, feature.describe(real, minutes), float(value), float(amount))
+            for feature, value, real, amount in zip(FEATURES, values, measured, added, strict=True)
             if amount >= MIN_REASON
         ]
 

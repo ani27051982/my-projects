@@ -12,7 +12,7 @@ export function InstructorWorkspace() {
   if (view === 'new') return <ExamEditorPage key={id} copyOf={id} />;
   if (view === 'banks') return <BanksPage />;
   if (view === 'bank') return <BankEditorPage key={id} bankId={id} />;
-  if (view === 'marking' && id) return <MarkingPage examId={id} />;
+  if (view === 'marking' && id) return <MarkingPage key={id} examId={id} />;
   if (view === 'accommodations' && id) return <AccommodationsPage examId={id} />;
   return <ExamsPage />;
 }

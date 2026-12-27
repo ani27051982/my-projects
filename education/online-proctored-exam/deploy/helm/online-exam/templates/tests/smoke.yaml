@@ -5,6 +5,7 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: {{ .Release.Name }}-smoke
+  labels: {{- include "online-exam.labels" (dict "root" $ "component" "smoke") | nindent 4 }}
   annotations:
     helm.sh/hook: test
     helm.sh/hook-delete-policy: before-hook-creation

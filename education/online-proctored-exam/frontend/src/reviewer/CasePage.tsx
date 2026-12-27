@@ -39,7 +39,14 @@ export function CasePage({ caseId, draft, onDraft }: Props) {
       <PolicySearch initialQuery={policyQuery(item.risk)} />
       {item.outcome && <Decision item={item} />}
       <AppealPanel item={item} viewerId={identity.userId} onDecided={page.reload} />
-      {item.status === 'open' && (
+      {item.status === 'open' && item.attempt_status === 'in_progress' && (
+        <section className="card stack" aria-labelledby="running-title">
+          <h2 id="running-title">Your decision</h2>
+          <p>The student is still writing this exam. You can decide when it has been submitted, because there is one decision for the whole exam.</p>
+          <button type="button" className="button" disabled={page.loading} onClick={() => void page.reload()}>Look again</button>
+        </section>
+      )}
+      {item.status === 'open' && item.attempt_status !== 'in_progress' && (
         <DecisionForm caseId={caseId} draft={draft} onDraft={onDraft} onDecided={page.reload} />
       )}
     </>

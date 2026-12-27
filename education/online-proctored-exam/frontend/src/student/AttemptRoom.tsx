@@ -64,7 +64,10 @@ export function AttemptRoom({ exam, initial, onSubmitted }: Props) {
               value={room.answers[question.id] ?? ''}
               error={room.saving.rejected[question.id]}
               disabled={locked}
+              others={room.saving.others[question.id]}
               onChange={room.answer}
+              onUse={room.useVersion}
+              onDiscard={room.discardVersion}
             />
           ))}
         </div>

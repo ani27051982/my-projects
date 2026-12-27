@@ -111,8 +111,11 @@ class ProctoringAndReviewTest extends IntegrationTest {
         assertThat(detail.at("/session/camera").asBoolean()).isTrue();
         assertThat(deleteAfter("proctor_windows", attemptId)).as("an open case keeps its evidence").isNull();
         assertThat(code(get(studentView, "s1", "student"))).as("nothing to see during the exam").isEqualTo(404);
+        assertThat(detail.get("attempt_status").asString()).isEqualTo("in_progress");
+        assertThat(code(decide(caseId, "r1", "no_action"))).as("the rest of the exam could still show something").isEqualTo(409);
         post("/v1/attempts/" + attemptId + "/submit", "s1", "student", null);
         assertThat(code(appeal(attemptId))).as("nothing decided yet").isEqualTo(409);
+        assertThat(get("/v1/reviews/" + caseId, "r1", "reviewer").getBody().get("attempt_status").asString()).isEqualTo("submitted");
 
         assertThat(code(decide(caseId, "r1", "guilty"))).isEqualTo(400);
         assertThat(decide(caseId, "r1", "needs_follow_up").getBody().get("status").asString()).isEqualTo("decided");
@@ -134,7 +137,42 @@ class ProctoringAndReviewTest extends IntegrationTest {
         await().atMost(Duration.ofSeconds(30)).until(() ->
                 get("/v1/reviews/" + caseId, "r1", "reviewer").getBody().at("/risk/score").asDouble() == 0.97);
         assertThat(get("/v1/reviews?status=open", "r1", "reviewer").getBody()).as("a settled case stays settled").isEmpty();
+        assertThat(deleteAfter("risk_assessments", attemptId)).as("a late signal of a settled case is deleted in time too").isNotNull();
         assertThat(event("review.case.opened.v1", caseId, sent -> true).at("/payload/source").asString()).isEqualTo("risk_model");
+    }
+
+    @Test
+    void theSameScoreOpensTheCaseOnceTheModelAsksForAPerson() {
+        String attemptId = start(publishedExam(1), "s1");
+        signal(attemptId, 0.97, false);
+        await().atMost(Duration.ofSeconds(30)).until(() -> mongo.findById(attemptId, Document.class, "risk_assessments") != null);
+        signal(attemptId, 0.97, true);
+        String caseId = waitForCase(attemptId, 0.97);
+        signal(attemptId, 0.99, false);
+        signal(attemptId, 0.98, true);
+        assertThat(waitForCase(attemptId, 0.98)).as("an early signal that comes late changes nothing").isEqualTo(caseId);
+    }
+
+    @Test
+    void aSignalSwitchedOffDuringTheExamCountsAtOnce() {
+        String examId = publishedExam(1);
+        String attemptId = start(examId, "s1");
+        String accommodation = "/v1/exams/" + examId + "/accommodations/s1";
+        consent(attemptId, NOTICE, true);
+        assertThat(window(attemptId, 1, Map.of("gaze_away_seconds", 4)).getBody().get("active_signals")).hasSize(4);
+
+        put(accommodation, "teacher", "instructor", Map.of("extra_time_percent", 0, "disabled_signals", List.of("camera")));
+        clock.advance(Duration.ofSeconds(30));
+        assertThat(window(attemptId, 2, Map.of("gaze_away_seconds", 9)).getBody().get("active_signals"))
+                .as("the browser stops the camera").hasToString("[\"browser\",\"microphone\",\"keystrokes\"]");
+        JsonNode sent = event("proctor.features.v1", attemptId, value -> value.at("/payload/window_sequence").asInt() == 2).get("payload");
+        assertThat(sent.at("/session/gaze_away_seconds").asDouble()).isEqualTo(4);
+        assertThat(sent.get("active_signals")).hasSize(3);
+
+        put(accommodation, "teacher", "instructor", Map.of("extra_time_percent", 0, "disabled_signals", List.of()));
+        assertThat(get("/v1/attempts/" + attemptId + "/proctor", "s1", "student").getBody().get("active_signals"))
+                .as("nothing is switched on again without the student").hasSize(3);
+        assertThat(consent(attemptId, NOTICE, true).getBody().get("active_signals")).hasSize(4);
     }
 
     @Test

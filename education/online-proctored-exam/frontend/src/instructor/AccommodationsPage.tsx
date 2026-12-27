@@ -23,6 +23,10 @@ export function AccommodationsPage({ examId }: { examId: string }) {
         <p><a href="#/">All exams</a></p>
         <h1>Accommodations for {exam.title}</h1>
         <p className="lead">Record what the student gets. Don't write down why, and don't ask for it here.</p>
+        <p>
+          In an exam that is already running, extra time and a switched-off signal count at once. Time is never taken
+          away again there, and a signal is measured again only when the student agrees to it once more.
+        </p>
       </header>
       <AccommodationForm examId={examId} onSaved={page.reload} />
       <section className="card" aria-labelledby="list-title">

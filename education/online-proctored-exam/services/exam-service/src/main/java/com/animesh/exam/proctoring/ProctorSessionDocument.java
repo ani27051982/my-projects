@@ -35,16 +35,17 @@ public class ProctorSessionDocument {
 
     protected ProctorSessionDocument() { }
 
-    ProctorSessionDocument(AttemptDocument attempt, List<ProctorSignal> disabledSignals, Instant now, Instant deleteAfter) {
+    ProctorSessionDocument(AttemptDocument attempt, Instant now, Instant deleteAfter) {
         this.attemptId = attempt.getId();
         this.tenantId = attempt.getTenantId();
         this.examId = attempt.getExamId();
-        this.disabledSignals = List.copyOf(disabledSignals);
         this.createdAt = now;
         this.deleteAfter = deleteAfter;
     }
 
-    void consent(Consent consent, Instant now) {
+    /** The student chooses again, so what the accommodation switches off is taken as it is now. */
+    void consent(Consent consent, List<ProctorSignal> disabledSignals, Instant now) {
+        this.disabledSignals = List.copyOf(disabledSignals);
         this.noticeVersion = consent.noticeVersion();
         this.camera = consent.camera();
         this.microphone = consent.microphone();
@@ -54,6 +55,14 @@ public class ProctorSessionDocument {
     }
 
     void withdraw() { this.withdrawn = true; }
+
+    /** Only ever switches off: nothing is measured again until the student has chosen again. */
+    void switchOff(List<ProctorSignal> signals) {
+        Set<ProctorSignal> off = EnumSet.noneOf(ProctorSignal.class);
+        off.addAll(disabledSignals);
+        off.addAll(signals);
+        this.disabledSignals = List.copyOf(off);
+    }
 
     public Set<ProctorSignal> activeSignals() {
         Set<ProctorSignal> active = EnumSet.of(ProctorSignal.BROWSER);
@@ -67,6 +76,7 @@ public class ProctorSessionDocument {
 
     double total(String field) { return totals.getOrDefault(field, 0.0); }
 
+    List<ProctorSignal> getDisabledSignals() { return disabledSignals; }
     public String getAttemptId() { return attemptId; }
     public String getTenantId() { return tenantId; }
     public String getExamId() { return examId; }

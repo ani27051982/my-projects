@@ -3,10 +3,11 @@ import { orNull, type Http } from './http';
 import type {
   Accommodation, AppealOutcome, Attempt, AttemptForMarking, CaseStatus, ConsentChoices, Exam, ExamSummary,
   NewExam, NewMark, NewQuestionBank, Outcome, PolicyPassage, ProctoringNotice, ProctorSession, ProctorWindow, QuestionBank, QuestionBankSummary, Result, ReviewCase,
-  ReviewCaseDetail, StudentReview,
+  ReviewCaseDetail, Signal, StudentReview,
 } from './types';
 
 const id = encodeURIComponent;
+export const ATTEMPTS_PER_PAGE = 500;
 
 /** One function per route of the exam API. */
 export function createExamApi(http: Http) {
@@ -15,7 +16,9 @@ export function createExamApi(http: Http) {
     getExam: (examId: string) => http<Exam>(`/v1/exams/${id(examId)}`),
     createExam: (exam: NewExam) => http<Exam>('/v1/exams', { method: 'POST', body: exam }),
     publishExam: (examId: string) => http<Exam>(`/v1/exams/${id(examId)}/publish`, { method: 'POST' }),
-    listAttempts: (examId: string) => http<AttemptForMarking[]>(`/v1/exams/${id(examId)}/attempts`),
+    /** One page of up to ATTEMPTS_PER_PAGE, newest first. `after` is the last attempt of the page before. */
+    listAttempts: (examId: string, after?: string) =>
+      http<AttemptForMarking[]>(`/v1/exams/${id(examId)}/attempts${after ? `?after=${id(after)}` : ''}`),
     saveMark: (attemptId: string, mark: NewMark) =>
       http<Result>(`/v1/attempts/${id(attemptId)}/marks`, { method: 'PUT', body: mark }),
     listAccommodations: (examId: string) => http<Accommodation[]>(`/v1/exams/${id(examId)}/accommodations`),
@@ -56,8 +59,9 @@ export function createExamApi(http: Http) {
       }),
     withdrawConsent: (attemptId: string) =>
       http<ProctorSession>(`/v1/attempts/${id(attemptId)}/proctor/consent`, { method: 'DELETE' }),
+    /** Answers with what may still be measured. */
     sendWindow: (attemptId: string, measured: ProctorWindow) =>
-      http<unknown>(`/v1/attempts/${id(attemptId)}/proctor/windows`, { method: 'POST', body: measured }),
+      http<{ active_signals: Signal[] } | undefined>(`/v1/attempts/${id(attemptId)}/proctor/windows`, { method: 'POST', body: measured }),
 
     listCases: (status?: CaseStatus) => http<ReviewCase[]>(`/v1/reviews${status ? `?status=${status}` : ''}`),
     openCase: (attemptId: string) =>

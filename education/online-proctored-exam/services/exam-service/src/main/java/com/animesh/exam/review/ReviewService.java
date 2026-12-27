@@ -52,7 +52,10 @@ public class ReviewService {
         this.clock = clock;
     }
 
-    /** Keeps the strongest signal of an attempt and opens one case when the model asks for a person. */
+    /**
+     * Keeps the strongest signal of an attempt and opens one case when the model asks for a person. The model
+     * doesn't ask in the first two minutes, so a signal that asks counts for more than any that doesn't.
+     */
     @Transactional
     public void applySignal(String tenantId, RiskSignal signal) {
         if (attempts.findById(signal.attemptId(), tenantId).isEmpty()) {
@@ -60,10 +63,10 @@ public class ReviewService {
             return;
         }
         RiskAssessmentDocument known = mongo.findById(signal.attemptId(), RiskAssessmentDocument.class);
-        if (known != null && known.getSignal().score() >= signal.score()) return;
+        if (known != null && !isStronger(signal, known.getSignal())) return;
 
         Optional<ReviewCaseDocument> existing = findByAttempt(signal.attemptId(), tenantId);
-        boolean held = existing.filter(review -> !isSettled(review)).isPresent() || signal.requiresHumanReview();
+        boolean held = existing.map(review -> !isSettled(review)).orElse(signal.requiresHumanReview());
         mongo.save(new RiskAssessmentDocument(tenantId, signal, held ? null : proctoring.deleteAfter(clock.instant())));
         if (existing.isPresent()) {
             mongo.updateFirst(Query.query(Criteria.where("id").is(existing.get().getId()).and("status").is(ReviewStatus.OPEN)),
@@ -93,6 +96,12 @@ public class ReviewService {
                 .orElseThrow(() -> new NotFound("review case"));
     }
 
+    /** A case can be opened while its exam is still running. */
+    public AttemptStatus attemptStatus(ReviewCaseDocument review) {
+        return attempts.findById(review.getAttemptId(), review.getTenantId())
+                .orElseThrow(() -> new NotFound("attempt")).getStatus();
+    }
+
     public Optional<RiskSignal> findRisk(String attemptId, String tenantId) {
         return Optional.ofNullable(mongo.findById(attemptId, RiskAssessmentDocument.class))
                 .filter(assessment -> assessment.getTenantId().equals(tenantId))
@@ -103,6 +112,10 @@ public class ReviewService {
     public ReviewCaseDocument decide(String caseId, String tenantId, String reviewerId, String outcome, String reason) {
         ReviewCaseDocument review = get(caseId, tenantId);
         if (review.getStatus() != ReviewStatus.OPEN) throw new Conflict("review case has already been decided");
+        // There is one decision for the whole attempt, so nothing may still be measured after it.
+        if (attemptStatus(review) == AttemptStatus.IN_PROGRESS) {
+            throw new Conflict("the exam is still running; decide when it has been submitted");
+        }
         ReviewCaseDocument decided = change(review, new Update().set("status", ReviewStatus.DECIDED)
                 .set("reviewerId", reviewerId).set("outcome", outcome).set("reason", reason)
                 .set("decidedAt", clock.instant()));
@@ -184,6 +197,11 @@ public class ReviewService {
     private void setRiskDeleteAfter(String attemptId, Instant deleteAfter) {
         Update update = deleteAfter == null ? new Update().unset("deleteAfter") : new Update().set("deleteAfter", deleteAfter);
         mongo.updateFirst(Query.query(Criteria.where("attemptId").is(attemptId)), update, RiskAssessmentDocument.class);
+    }
+
+    private static boolean isStronger(RiskSignal signal, RiskSignal known) {
+        if (signal.requiresHumanReview() != known.requiresHumanReview()) return signal.requiresHumanReview();
+        return signal.score() > known.score();
     }
 
     private static boolean isSettled(ReviewCaseDocument review) {

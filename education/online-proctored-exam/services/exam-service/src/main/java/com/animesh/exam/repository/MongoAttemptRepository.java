@@ -19,7 +19,6 @@ import org.springframework.stereotype.Repository;
 
 @Repository
 public class MongoAttemptRepository implements AttemptRepository {
-    private static final int LIST_LIMIT = 500;
     private final MongoTemplate mongo;
 
     public MongoAttemptRepository(MongoTemplate mongo) { this.mongo = mongo; }
@@ -43,12 +42,17 @@ public class MongoAttemptRepository implements AttemptRepository {
     }
 
     @Override
-    public List<AttemptDocument> findByExam(String examId, String tenantId) {
-        return newest(Criteria.where("tenantId").is(tenantId).and("examId").is(examId));
+    public List<AttemptDocument> findByExam(String examId, String tenantId, AttemptDocument after) {
+        Criteria criteria = Criteria.where("tenantId").is(tenantId).and("examId").is(examId);
+        if (after != null) {
+            criteria.orOperator(Criteria.where("createdAt").lt(after.getCreatedAt()),
+                    Criteria.where("createdAt").is(after.getCreatedAt()).and("id").lt(after.getId()));
+        }
+        return newest(criteria);
     }
 
     private List<AttemptDocument> newest(Criteria criteria) {
-        return mongo.find(Query.query(criteria).with(Sort.by(Sort.Direction.DESC, "createdAt")).limit(LIST_LIMIT),
+        return mongo.find(Query.query(criteria).with(Sort.by(Sort.Direction.DESC, "createdAt", "id")).limit(LIST_LIMIT),
                 AttemptDocument.class);
     }
 
@@ -57,6 +61,13 @@ public class MongoAttemptRepository implements AttemptRepository {
         Query query = Query.query(Criteria.where("status").is(AttemptStatus.IN_PROGRESS)
                 .and("expiresAt").lt(deadline)).with(Sort.by(Sort.Direction.ASC, "expiresAt")).limit(limit);
         return mongo.find(query, AttemptDocument.class);
+    }
+
+    @Override
+    public void extendDeadline(String attemptId, String tenantId, Instant expiresAt) {
+        Query query = Query.query(Criteria.where("id").is(attemptId).and("tenantId").is(tenantId)
+                .and("status").is(AttemptStatus.IN_PROGRESS).and("expiresAt").lt(expiresAt));
+        mongo.updateFirst(query, new Update().set("expiresAt", expiresAt), AttemptDocument.class);
     }
 
     @Override

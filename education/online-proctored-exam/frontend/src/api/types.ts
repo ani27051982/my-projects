@@ -241,6 +241,8 @@ export interface RiskSignal {
 }
 
 export interface ReviewCaseDetail extends ReviewCase {
+  /** A case can't be decided while its attempt is in progress. */
+  attempt_status: Attempt['status'];
   risk: RiskSignal | null;
   session: ProctorSession | null;
   timeline: ProctorWindow[];

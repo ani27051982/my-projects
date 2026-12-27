@@ -23,12 +23,16 @@ check:
 	python3 infra/e2e/check_stack.py
 down:
 	docker compose down
+	docker compose -p proctored-exam-faults down -v
 logs:
 	docker compose logs -f --tail=100
 load:
 	python3 infra/load/run_load.py
+# A project of its own, because the database of the normal stack has one member for good. Its data stays.
 faults: export COMPOSE_FILE = docker-compose.yml:docker-compose.faults.yml
+faults: export COMPOSE_PROJECT_NAME = proctored-exam-faults
 faults:
-	docker compose down
+	docker compose -p proctored-exam-local down
+	docker compose down -v
 	docker compose up --build -d --wait
 	python3 infra/faults/run_faults.py

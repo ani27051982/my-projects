@@ -63,12 +63,10 @@ public class ProctoringController {
 
     @PostMapping("/attempts/{attemptId}/proctor/windows")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    public void receive(Caller caller, @PathVariable String attemptId, @Valid @RequestBody WindowRequest request) {
+    public WindowTaken receive(Caller caller, @PathVariable String attemptId, @Valid @RequestBody WindowRequest request) {
         caller.requireStudent();
-        retry.execute(() -> {
-            proctoring.receive(attemptId, caller, request.sequence(), request.startedAt(), request.measurements());
-            return null;
-        });
+        return new WindowTaken(List.copyOf(retry.execute(() ->
+                proctoring.receive(attemptId, caller, request.sequence(), request.startedAt(), request.measurements()))));
     }
 
     /** No default for a missing choice: silence is not consent. */
@@ -77,6 +75,9 @@ public class ProctoringController {
 
     public record WindowRequest(@NotNull @Min(1) @Max(100_000) Integer sequence, @NotNull Instant startedAt,
             @JsonUnwrapped @NotNull Measurements measurements) { }
+
+    /** What may still be measured, so that the browser stops a sensor that was switched off meanwhile. */
+    public record WindowTaken(List<ProctorSignal> activeSignals) { }
 
     public record SessionResponse(String attemptId, String noticeVersion, boolean camera, boolean microphone,
             boolean keystrokes, boolean withdrawn, List<ProctorSignal> activeSignals, int windowsReceived, Instant consentedAt) {

@@ -126,8 +126,13 @@ def test_impossible_totals_are_refused(changes):
 
 def test_descriptions_state_the_amount():
     by_name = {feature.name: feature for feature in FEATURES}
-    assert by_name["gaze_away_share"].describe(0.344) == (
+    assert by_name["gaze_away_share"].describe(0.344, 20) == (
         "Looked away from the screen for about 34% of the usable camera time"
     )
-    assert "5.0 times every 10 minutes" in by_name["focus_loss_per_min"].describe(0.5)
-    assert "largest change 4.2" in by_name["typing_rhythm_shift"].describe(4.2)
+    assert by_name["focus_loss_per_min"].describe(0.5, 20) == (
+        "Left the exam window 10 times in 20 minutes"
+    )
+    assert by_name["paste_per_min"].describe(1 / 1.25, 1.25) == (
+        "Pasted text into answers 1 time in 1 minute"
+    )
+    assert "largest change 4.2" in by_name["typing_rhythm_shift"].describe(4.2, 20)

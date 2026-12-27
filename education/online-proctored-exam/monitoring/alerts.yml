@@ -87,8 +87,8 @@ groups:
         annotations:
           summary: "{{ $value }} events were never sent to Kafka"
           description: >-
-            They failed 12 times and are kept with status FAILED in the outbox_events collection. Fix the cause in
-            last_error, then set the status back to PENDING.
+            Kafka refused them 12 times, and they are kept with status FAILED in the outbox_events collection. Fix
+            the cause in last_error, then set the status back to PENDING and attempts to 0.
   - name: proctoring
     rules:
       - record: exam:dead_letters:total

@@ -39,7 +39,7 @@ public class AttemptDocument {
 
     protected AttemptDocument() { }
 
-    /** Starts an attempt. The deadline is fixed here, on the server, from the duration and any extra time. */
+    /** Starts an attempt. The deadline is set here, on the server. Only extra time given later can move it. */
     public AttemptDocument(String id, ExamDocument exam, String studentId, String idempotencyKey,
             int attemptNumber, int extraTimePercent, List<PaperItem> paper, Instant createdAt) {
         this.id = id;
@@ -53,11 +53,11 @@ public class AttemptDocument {
         this.status = AttemptStatus.IN_PROGRESS;
         this.createdAt = createdAt;
         this.updatedAt = createdAt;
-        this.expiresAt = createdAt.plus(timeAllowed(exam.getDurationMinutes(), extraTimePercent));
+        this.expiresAt = deadline(exam, createdAt, extraTimePercent);
     }
 
-    private static Duration timeAllowed(int minutes, int extraTimePercent) {
-        return Duration.ofSeconds(minutes * 60L * (100 + extraTimePercent) / 100);
+    static Instant deadline(ExamDocument exam, Instant startedAt, int extraTimePercent) {
+        return startedAt.plus(Duration.ofSeconds(exam.getDurationMinutes() * 60L * (100 + extraTimePercent) / 100));
     }
 
     public boolean isOpenAt(Instant now) {

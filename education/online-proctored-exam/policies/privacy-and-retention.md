@@ -22,7 +22,8 @@ withdrawing consent never blocks the exam and is not a sign of a violation.
 ## How long data is kept
 
 Risk signals are deleted automatically after the retention period, which is 30 days unless the
-institution sets another. A review case is kept until the appeal period is over.
+institution sets another. An open review or appeal keeps the measurements and the signal behind it
+until it is settled, and the same time starts then. The review case itself, with the decision and its reasons, is not deleted automatically.
 
 ## Who can see it
 

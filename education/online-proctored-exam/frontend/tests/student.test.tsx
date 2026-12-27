@@ -175,7 +175,7 @@ describe('writing an exam', () => {
 
   it('comes back after a refresh with saved and unsaved text', async () => {
     const server = examServer(attemptWith({ sequence: 5, answers: { 'q-1': 'Red', 'q-2': 'Old' } }));
-    sessionStorage.setItem('northstar.drafts.a-1', JSON.stringify({ 'q-2': 'Old and new' }));
+    sessionStorage.setItem('northstar.drafts.a-1', JSON.stringify({ 'q-2': { text: 'Old and new', expected: ['Old'], others: [] } }));
     await enterRoom();
     expect(answerBox()).toHaveValue('Old and new');
     expect(screen.getByRole('radio', { name: 'Red' })).toBeChecked();
@@ -218,6 +218,77 @@ describe('writing an exam', () => {
     expect(server.sent(ANSWERS).map(({ body }) => body.sequence)).toEqual([1, 10]);
     expect(screen.getByRole('radio', { name: 'Red' })).toBeChecked();
     expect(answerBox()).toHaveValue('Typed here');
+  });
+
+  it('keeps an answer from another computer and offers the text typed here', async () => {
+    const server = examServer();
+    server.routes[ANSWERS] = ({ body }: Call) => (body.sequence <= server.attempt().sequence
+      ? refuse(409, 'CONFLICT', 'stale sequence')
+      : server.update({ sequence: body.sequence, answers: { ...server.attempt().answers, [body.question_id]: body.answer } }));
+    await enterRoom();
+    server.update({ sequence: 3, answers: { 'q-2': 'The whole answer' } });
+    fireEvent.change(answerBox(), { target: { value: 'Half a sen' } });
+    await waitFor(() => expect(answerBox()).toHaveValue('The whole answer'));
+    expect(screen.getByText('One answer has two versions')).toBeInTheDocument();
+    expect(screen.getByText('Half a sen')).toBeInTheDocument();
+    expect(server.attempt().answers).toEqual({ 'q-2': 'The whole answer' });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Submit exam' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Submit now' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('has two versions, so nothing was submitted');
+    await userEvent.click(screen.getByRole('button', { name: 'Keep working' }));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Use this version' }));
+    expect(answerBox()).toHaveValue('Half a sen');
+    await waitFor(() => expect(server.attempt().answers).toEqual({ 'q-2': 'Half a sen' }));
+    expect(screen.getByText('The whole answer')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Drop this version' }));
+    expect(screen.queryByText('The whole answer')).toBeNull();
+    expect(server.sent(SUBMIT)).toHaveLength(0);
+  });
+
+  it.each(['at zero, with extra time', 'after a refused submit'])('goes on with an answer from another computer that is read %s', async (when) => {
+    const server = examServer(attemptWith({ server_time: when.startsWith('at zero') ? '2026-12-22T10:29:58Z' : '2026-12-22T10:00:00Z' }), {
+      [SUBMIT]: refuse(409, 'CONFLICT', 'try later'),
+    });
+    server.routes[ANSWERS] = ({ body }: Call) => (body.sequence <= server.attempt().sequence
+      ? refuse(409, 'CONFLICT', 'stale sequence')
+      : server.update({ sequence: body.sequence, answers: { ...server.attempt().answers, [body.question_id]: body.answer } }));
+    await enterRoom();
+    server.update({ sequence: 3, answers: { 'q-2': 'Theirs' }, expires_at: '2026-12-22T10:45:00Z' });
+    if (when.startsWith('at zero')) await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    else {
+      await userEvent.click(screen.getByRole('button', { name: 'Submit exam' }));
+      await userEvent.click(screen.getByRole('button', { name: 'Submit now' }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Keep working' }));
+    }
+    await waitFor(() => expect(answerBox()).toHaveValue('Theirs'));
+    fireEvent.change(answerBox(), { target: { value: 'Theirs and more' } });
+    await waitFor(() => expect(server.attempt().answers).toEqual({ 'q-2': 'Theirs and more' }));
+    expect(screen.queryByText('One answer has two versions')).toBeNull();
+  });
+
+  it('shows a kept version that was an empty answer', async () => {
+    sessionStorage.setItem('northstar.drafts.a-1', JSON.stringify({ 'q-2': { text: '', expected: ['Old'], others: [] } }));
+    examServer(attemptWith({ sequence: 2, answers: { 'q-2': 'New' } }));
+    await enterRoom();
+    expect(answerBox()).toHaveValue('New');
+    expect(await screen.findByText('No answer')).toBeInTheDocument();
+  });
+
+  it('takes no older text from an answer that arrives late', async () => {
+    let late: (attempt: object) => void = () => undefined;
+    const server = examServer(attemptWith({ sequence: 1, answers: { 'q-2': 'Old' } }));
+    await enterRoom();
+    server.routes[ATTEMPT] = () => new Promise((resolve) => { late = resolve; });
+    fireEvent(document, new Event('visibilitychange'));
+    await waitFor(() => expect(server.sent(ATTEMPT)).toHaveLength(1));
+    const old = server.attempt();
+    fireEvent.change(answerBox(), { target: { value: 'New' } });
+    await waitFor(() => expect(screen.getByText(/^Saved at/)).toBeInTheDocument());
+    await act(async () => late(old));
+    await act(async () => undefined);
+    expect(answerBox()).toHaveValue('New');
   });
 
   it('stays usable when the attempt cannot be read again, and lets the page close with nothing unsaved', async () => {
@@ -363,6 +434,17 @@ describe('the timer', () => {
     server.routes[SUBMIT] = () => server.attempt();
     await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
     expect(await screen.findByRole('heading', { name: 'Result' })).toBeInTheDocument();
+  });
+
+  it('goes on at zero when the instructor gave extra time meanwhile', async () => {
+    const server = examServer(attemptWith({ server_time: '2026-12-22T10:29:58Z' }));
+    await enterRoom();
+    server.update({ expires_at: '2026-12-22T10:45:00Z', server_time: '2026-12-22T10:30:00Z' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    await waitFor(() => expect(screen.getByRole('timer')).toHaveTextContent('14:5'));
+    expect(screen.queryByText(/Time is over/)).toBeNull();
+    expect(answerBox()).not.toHaveAttribute('readonly');
+    expect(server.sent(SUBMIT)).toHaveLength(0);
   });
 
   it('says when the last change was lost because time ran out offline', async () => {

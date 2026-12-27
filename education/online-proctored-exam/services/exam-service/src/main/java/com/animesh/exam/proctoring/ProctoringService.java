@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
@@ -71,8 +72,8 @@ public class ProctoringService {
         if (!attempt.isOpenAt(now)) throw new Conflict("the attempt is over");
         requireProctored(attempt);
         ProctorSessionDocument session = findSession(attemptId, student.tenantId())
-                .orElseGet(() -> new ProctorSessionDocument(attempt, disabledSignals(attempt), now, deleteAfter(now)));
-        session.consent(consent, now);
+                .orElseGet(() -> new ProctorSessionDocument(attempt, now, deleteAfter(now)));
+        session.consent(consent, disabledSignals(attempt), now);
         return mongo.save(session);
     }
 
@@ -83,25 +84,33 @@ public class ProctoringService {
         return mongo.save(session);
     }
 
+    /** With what an accommodation has switched off since the student chose. */
     public ProctorSessionDocument session(String attemptId, Caller student) {
-        attempts.get(attemptId, student.tenantId(), student.userId());
-        return findSession(attemptId, student.tenantId()).orElseThrow(() -> new NotFound("proctoring session"));
+        AttemptDocument attempt = attempts.get(attemptId, student.tenantId(), student.userId());
+        ProctorSessionDocument session = findSession(attemptId, student.tenantId())
+                .orElseThrow(() -> new NotFound("proctoring session"));
+        session.switchOff(disabledSignals(attempt));
+        return session;
     }
 
+    /** Returns the signals that may still be measured. */
     @Transactional
-    public void receive(String attemptId, Caller student, int sequence, Instant startedAt, Measurements sent) {
+    public Set<ProctorSignal> receive(String attemptId, Caller student, int sequence, Instant startedAt, Measurements sent) {
         sent.validate();
         AttemptDocument attempt = attempts.get(attemptId, student.tenantId(), student.userId());
         ProctorSessionDocument session = session(attemptId, student);
         Instant now = clock.instant();
         requireStillAccepted(attempt, now);
-        if (mongo.findById(ProctorWindowDocument.idFor(attemptId, sequence), ProctorWindowDocument.class) != null) return;
+        if (mongo.findById(ProctorWindowDocument.idFor(attemptId, sequence), ProctorWindowDocument.class) != null) {
+            return session.activeSignals();
+        }
         requirePlausible(session, sent, now);
 
         Measurements kept = sent.keepOnly(session.activeSignals());
         mongo.insert(new ProctorWindowDocument(session, sequence, startedAt, kept));
-        ProctorSessionDocument updated = addToTotals(attemptId, kept);
+        ProctorSessionDocument updated = addToTotals(session, kept);
         outbox.enqueue("proctor.features.v1", attemptId, student.tenantId(), features(updated, sequence));
+        return updated.activeSignals();
     }
 
     public Optional<ProctorSessionDocument> findSession(String attemptId, String tenantId) {
@@ -150,13 +159,13 @@ public class ProctoringService {
         }
     }
 
-    private ProctorSessionDocument addToTotals(String attemptId, Measurements kept) {
-        Update update = new Update().inc("windowsReceived", 1)
+    private ProctorSessionDocument addToTotals(ProctorSessionDocument session, Measurements kept) {
+        Update update = new Update().inc("windowsReceived", 1).set("disabledSignals", session.getDisabledSignals())
                 .inc("totals.observed_seconds", kept.durationSeconds())
                 .max("totals.typing_rhythm_shift", kept.typingRhythmShift());
         Measurements.COUNTS.forEach(count -> update.inc("totals." + count.field(), count.value().applyAsDouble(kept)));
         Measurements.SECONDS.forEach(sum -> update.inc("totals." + sum.field(), sum.value().applyAsDouble(kept)));
-        return mongo.findAndModify(Query.query(Criteria.where("attemptId").is(attemptId)), update,
+        return mongo.findAndModify(Query.query(Criteria.where("attemptId").is(session.getAttemptId())), update,
                 FindAndModifyOptions.options().returnNew(true), ProctorSessionDocument.class);
     }
 

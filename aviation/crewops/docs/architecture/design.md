@@ -62,7 +62,7 @@ Python runs the whole live prediction path, not only training: it ingests the fe
 | 6 | recovery-solver | Python | Builds and solves the recovery model with OR-Tools CP-SAT; compiles duty rules into constraints | OR-Tools’ Python API is its most complete one |
 | 7 | briefing-service | Python | Writes shift briefings and crew messages with the LLM, checks every number against its source | Same LLM client and validators as the NOTAM service |
 | 8 | ml-pipeline | Python | Trains, tunes, backtests and calibrates the models; registers them in MLflow | PyTorch, Ray and MLflow |
-| 9 | orchestrator | Python | Airflow DAGs for ingest, nightly backtests, retraining and drift checks | Airflow pipelines are written in Python |
+| 9 | orchestrator | Python | Airflow DAGs for the nightly retrain with backtest and gate, data quality and the daily NOTAM evaluation | Airflow pipelines are written in Python |
 | 10 | crew-ops-api | Java | Console API, scenarios, approvals, separation of duties, audit, live updates | Spring Security, transactions and a typed audit trail |
 | 11 | roster-service | Java | The sandbox roster, version checks and the independent legality guard | Strict types and transactions where a mistake changes someone’s working day |
 | 12 | notification-service | Java | Crew messages, acknowledgements, retries through an outbox | Reliable delivery with Spring Kafka and the transactional outbox |
@@ -88,7 +88,7 @@ Services hand work to each other through Kafka, so any service can restart witho
 | `wx.observation.v1` | ICAO code | ingest-service | graph-builder, briefing-service | Decoded METAR and TAF fields |
 | `notam.raw.v1` | station | ingest-service | notam-service | Original NOTAM text |
 | `notam.parsed.v1` | NOTAM id | notam-service | briefing-service (graph-builder planned) | Validated restriction |
-| `network.snapshot.v1` | run id | graph-builder | delay-forecaster | Lake path of the snapshot |
+| `network.snapshot.v1` | run id | graph-builder | delay-forecaster | Lake path of the snapshot (a folder, or `s3://`, `abfs://`, `gs://`) |
 | `delay.forecast.v1` | run id | delay-forecaster | risk-engine | p10, p50, p90 per leg and horizon |
 | `risk.items.v1` | run id | risk-engine | crew-ops-api, briefing-service, notification-service | Crews above the threshold |
 | `recovery.requested.v1` | cluster id | crew-ops-api | recovery-solver | Risk cluster and deadline |
@@ -113,7 +113,7 @@ Each store holds one kind of data, and no two services write the same table.
 | MongoDB 8 | `notams`, `briefings`, `llm_calls`, `crew_messages` | notam-service, briefing-service, notification-service | Each NOTAM arrives in a different shape; briefings are versioned documents with their sources |
 | Redis | Risk board, duty totals, parsed NOTAMs, idempotency keys, solve locks | See the cache strategy | Sub-millisecond reads for data read many times per cycle |
 | Kafka | The topics above, kept 7 days; `roster.changed.v1` for good | All services | Replayable hand-offs |
-| Object storage | Raw BTS and METAR files, curated Parquet, graph snapshots, MLflow models, backtest reports | ingest-service, graph-builder, ml-pipeline | Cheap, versioned history for training and replays |
+| Object storage | Graph snapshots, MLflow models, backtest reports (raw and curated feed files are planned; nothing writes them yet) | graph-builder, ml-pipeline | Cheap, versioned history for training and replays |
 
 MongoDB is the easiest piece to remove: the four collections become JSONB tables in PostgreSQL, and only the two LLM services and the notification service change.
 
@@ -136,7 +136,7 @@ The cache serves reads that repeat inside one 15-minute cycle. It never holds th
 | Compiled duty rules | In-process | roster-service (Caffeine), risk-engine and recovery-solver | The same services | roster-service reads the active version for every check; the Python services keep `rules/part117.json` until a restart |
 | Gateway rate-limit buckets | Token bucket per user and route | api-gateway | api-gateway | Refilled all the time; if Redis is down, requests pass and a metric counts them |
 
-Stampedes are avoided with one rebuild per key behind a short lock, and every TTL gets up to 10% random jitter. If Redis is down, the risk board stays on the last run, marked stale, and the gateway stops limiting callers; CircuitBreakerOpen, RiskBoardStale and RateLimitFailOpen report it. New plans also wait for Redis, because the solver reads the forecast from there: without it the solver answers “no plan” with the reason `NO_FORECAST`, never a plan for another day.
+Stampedes are avoided with one rebuild per key behind a short lock, and the TTLs of the risk board, the stored forecast and the duty totals get up to 10% random jitter. If Redis is down, the console shows an empty risk board marked stale until Redis is back, and the gateway stops limiting callers; CircuitBreakerOpen, RiskBoardStale and RateLimitFailOpen report it. New plans also wait for Redis, because the solver reads the forecast from there: without it the solver answers “no plan” with the reason `NO_FORECAST`, never a plan for another day.
 
 Fig. 4 · Cache strategy
 
@@ -206,7 +206,7 @@ AWS is the recommended cloud, and the same Helm chart also runs on Azure and Goo
 | PostgreSQL 17 | Amazon RDS for PostgreSQL, Multi-AZ in prod | Azure Database for PostgreSQL Flexible Server | Cloud SQL for PostgreSQL |
 | MongoDB 8 | MongoDB Atlas on AWS | MongoDB Atlas on Azure | MongoDB Atlas on Google Cloud |
 | Redis | Amazon ElastiCache (Valkey or Redis OSS) | Azure Managed Redis | Memorystore for Redis |
-| Kafka | Amazon MSK with IAM auth | Azure Event Hubs (Kafka endpoint) | Managed Service for Apache Kafka |
+| Kafka | Amazon MSK with IAM auth | Azure Event Hubs Premium (Kafka endpoint) | Managed Service for Apache Kafka |
 | Object storage | Amazon S3 | Azure Blob Storage | Cloud Storage |
 | Images | Amazon ECR, scan on push | Azure Container Registry | Artifact Registry |
 | Secrets | Secrets Manager with External Secrets Operator | Key Vault with the Secrets Store CSI driver | Secret Manager with External Secrets Operator |
@@ -219,7 +219,7 @@ AWS is the recommended cloud, and the same Helm chart also runs on Azure and Goo
 
 **Why MongoDB Atlas rather than each cloud’s own MongoDB-compatible service:** Amazon DocumentDB, Azure Cosmos DB for MongoDB and Firestore’s MongoDB compatibility each implement part of the MongoDB API, so tests that pass on MongoDB 8 locally could fail in the cloud. Atlas runs the same MongoDB on all three clouds.
 
-**Environments:** `dev` uses one zone, no high availability and zero GPU nodes; `prod` uses three zones, Multi-AZ PostgreSQL, a three-node Atlas cluster and one GPU node. The README will give a step-by-step guide per cloud and the main cost drivers, as Corridor Router’s does.
+**Environments:** `dev` uses one zone, no high availability and zero GPU nodes; `prod` uses three zones, Multi-AZ PostgreSQL, a three-node Atlas cluster and one GPU node. [AWS](../cloud-aws.md), [Azure](../cloud-azure.md) and [Google Cloud](../cloud-gcp.md) each have a step-by-step guide with the main cost drivers.
 
 Fig. 7 · CrewOps on AWS
 
@@ -235,7 +235,7 @@ Every service ships as one small, non-root image, and one Helm chart deploys the
 | --- | --- | --- |
 | Java services (4) | Multi-stage: Maven 3.9 on Eclipse Temurin 25 JDK, then Temurin 25 JRE | Spring Boot layered jar; runs as user 10001; optional AOT cache for faster start, kept only if a test shows it helps |
 | Python services (7 long-running) | Multi-stage: `python:3.13-slim`; one image for every Python service, versions pinned in `pyproject.toml`, installed with pip | CPU PyTorch wheel for forecaster and graph-builder; runs as user 10001; read-only root file system |
-| ml-pipeline | `python:3.13-slim` for CPU runs; a CUDA variant (Dockerfile.gpu) with the same pinned versions | A Compose job and a Kubernetes CronJob; Ray Tune runs inside it |
+| ml-pipeline | The Python services' image | A Compose job and a Kubernetes CronJob; Ray Tune runs inside it. Dockerfile.gpu has the CUDA build of PyTorch, but no code uses a GPU yet |
 | vllm-server | The official `vllm/vllm-openai` image, version pinned | Only on the GPU pool |
 | ops-console | Node 22 build, then an unprivileged nginx image serving static files | Config injected at start |
 
@@ -256,7 +256,8 @@ All images get an SBOM from Syft and a Grype scan in CI, and the build fails on 
 | Availability | 2 or more replicas for every live service, PodDisruptionBudgets, topology spread across zones |
 | Probes | Spring Boot liveness and readiness groups; FastAPI `/health/live` and `/health/ready`, ready only once models and rules are loaded |
 | Security | Pod Security Standard `restricted`, default-deny NetworkPolicies with only the listed flows allowed, no service-account token unless needed |
-| Secrets | External Secrets Operator or the Key Vault CSI driver; nothing secret in values files |
+| Secrets | External Secrets Operator or the Key Vault CSI driver; nothing secret in values files. CI compares the names with Terraform’s |
+| First install | A setup Job after install and upgrade makes the network tables and, on MSK, the Kafka topics; the roster is loaded by hand (`crewops roster seed`) |
 | Batch | Airflow with the KubernetesExecutor; nightly training as a CronJob, with Ray Tune inside the job |
 | Releases | Rolling updates with `maxUnavailable: 0`; model changes go through MLflow aliases, not image tags |
 | Local check | CI installs the chart in kind with `values-kind.yaml` and replays a short disruption through it |
@@ -329,10 +330,10 @@ aviation/crewops/
 - **Does:** replays BTS months as a live feed at a chosen speed, polls METAR and TAF, splits NOTAM text, and lands every raw file in the lake.
 - **API:** `POST /replay {seed, day, speed, start, storm_hub}`, `GET /replay/status`, `POST /replay/stop`.
 - **Events out:** `flight.status.v1`, `wx.observation.v1`, `notam.raw.v1`.
-- **Data:** writes `flight_leg` and `flight_status` (partitioned by month; index on `(leg_id, observed_at DESC)`), and `raw/` and `curated/` Parquet in object storage.
+- **Data:** none of its own as built: it writes to Kafka only. `flight_leg` is filled by `crewops roster seed`; the tables `flight_status` (partitioned by month) and the `raw/` and `curated/` Parquet files are designed, and nothing writes them yet.
 - **Modules:** `bts_loader` (Polars, column types fixed), `metar_decoder`, `replay_clock`, `producer` (confluent-kafka, idempotent producer).
 - **Failures:** a bad row goes to a quarantine file with the reason; the weather API’s 429 triggers back-off within its 100 requests a minute; replay resumes from its last offset after a restart.
-- **Config:** `REPLAY_SPEED`, `AIRPORTS`, `KAFKA_BOOTSTRAP`, `LAKE_URI`.
+- **Config:** `KAFKA_BOOTSTRAP`, `METAR_URL`, `NOTAM_URL`, `AIRPORTS`, `POLL_EVERY_S`; the speed of a replay is in its request.
 - **Scaling:** one replica; there is no leader election, and a second one could run a replay of its own.
 - **Tests:** loader on a 1,000-row sample with known answers; replay ordering; contract tests on every event.
 - **As built:** METAR and NOTAM sources sit behind a rate limiter (100 calls a minute), retry with full jitter, a breaker and a bulkhead of 4; POST /replay plays a simulated day (port 8090). A leg is announced six hours before departure, the longest forecast horizon. An event the broker does not confirm is sent again before the next one.
@@ -368,11 +369,11 @@ aviation/crewops/
 - **Does:** loads the champion model and returns calibrated delay ranges for every leg in a snapshot.
 - **API:** `POST /forecast {legs}`, `GET /model` (version and alias).
 - **Events:** in `network.snapshot.v1`; out `delay.forecast.v1`.
-- **Data:** writes `delay_prediction` (partitioned by day; primary key `(run_id, leg_id, horizon)`), and `model_run`.
+- **Data:** none of its own as built: forecasts go to Kafka, and risk-engine keeps the one it scored in Redis for 2 hours. The tables `delay_prediction` and `model_run` are designed, and nothing writes them yet, so a decision cannot be traced back to its model run.
 - **Modules:** `ModelLoader` (MLflow `models:/delay-gnn@champion`), `DelayGNN`, `ConformalAdjuster`, `ShadowScorer` (runs the candidate beside the champion, on POST /forecast only).
 - **Failures:** if the model cannot load, the service stays not-ready and the propagation baseline answers instead, marked as such.
-- **Config:** `MODEL_URI`, `SHADOW_MODEL_URI`, `DEVICE=cpu`.
-- **Scaling:** CPU by default; a GPU is optional.
+- **Config:** `MODEL_URI`, `SHADOW_MODEL_URI`, `MODEL_CHECK_S`.
+- **Scaling:** CPU only; nothing moves the model to a GPU.
 - **Tests:** a fixed snapshot gives fixed outputs (seeded); quantiles never cross after adjustment.
 - **As built:** consumes network.snapshot.v1 (group `delay-forecaster`), scores the snapshot's feature rows from the lake (graph.pt with the graph model) and publishes delay.forecast.v1 under the snapshot's run id; POST /forecast takes legs with whatever actual times are known for manual runs. Without a configured model it is ready and the baseline answers; a configured model that fails to load makes it not ready. The event’s `occurred_at` is the time the forecast is made for (the snapshot’s time), which risk-engine and recovery-solver use as “now”. The target is departure delay in minutes. Model loading has a timeout, a retry and a registry breaker; while the model is missing, the propagation baseline answers, marked as such.
 
@@ -380,7 +381,7 @@ aviation/crewops/
 
 - **Does:** turns delay ranges into each crew’s chance of a duty breach or a missed connection.
 - **Events:** in `delay.forecast.v1`; out `risk.items.v1`.
-- **Data:** writes `risk_item` (index on `(run_id, probability DESC)`), Redis `risk:board:{runId}` and `risk:latest`.
+- **Data:** the table `risk_item` is designed, and nothing writes it yet; Redis `risk:board:{runId}` and `risk:latest`.
 - **Modules:** `PathSampler` (2,000 paths, shared airport-hour shocks, seeded by run id), `Propagator` (minimum turn time per airport), `BreachScorer` (rules from the compiled rule set), `RiskPublisher` (threshold 0.3; groups crews that share legs into clusters).
 - **Failures:** a run that misses its 3-minute budget publishes nothing and the previous board stays, flagged as stale.
 - **Config:** `PATHS=2000`, `RISK_THRESHOLD=0.3`.
@@ -395,7 +396,7 @@ aviation/crewops/
 - **Data:** the crew world in memory (the simulated airline plus `roster.changed.v1`), rules from the rule-set file, the forecast from Redis.
 - **Modules:** `RuleCompiler` (JSON rule set to constraints, schema-checked), `RecoveryModel` (moves: swap, reserve call-out, deadhead, cancel), `PlanRanker` (cost, robustness from Monte Carlo samples, number of crews changed), `SolveWorker` (Redis lock per cluster, deadline 60 seconds).
 - **Failures:** no feasible plan returns an explicit “no legal plan” with the binding rules; a timeout returns the best plans found so far, marked as not proven optimal.
-- **Config:** `SOLVE_DEADLINE=60s`, `MAX_PLANS=3`, `WORKERS=8`.
+- **Config:** `MAX_PLANS=3`, `WORKERS=8`; the deadline of a solve is in its request.
 - **Scaling:** one solve per pod; KEDA adds pods as requests queue.
 - **Tests:** Hypothesis-generated rosters where every returned plan must pass the Java guard’s rule fixtures; solve time on replayed days.
 - **As built:** consumes recovery.requested.v1 (group `recovery-solver`; a locked cluster is read again after a pause, a redelivery of the same request is skipped) and plans against the forecast the risk run scored (`risk:forecast:{runId}`), with that forecast’s time as “now”: a duty that has begun is not handed to another crew, and a flight that has left is not cancelled. Without a stored forecast it answers TIMEOUT_NO_PLAN with the reason `NO_FORECAST`. It works on the simulated airline, kept in step through roster.changed.v1. Each answer names the roster version of its request, and is planned on that version or a newer one: a copy that is behind is waited for up to 20 s, then the answer is TIMEOUT_NO_PLAN with the reason `ROSTER_BEHIND`. crew-ops-api shows a TIMEOUT_NO_PLAN as “No answer”, not as “No legal plan”. POST /solve (optional Idempotency-Key) does the same on request. A solve is never shed; reads are shed above 16 in flight.
@@ -414,17 +415,17 @@ aviation/crewops/
 ### 8. ml-pipeline (Python)
 
 - **Does:** builds datasets, trains and tunes models, calibrates, backtests and registers them.
-- **Entry points:** `crewops-ml build-dataset`, `train`, `tune`, `backtest`, `register` (Typer CLI, run by Airflow or by hand).
-- **Data:** reads curated Parquet; writes MLflow runs, models and reports.
+- **Entry points:** `crewops-ml train` (builds the dataset; `--tune` searches first), `backtest`, `gate`, `register` (Typer CLI, run by Airflow or by hand).
+- **Data:** reads the 2013 New York set that ships as a package, or synthetic data; writes MLflow runs, models and reports.
 - **Tests:** a tiny dataset trains in under a minute on CPU in CI; the gate rejects a model that is worse than a baseline.
-- **As built:** crewops ml train trained the three models on nycflights13 on CPU in 363 s and the gate passed; runs go to a local MLflow file store or the MLflow server.
+- **As built:** crewops ml train trained the three models on nycflights13 on CPU in 363 s and the gate passed; runs go to the MLflow server when `MLFLOW_TRACKING_URI` is set, else to a local file store. The Kubernetes CronJob and the Compose job only train on synthetic data and log it.
 
 ### 9. orchestrator (Python)
 
-- **DAGs:** `ingest_month`, `build_features`, `nightly_backtest`, `weekly_retrain`, `drift_check`, `replay_day`.
-- **Rules:** every task is idempotent by run date; retries 3 times; failures alert.
-- **Tests:** DAG import test and a dry run of each DAG in CI.
-- **As built:** DAGs nightly\_retrain, data\_quality and notam\_eval\_daily, run by Airflow 3 in the airflow Compose profile.
+- **DAGs:** as built below. `ingest_month`, `build_features`, `drift_check` and `replay_day` are planned.
+- **Rules:** every task is idempotent by run date; retries 3 times, except the two gates, whose verdict stays the same; failures alert.
+- **Tests:** import tests, and in CI the real Airflow finds all three DAGs and runs data\_quality and notam\_eval\_daily.
+- **As built:** DAGs nightly\_retrain, data\_quality and notam\_eval\_daily, run by Airflow 3 in the airflow Compose profile. Airflow and crewops need different versions of the same libraries, so one image holds a virtual environment for each. nightly\_retrain trains on the same 2013 data every night.
 
 ### 10. crew-ops-api (Java 25, Spring Boot 4.2)
 
@@ -501,7 +502,8 @@ Every call that leaves a service has a guard and a planned fallback, so one slow
 | Java → PostgreSQL | 2 s pool timeout | 503 with Retry-After: 5, readiness DOWN | Fail fast instead of hanging |
 | Python → LLM | Two rounds of up to 3 tries with full jitter, breaker (5 failures, 30 s), bulkhead 16, 20 s timeout | NOTAM to the review queue; briefing from the template | Nothing is lost and nothing unchecked is published |
 | Python → Redis | Breaker, 1 s timeout | Board stays, marked stale; keys and locks in process memory | The cache is never the only copy |
-| Python → MongoDB | One breaker on connection errors | Fails fast, inside the gateway timeout | Clear errors instead of slow ones |
+| notam-service → MongoDB | One breaker on connection errors | Fails fast, inside the gateway timeout | Clear errors instead of slow ones |
+| briefing-service → MongoDB | 5 s time limit, no breaker | The briefing of that burst is not kept; the next facts write a new one | Not built yet |
 | delay-forecaster → model registry | Retry, breaker, load timeout | The propagation baseline answers, marked as such | Forecasts keep coming while MLflow is down |
 | risk-engine, recovery-solver, incoming | Load shedding: risk 32, solver 16 in flight | 429 with Retry-After, reads first; a solve is never shed | Solves are the work that matters in a storm |
 
@@ -516,11 +518,11 @@ Fig. 15 · Resilience and failure handling
 
 ## Security scans
 
-CI scans every image and the source tree before anything else starts, and nothing is pushed from CI. All tools run from pinned images, not third-party actions.
+CI scans the source tree at once and every image after the tests have passed; a finding fails the run, and nothing is pushed from CI. All tools run from pinned images, not third-party actions.
 
 | Check | Tool | Fails when | Why this tool |
 | --- | --- | --- | --- |
-| Image contents | Syft 1.58.0 | — (SPDX and CycloneDX SBOMs kept as artifacts) | Lists every library and system package in each of the 7 images |
+| Image contents | Syft 1.58.0 | — (SPDX and CycloneDX SBOMs kept as artifacts) | Lists every library and system package in each of the 8 images (the seven of a deployment and the orchestrator) |
 | Image and dependency weaknesses | Grype 0.124.0 | A high or critical finding that has a fix | Free and current; Trivy was passed over after its releases carried credential-stealing code in March 2026 |
 | Source dependencies | Grype on Maven, pip and npm | Same rule | Catches libraries that never reach an image |
 | Console packages | npm audit | High or above | Cheap, and close to the code |
@@ -590,7 +592,7 @@ Each pattern was checked against the build on 23 December 2026 and kept only whe
 | Prioritised load shedding | Stable idea, own code | An approval must never be refused while reads can wait |
 | Transactional outbox in crew-ops-api | Stable | A Kafka send followed by a failed commit could announce a rule set with no recorded approval |
 | IETF RateLimit (draft 12) and Idempotency-Key (draft 09) headers | Moving | Cheap to send and useful to clients; names may change before they become RFCs |
-| Workload identity: Kubernetes token as Keycloak client login | Stable (Keycloak 26.6) | crew-ops-api reaches roster-service with no shared secret in a cluster |
+| Workload identity: Kubernetes token as Keycloak client login | Stable (Keycloak 26.6; Compose runs 26.4 and does not use it) | crew-ops-api reaches roster-service with no shared secret in a cluster |
 | Grype and Syft; Loki through the collector | Stable | Replace Trivy (compromised in March 2026) and Promtail (end of life) |
 | OpenTelemetry GenAI spans, version pinned | Moving | One trace format for model calls; pinned because the conventions are still in development |
 | OWASP Top 10 for agentic applications as a checklist | Stable | The LLM review in `services/python/docs/llm-safety.md` |
@@ -628,12 +630,12 @@ Against propagation the graph model is better by 1.20 minutes (95% interval −1
 
 | Part | Tests | Line coverage |
 | --- | --- | --- |
-| Java: Spring Boot 4.2.1, Java 25, Spring Cloud 2026.0.1, Gateway 5.1.1, Resilience4j 2.4.0 | 311, 0 failures | 100% in every module |
-| Python 3.13 | 580 passed, plus the real-LLM test that runs in CI only | 100% in every package (99.91% with branches) |
+| Java: Spring Boot 4.2.1, Java 25, Spring Cloud 2026.0.1, Gateway 5.1.1, Resilience4j 2.4.0 | 315, 0 failures | 100% in every module |
+| Python 3.13 | 596 passed, plus the real-LLM test that runs in CI only | 100% in every package (99.91% with branches) |
 | Console | 62 | 99.8%; production build OK |
 
 - **Run on the build machine:** the tests above; the Toxiproxy failure tests (8 Java, 5 Python) with `shopify/toxiproxy:2.1.4`; Compose config for every profile; the infrastructure and logging containers healthy; a log line found in Loki by `trace_id`; a test alert delivered to Mailpit.
-- **CI only, not run here:** helm lint and the kind install, Terraform validate, Grype and Syft scans, gitleaks, full-stack chaos, end to end on the service images, image builds.
+- **CI only, not run here:** the kind install, Grype and Syft scans, gitleaks, full-stack chaos, end to end on the service images, image builds.
 - **Run on the build machine, end to end:** the infrastructure in Compose and all eleven services as host processes (`tests/e2e/run_local.sh`), from the replay to an approved roster change.
 - **Not done:** nothing is deployed to any cloud and no GPU was used.
 

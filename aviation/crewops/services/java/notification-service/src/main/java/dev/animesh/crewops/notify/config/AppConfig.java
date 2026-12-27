@@ -81,7 +81,7 @@ public class AppConfig {
     @Bean
     CommonErrorHandler consumerErrors(KafkaTemplate<String, String> kafka, MeterRegistry meters) {
         return ConsumerErrors.handler(kafka, meters, "notification-service", List.of(),
-                Topics.ROSTER_CHANGED, Topics.BRIEFING_READY);
+                Topics.ROSTER_CHANGED);
     }
 
     /** The channel the relay uses: the real one behind the crew-channel breaker and bulkhead. */

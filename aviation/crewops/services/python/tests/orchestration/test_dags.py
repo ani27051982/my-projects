@@ -2,6 +2,7 @@
 """The Airflow DAG files import without Airflow (through the fallback) and wire the expected tasks."""
 
 import importlib.util
+import inspect
 import json
 import sys
 from pathlib import Path
@@ -38,6 +39,22 @@ def test_all_three_dags_load(dags):
         assert module.dag.default_args["retries"] == 3
 
 
+def test_airflow_finds_every_dag_file():
+    """Airflow reads only files that hold the words "dag" and "airflow" (its safe mode)."""
+    for path in DAGS.glob("[a-z]*.py"):
+        text = path.read_text().lower()
+        assert "dag" in text and "airflow" in text, path.name
+
+
+def test_python_tasks_need_nothing_from_their_module(dags):
+    """Their source runs alone in the crewops environment, so names of the module are not there."""
+    for module in dags.values():
+        functions = [f for f in vars(module).values() if inspect.isfunction(f) and f.__module__ == module.__name__]
+        for function in functions:
+            used = set(function.__code__.co_names) & set(vars(module))
+            assert not used, f"{function.__name__} uses {sorted(used)} of {module.__name__}"
+
+
 def test_nightly_retrain_order(dags):
     dag = dags["crewops_nightly_retrain"].dag
     assert deps(dag) == {"retrain": ["backtest"], "backtest": ["gate"], "gate": ["register"], "register": []}
@@ -61,11 +78,17 @@ def test_notam_eval_order_and_callables(dags, tmp_path):
         module.check_gate(str(failing))
 
 
+def test_a_failed_gate_is_final(dags):
+    """The gate gives the same answer every time, so a retry only repeats its warning."""
+    gates = {"crewops_nightly_retrain": "gate", "crewops_notam_eval_daily": "check_f1_gate"}
+    for dag_id, task in gates.items():
+        assert dags[dag_id].dag.get_task(task).kwargs["retries"] == 0
+
+
 def test_data_quality_fans_in(dags, tmp_path):
     module = dags["crewops_data_quality"]
     assert sorted(module.dag.get_task("summarise").upstream_task_ids) == [
         "check_contracts",
-        "check_lake_freshness",
         "check_notam_labels",
     ]
     assert module.check_contracts() >= 5

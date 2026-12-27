@@ -31,7 +31,7 @@ docker compose --profile replay run --rm replay-day   # play one simulated storm
 | MLflow | http://localhost:5000 | |
 | MinIO console | http://localhost:9001 | `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` |
 | Kafka (Redpanda) from the host | `localhost:19092` | |
-| Airflow (`--profile airflow`) | http://localhost:8088 | printed in the orchestrator's log |
+| Airflow (`--profile airflow`) | http://localhost:8088 | `admin`, password printed in the orchestrator's log; the DAGs start paused |
 
 Without Keycloak or any backend, the console also runs on made-up data in the browser:
 `cd frontend && npm ci && npm run dev` (it starts in demo mode).
@@ -98,8 +98,7 @@ api-gateway (an Ingress is only a fallback); in Docker Compose the console's ngi
 ## Operations
 
 - **Switch the GPU on (costs money in the cloud):** scale the GPU pool to one node in Terraform, then
-  `--set vllm.enabled=true` (the chart points the NOTAM and briefing services at vLLM) or
-  `--set services.delay-forecaster.gpu.enabled=true`.
+  `--set vllm.enabled=true` (the chart points the NOTAM and briefing services at vLLM). Nothing else uses a GPU.
 - **Rotate a secret:** change it in the cloud's secret manager; External Secrets refreshes the runtime Secret
   within an hour (`refreshInterval`); restart the deployments to pick it up at once.
 - **Promote a model:** with two calls to crew-ops-api by two different people; it records both in the audit chain
@@ -117,7 +116,8 @@ api-gateway (an Ingress is only a fallback); in Docker Compose the console's ngi
   `GET /api/v1/models/delay-gnn/champion` shows the version in use. While MLflow is down the promotion waits.
 - **Change the duty rules:** the same two calls with `"kind": "RULE_SET"`, approved by a `rules-owner`. There is no
   upload: first insert the new version into `roster.duty_rule_set` with SQL; an unknown version is refused (422).
-  roster-service then checks with the new rules, the solver still plans with `rules/part117.json`.
+  roster-service then checks with the new rules. risk-engine and recovery-solver still work with `rules/part117.json`
+  from their image, so a plan they call legal can be refused (422) until a new image has the new file.
 - **Scale:** HPA handles CPU; with KEDA on, risk-engine and recovery-solver follow Kafka lag
   (one solve per solver pod).
 - **Reset the local stack:** `docker compose down -v` removes every volume; Keycloak re-imports its realm on start.
@@ -146,8 +146,8 @@ and a fresh start. In a cluster, update in this order. The SQL runs in the `crew
    UPDATE ops.scenario SET status = 'NO_LEGAL_PLAN' WHERE status = 'REQUESTED' AND deadline < now() - interval '2 minutes';
    ```
 3. Keep every roster change. New topics are made this way, an existing one keeps its 7 days:
-   `rpk topic alter-config roster.changed.v1 --set retention.ms=-1`. (Azure Event Hubs keeps 7 days at most in the
-   Standard tier; there, restart risk-engine and recovery-solver only while the changes are still kept.)
+   `rpk topic alter-config roster.changed.v1 --set retention.ms=-1`. (Azure Event Hubs keeps 90 days at most; there, a
+   risk-engine or recovery-solver restarted later misses the older changes.)
 
 **Order**
 

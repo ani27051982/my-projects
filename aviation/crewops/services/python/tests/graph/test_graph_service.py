@@ -262,7 +262,7 @@ def test_wiring_from_the_environment(tmp_path, monkeypatch):
     b, every = gs.build_builder(
         {"LAKE_URI": str(tmp_path), "SNAPSHOT_EVERY": "5m", "HORIZON_HOURS": "4", "SIM_SEED": "11"}
     )
-    assert every == 300 and b.horizon_hours == 4 and calls["seed"] == 11 and b.lake_dir == tmp_path
+    assert every == 300 and b.horizon_hours == 4 and calls["seed"] == 11 and b.lake_dir == str(tmp_path)
     assert abs((b.clock() - datetime(2026, 6, 2, 15, tzinfo=UTC)).total_seconds()) < 5
     calls.clear()
     b, every = gs.build_builder({"LAKE_URI": str(tmp_path), "KAFKA_BOOTSTRAP": "kafka:9092"}, bus=MemoryBus())

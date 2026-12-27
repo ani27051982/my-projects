@@ -10,7 +10,7 @@
 #   --profile gpu       vLLM serving Qwen2.5-0.5B-Instruct on an NVIDIA GPU (needs a GPU, the NVIDIA
 #                       Container Toolkit and a model download of about 1 GB from Hugging Face); then set
 #                       LLM_BASE_URL=http://vllm:8000/v1 in .env so the NOTAM and briefing services use it
-#   --profile airflow   the orchestrator: Airflow 3 with the DAGs in orchestration/dags
+#   --profile airflow   the orchestrator: Airflow 3 with the DAGs in orchestration/dags (paused until you switch them on)
 #   --profile chaos     failure tests: Toxiproxy between the services and PostgreSQL, Redpanda, Redis, MongoDB and
 #                       an LLM stand-in server. Start it with chaos.env so the services use the proxy addresses:
 #                         export COMPOSE_ENV_FILES=.env,chaos.env && docker compose up -d --wait
@@ -278,6 +278,8 @@ services:
       - --artifacts-destination=s3://mlflow
       - --serve-artifacts
     environment:
+      # MLflow answers 403 to a host name it does not know; the services call it as mlflow:5000.
+      MLFLOW_SERVER_ALLOWED_HOSTS: mlflow:5000,localhost:5000,127.0.0.1:5000
       MLFLOW_S3_ENDPOINT_URL: http://minio:9000
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-crewops}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-dev-only-minio-password}
@@ -408,12 +410,12 @@ services:
   ingest-service:
     <<: *python
     command: ["ingest"]
-    environment: {<<: *python-env, PORT: "8090", OTEL_SERVICE_NAME: ingest-service, REPLAY_SPEED: "${REPLAY_SPEED:-10}"}
+    environment: {<<: *python-env, PORT: "8090", OTEL_SERVICE_NAME: ingest-service}
 
   delay-forecaster:
     <<: *python
     command: ["forecaster"]
-    environment: {<<: *python-env, PORT: "8091", OTEL_SERVICE_NAME: delay-forecaster, DEVICE: cpu}
+    environment: {<<: *python-env, PORT: "8091", OTEL_SERVICE_NAME: delay-forecaster}
 
   risk-engine:
     <<: *python
@@ -423,7 +425,7 @@ services:
   recovery-solver:
     <<: *python
     command: ["solver"]
-    environment: {<<: *python-env, PORT: "8093", OTEL_SERVICE_NAME: recovery-solver, SOLVE_DEADLINE: "60"}
+    environment: {<<: *python-env, PORT: "8093", OTEL_SERVICE_NAME: recovery-solver}
 
   notam-service:
     <<: *python
@@ -642,19 +644,23 @@ services:
   orchestrator:
     profiles: ["airflow"]
     <<: [*restart, *file-logs]
-    image: apache/airflow:3.0.2-python3.12
-    command: ["standalone"]
+    # The Python image with Airflow beside it, so the DAGs can run crewops.
+    image: ${REGISTRY:-crewops}/crewops-airflow:${TAG:-local}
+    build: {<<: *python-build, target: airflow}
     environment:
+      <<: *python-env
+      OTEL_SERVICE_NAME: orchestrator
+      CREWOPS_ARTIFACTS: /data/lake/ml   # trained models and backtests, one folder per run date
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-crewops}:${POSTGRES_PASSWORD:-crewops}@postgres:5432/airflow
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
-      CREWOPS_INGEST_URL: http://ingest-service:8090
-      MLFLOW_TRACKING_URI: http://mlflow:5000
-    volumes: ["../../orchestration/dags:/opt/airflow/dags:ro"]
+    volumes: ["../../orchestration/dags:/opt/airflow/dags:ro", "lake:/data/lake"]
     ports: ["127.0.0.1:8088:8080"]
     depends_on:
       postgres: {condition: service_healthy}
+      mlflow: {condition: service_started}
+      lake-init: {condition: service_completed_successfully}
 
 volumes:
   loki_data:

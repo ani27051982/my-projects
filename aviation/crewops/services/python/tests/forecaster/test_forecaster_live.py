@@ -43,6 +43,21 @@ def test_a_snapshot_predicts_what_the_raw_data_predicts(tiny_data, tiny_bundle, 
     np.testing.assert_allclose(got, want, atol=1e-3)
 
 
+@pytest.mark.parametrize("remote", [False, True])
+def test_a_snapshot_goes_through_the_lake_as_files_and_as_objects(tiny_data, tiny_bundle, tmp_path, remote):
+    """The same through a local folder and an object store address (fsspec's memory://, as s3:// or abfs://)."""
+    legs, weather = _day(tiny_data)
+    lake = f"memory://lake-{tmp_path.name}" if remote else str(tmp_path)
+    builder = GraphBuilder(MemoryBus(), lake)
+    builder.seed(legs, weather)
+    event = builder.build(legs["sched_dep"].min() + pd.Timedelta(hours=4))
+    assert event["lake_path"] == f"{lake}/snapshots/{event['run_id']}"
+    forecaster = fs.Forecaster()
+    forecaster.bundle = tiny_bundle
+    out = forecaster.forecast_snapshot(event)
+    assert out["model_version"] == tiny_bundle.version and out["forecasts"]
+
+
 def test_the_forecast_event_carries_the_time_it_was_made_for(tiny_data, tmp_path, request_body):
     legs, weather = _day(tiny_data)
     as_of = legs["sched_dep"].min() + pd.Timedelta(hours=4)

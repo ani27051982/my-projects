@@ -5,10 +5,12 @@ input is committed only after that, and a message nobody can read ends in the de
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import confluent_kafka
 import pytest
 
+from crewops.common import bus as bus_module
 from crewops.common import consumers as cs
 from crewops.common.bus import DeliveryError, KafkaBus, bus_from_env, consume_forever
 from crewops.common.telemetry import Metrics
@@ -57,14 +59,14 @@ class FakeProducer:
 
 
 class Message:
-    def __init__(self, value, offset, topic="notam.raw.v1"):
-        self._value, self._offset, self._topic = value, offset, topic
+    def __init__(self, value, offset, topic="notam.raw.v1", error=None):
+        self._value, self._offset, self._topic, self._error = value, offset, topic, error
 
     def value(self):
         return self._value
 
     def error(self):
-        return None
+        return self._error
 
     def topic(self):
         return self._topic
@@ -92,6 +94,8 @@ class FakeConsumer:
         if self.position >= len(self.values):
             return None
         self.position += 1
+        if isinstance(self.values[self.position - 1], Message):
+            return self.values[self.position - 1]
         return Message(self.values[self.position - 1], self.position - 1)
 
     def seek(self, part):
@@ -244,6 +248,30 @@ def test_a_replicas_own_feed_logs_what_it_cannot_read_and_writes_no_dead_letter(
     labels = {"service": "svc", "topic": "notam.raw.v1"}
     assert count("crewops_events_total", labels | {"outcome": "unreadable"}) == 1
     assert not count("crewops_events_total", labels | {"outcome": "dlq"})
+
+
+def test_what_the_broker_refuses_is_logged_once_a_minute_and_counted(monkeypatch, caplog):
+    """A missing right comes back from poll() as an error, again and again; the pod stays ready meanwhile."""
+    now, metrics, handled = [0.0], Metrics("svc"), []
+
+    def later():
+        now[0] += 25
+        return now[0]
+
+    monkeypatch.setattr(bus_module, "time", SimpleNamespace(monotonic=later))
+    denied = FakeError(confluent_kafka.KafkaError.TOPIC_AUTHORIZATION_FAILED, "Topic authorization failed")
+    no_group = FakeError(confluent_kafka.KafkaError.GROUP_AUTHORIZATION_FAILED, "Group authorization failed")
+    values = [Message(None, None, error=denied) for _ in range(4)]
+    values += [Message(None, None, topic=None, error=no_group), json.dumps(LOAD).encode()]
+    consumer = run(monkeypatch, values, lambda t, e: handled.append(t), polls=8, metrics=metrics)
+    assert caplog.text.count("Topic authorization failed") == 2, "at 25 s and at 100 s"
+    assert caplog.text.count("Group authorization failed") == 1
+    count = metrics.registry.get_sample_value
+    refused = {"service": "svc", "outcome": "read_error"}
+    assert count("crewops_events_total", refused | {"topic": "notam.raw.v1"}) == 4
+    assert count("crewops_events_total", refused | {"topic": "g"}) == 1, "no topic: counted under the group"
+    assert handled == ["notam.raw.v1"] and consumer.commits == [5]
+    assert run(monkeypatch, values[:1], print).commits == [], "without metrics it is only logged"
 
 
 def test_the_services_consumers_get_a_dead_letter_producer(monkeypatch):

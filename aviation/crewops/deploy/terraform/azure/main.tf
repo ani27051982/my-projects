@@ -1,6 +1,6 @@
 # Author: Animesh Kumar Dubey
 # CrewOps on Azure: AKS with a CPU pool and a GPU pool that starts at zero, PostgreSQL Flexible Server 17,
-# Azure Cache for Redis, Event Hubs with its Kafka endpoint (or Redpanda in the cluster), Blob Storage for the
+# Azure Managed Redis, Event Hubs with its Kafka endpoint (or Redpanda in the cluster), Blob Storage for the
 # lake and MLflow, ACR, Key Vault (read by the Secrets Store CSI driver) and Microsoft Entra Workload ID.
 # MongoDB runs on MongoDB Atlas on Azure (see docs/cloud-azure.md); Azure Cosmos DB for MongoDB is the
 # Azure-native option, with the compatibility caveats noted there. Its connection string goes into the
@@ -10,8 +10,15 @@ locals {
   prefix = "${var.name}-${var.environment}"
   flat   = replace("${var.name}${var.environment}", "-", "")
 
-  # Key Vault entries the Helm chart's SecretProviderClass reads (values are set outside Terraform).
-  secrets = ["postgres-dsn", "mongo-url", "redis-url", "service-token", "db-password"]
+  # Key Vault entries the Helm chart's SecretProviderClass reads (values are set outside Terraform). The same names
+  # stand in values-azure.yaml under externalSecrets.keys; deploy/check_cloud.py compares the two.
+  secrets = [
+    "postgres-dsn", "mongo-url", "redis-url", "service-token", "db-password", "roster-client-secret",
+    "kafka-sasl-password",
+  ]
+
+  # The release's service account, and the one crew-ops-api gets of its own with workloadIdentity.enabled.
+  service_accounts = [var.service_account, "${var.service_account}-crew-ops-api"]
 
   tags = {
     project     = var.name
@@ -55,7 +62,7 @@ resource "azurerm_subnet" "alb" {
   name                 = "alb"
   resource_group_name  = azurerm_resource_group.main.name
   virtual_network_name = azurerm_virtual_network.main.name
-  address_prefixes     = ["10.30.8.0/24"]
+  address_prefixes     = ["10.30.17.0/24"]
 
   delegation {
     name = "alb"
@@ -201,17 +208,22 @@ resource "azurerm_postgresql_flexible_server_database" "crewops" {
 }
 
 # ---------------------------------------------------------------- cache
-# Azure Managed Redis is the newer service; switch to it once its Terraform resource is stable in azurerm 4.x.
-resource "azurerm_redis_cache" "main" {
-  name                 = "redis-${local.prefix}-${random_string.suffix.result}"
-  location             = azurerm_resource_group.main.location
-  resource_group_name  = azurerm_resource_group.main.name
-  capacity             = 1
-  family               = var.high_availability ? "P" : "C"
-  sku_name             = var.high_availability ? "Premium" : "Standard"
-  non_ssl_port_enabled = false
-  minimum_tls_version  = "1.2"
-  tags                 = local.tags
+# Azure Managed Redis: since April 2026 a new customer cannot create an Azure Cache for Redis any more, and that
+# service ends in September 2028. TLS on port 10000. NoCluster, because the services use plain (not cluster) clients.
+resource "azurerm_managed_redis" "main" {
+  name                      = "redis-${local.prefix}-${random_string.suffix.result}"
+  location                  = azurerm_resource_group.main.location
+  resource_group_name       = azurerm_resource_group.main.name
+  sku_name                  = var.redis_sku
+  high_availability_enabled = var.high_availability
+  tags                      = local.tags
+
+  default_database {
+    access_keys_authentication_enabled = true
+    client_protocol                    = "Encrypted"
+    clustering_policy                  = "NoCluster"
+    eviction_policy                    = "VolatileLRU"
+  }
 }
 
 # ---------------------------------------------------------------- Kafka (Event Hubs)
@@ -220,18 +232,19 @@ resource "azurerm_eventhub_namespace" "main" {
   name                = "evh-${local.prefix}-${random_string.suffix.result}"
   location            = azurerm_resource_group.main.location
   resource_group_name = azurerm_resource_group.main.name
-  sku                 = "Standard"
+  sku                 = "Premium" # Standard allows 10 event hubs in a namespace; the topics and their .dlq twins are 24
   capacity            = 1
   minimum_tls_version = "1.2"
   tags                = local.tags
 }
 
 resource "azurerm_eventhub" "topics" {
-  for_each          = var.kafka_mode == "eventhubs" ? toset(concat(var.topics, [for t in var.topics : "${t}.dlq"])) : toset([])
-  name              = each.value
-  namespace_id      = azurerm_eventhub_namespace.main[0].id
-  partition_count   = 3
-  message_retention = 7
+  for_each        = var.kafka_mode == "eventhubs" ? toset(concat(var.topics, [for t in var.topics : "${t}.dlq"])) : toset([])
+  name            = each.value
+  namespace_id    = azurerm_eventhub_namespace.main[0].id
+  partition_count = 3
+  # The roster copies in risk-engine and recovery-solver need every roster change; 90 days is the most Event Hubs keeps.
+  message_retention = each.value == "roster.changed.v1" ? 90 : 7
 }
 
 resource "azurerm_eventhub_namespace_authorization_rule" "app" {
@@ -272,7 +285,7 @@ resource "azurerm_key_vault" "main" {
   resource_group_name        = azurerm_resource_group.main.name
   tenant_id                  = data.azurerm_client_config.current.tenant_id
   sku_name                   = "standard"
-  enable_rbac_authorization  = true
+  rbac_authorization_enabled = true
   purge_protection_enabled   = var.environment == "prod"
   soft_delete_retention_days = 7
   tags                       = local.tags
@@ -285,12 +298,13 @@ resource "azurerm_user_assigned_identity" "workloads" {
 }
 
 resource "azurerm_federated_identity_credential" "workloads" {
-  name                = "crewops"
+  for_each            = toset(local.service_accounts)
+  name                = each.value
   resource_group_name = azurerm_resource_group.main.name
   parent_id           = azurerm_user_assigned_identity.workloads.id
   audience            = ["api://AzureADTokenExchange"]
   issuer              = azurerm_kubernetes_cluster.main.oidc_issuer_url
-  subject             = "system:serviceaccount:${var.namespace}:${var.service_account}"
+  subject             = "system:serviceaccount:${var.namespace}:${each.value}"
 }
 
 resource "azurerm_role_assignment" "workloads_secrets" {

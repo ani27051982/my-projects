@@ -15,5 +15,7 @@
 | `request_rate_limiter.{routeId}.{subject}.*` | tokens left and time of the last request (plain values) | api-gateway | api-gateway | seconds |
 | `lock:solve:{clusterId}` | random token | recovery-solver | recovery-solver | 90 s |
 
-Every TTL gets up to 10% random jitter. The hash for NOTAMs is SHA-256 of the normalised text,
+The keys `risk:*`, `crew:duty:*`, `notam:parsed:*` and `idem:{key}` live up to 10% longer at random, so that they do not
+all expire together. The other TTLs are as they stand: `idem:recovery-solver:*`, `idem:http:*`, `lock:solve:*` and the
+gateway's rate limits. The hash for NOTAMs is SHA-256 of the normalised text,
 the prompt version and the model id.

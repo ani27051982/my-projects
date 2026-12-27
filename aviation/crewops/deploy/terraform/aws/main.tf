@@ -2,7 +2,7 @@
 # CrewOps on AWS: EKS with a CPU node group and a GPU node group that starts at zero, RDS for PostgreSQL 17,
 # ElastiCache (Valkey), Amazon MSK with IAM auth (or Redpanda in the cluster), S3 for the lake and MLflow,
 # ECR, Secrets Manager and an EKS Pod Identity role. MongoDB runs on MongoDB Atlas (see docs/cloud-aws.md):
-# its connection string goes into the crewops/mongo-url secret, and Atlas joins the VPC through PrivateLink.
+# its connection string goes into the crewops/<environment>/mongo-url secret, and Atlas joins the VPC through PrivateLink.
 # Checked in CI with fmt and validate only; nothing here has been applied.
 
 locals {
@@ -10,8 +10,12 @@ locals {
   azs    = slice(data.aws_availability_zones.available.names, 0, 3)
   images = ["api-gateway", "crew-ops-api", "roster-service", "notification-service", "crewops-python", "ops-console", "crewops-mlflow"]
 
-  # Entries of the runtime Secret the Helm chart reads through External Secrets.
-  secrets = ["postgres-dsn", "mongo-url", "redis-url", "service-token", "db-password"]
+  # Entries of the runtime Secret the Helm chart reads through External Secrets (externalSecrets.keys in
+  # values-aws.yaml; deploy/check_cloud.py compares the two).
+  secrets = ["postgres-dsn", "mongo-url", "redis-url", "service-token", "db-password", "roster-client-secret"]
+
+  # The release's service account, and the one crew-ops-api gets of its own with workloadIdentity.enabled.
+  service_accounts = [var.service_account, "${var.service_account}-crew-ops-api"]
 
   tags = {
     project     = var.name
@@ -61,10 +65,23 @@ module "eks" {
     coredns                = {}
     kube-proxy             = {}
     eks-pod-identity-agent = {}
+    metrics-server         = {} # the chart's autoscaling reads CPU use from it
 
     vpc-cni = {
       # The VPC CNI enforces Kubernetes NetworkPolicy objects when this is on.
       configuration_values = jsonencode({ enableNetworkPolicy = "true" })
+    }
+  }
+
+  # The add-on's metrics-server listens on 10251, which version 20 of this module does not open.
+  node_security_group_additional_rules = {
+    ingress_cluster_metrics_server = {
+      description                   = "Cluster API to metrics-server"
+      protocol                      = "tcp"
+      from_port                     = 10251
+      to_port                       = 10251
+      type                          = "ingress"
+      source_cluster_security_group = true
     }
   }
 
@@ -143,6 +160,12 @@ resource "aws_security_group" "data" {
   }
 }
 
+# Not a password managed by RDS: that one changes every seven days, and the pods read theirs only at the start.
+resource "random_password" "postgres" {
+  length  = 32
+  special = false
+}
+
 resource "aws_db_instance" "postgres" {
   identifier                          = local.prefix
   engine                              = "postgres"
@@ -154,7 +177,7 @@ resource "aws_db_instance" "postgres" {
   storage_encrypted                   = true
   db_name                             = "crewops"
   username                            = "crewops"
-  manage_master_user_password         = true
+  password                            = random_password.postgres.result
   multi_az                            = var.high_availability
   db_subnet_group_name                = module.vpc.database_subnet_group_name
   vpc_security_group_ids              = [aws_security_group.data.id]
@@ -285,8 +308,8 @@ resource "aws_s3_bucket_lifecycle_configuration" "lake" {
 }
 
 # ---------------------------------------------------------------- secrets
-# Empty entries: values are set by hand or by a pipeline, never in Terraform state. External Secrets copies
-# them into the runtime Secret. The database password itself stays in the RDS-managed secret.
+# Empty entries: values are set by hand or by a pipeline. External Secrets copies them into the runtime Secret.
+# The state holds the passwords of PostgreSQL and the cache that Terraform makes, so keep it private and encrypted.
 resource "aws_secretsmanager_secret" "runtime" {
   for_each    = toset(local.secrets)
   name        = "${var.name}/${var.environment}/${each.value}"
@@ -309,7 +332,7 @@ data "aws_iam_policy_document" "workloads" {
   statement {
     sid       = "ReadRuntimeSecrets"
     actions   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
-    resources = concat([for s in aws_secretsmanager_secret.runtime : s.arn], [aws_db_instance.postgres.master_user_secret[0].secret_arn])
+    resources = [for s in aws_secretsmanager_secret.runtime : s.arn]
   }
 
   statement {
@@ -320,7 +343,7 @@ data "aws_iam_policy_document" "workloads" {
 
   statement {
     sid       = "KafkaIam"
-    actions   = ["kafka-cluster:Connect", "kafka-cluster:DescribeCluster", "kafka-cluster:*Topic*", "kafka-cluster:ReadData", "kafka-cluster:WriteData", "kafka-cluster:*Group*"]
+    actions   = ["kafka-cluster:Connect", "kafka-cluster:DescribeCluster", "kafka-cluster:*Topic*", "kafka-cluster:ReadData", "kafka-cluster:WriteData", "kafka-cluster:WriteDataIdempotently", "kafka-cluster:*Group*"]
     resources = ["arn:aws:kafka:${var.region}:${data.aws_caller_identity.current.account_id}:*/${local.prefix}/*"]
   }
 }
@@ -337,8 +360,9 @@ resource "aws_iam_role_policy" "workloads" {
 }
 
 resource "aws_eks_pod_identity_association" "workloads" {
+  for_each        = toset(local.service_accounts)
   cluster_name    = module.eks.cluster_name
   namespace       = var.namespace
-  service_account = var.service_account
+  service_account = each.value
   role_arn        = aws_iam_role.workloads.arn
 }

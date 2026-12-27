@@ -92,7 +92,7 @@ class GraphBuilder:
         seq_len: int = SEQ_LEN,
     ) -> None:
         self.bus = bus
-        self.lake_dir = Path(lake_dir)
+        self.lake_dir = str(lake_dir)
         self.horizon_hours = horizon_hours
         self.encoder = encoder
         self.metrics = metrics or Metrics("graph-builder")

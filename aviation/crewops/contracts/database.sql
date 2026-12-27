@@ -1,6 +1,7 @@
 -- Author: Animesh Kumar Dubey
 -- Reference schema for CrewOps. Each schema has one owning service that migrates it:
---   network  -> Python (crewops.common.migrate), written by ingest, forecaster and risk-engine
+--   network  -> Python: migrate-network.sh makes the tables from this file, `crewops roster seed` fills airport and
+--               flight_leg; nothing writes the other four yet
 --   roster   -> roster-service (Flyway, Java)
 --   ops      -> crew-ops-api (Flyway, Java)
 -- Other services may read another schema but never write it.

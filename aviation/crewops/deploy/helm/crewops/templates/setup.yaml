@@ -1,0 +1,82 @@
+{{- /* Author: Animesh Kumar Dubey */ -}}
+{{- /* What no service creates for itself: the network tables and, where nothing else makes them, the Kafka topics.
+   A hook after install and upgrade, because the Secret it reads is made by the release. files/database.sql and
+   files/migrate-network.sh are copies of contracts/ and of Docker Compose's script; CI compares them. */ -}}
+{{- if .Values.setup.enabled }}
+{{- $c := dict "root" . "component" "setup" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "crewops.name" $c }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+data:
+  database.sql: {{ .Files.Get "files/database.sql" | quote }}
+  migrate-network.sh: {{ .Files.Get "files/migrate-network.sh" | quote }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "crewops.name" $c }}
+  labels: {{- include "crewops.labels" $c | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 10
+  template:
+    metadata:
+      labels:
+        {{- include "crewops.labels" $c | nindent 8 }}
+        {{- with .Values.serviceAccount.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ .Release.Name }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.podSecurity.runAsUser }}
+        fsGroup: {{ .Values.podSecurity.fsGroup }}
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: network-tables
+          image: {{ .Values.setup.image }}
+          command: [/bin/sh, /contracts/migrate-network.sh]
+          env:
+            - name: POSTGRES_DSN
+              valueFrom: {secretKeyRef: {name: {{ .Values.runtimeSecret.name }}, key: postgres-dsn}}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 128Mi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: contracts, mountPath: /contracts, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+        {{- if .Values.setup.topics.enabled }}
+        - name: kafka-topics
+          image: {{ include "crewops.image" (dict "root" . "image" .Values.pythonImage) }}
+          imagePullPolicy: {{ .Values.global.pullPolicy }}
+          command: [crewops, topics, --partitions, {{ .Values.setup.topics.partitions | quote }}]
+          envFrom:
+            - configMapRef: {name: {{ .Release.Name }}-config}
+          {{- with include "crewops.kafkaPasswordEnv" (dict "root" . "kind" "python") }}
+          env: {{- . | nindent 12 }}
+          {{- end }}
+          resources:
+            requests: {cpu: 200m, memory: 512Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+        {{- end }}
+      volumes:
+        - name: contracts
+          configMap: {name: {{ include "crewops.name" $c }}}
+        - name: tmp
+          emptyDir: {sizeLimit: 256Mi}
+{{- end }}

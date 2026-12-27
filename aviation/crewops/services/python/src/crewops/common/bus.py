@@ -13,11 +13,13 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from crewops.common import contracts
+from crewops.common.kafka_security import client_config
 from crewops.common.telemetry import Metrics
 
 log = logging.getLogger(__name__)
 
 Handler = Callable[[dict[str, Any]], None]
+READ_ERROR_LOG_S = 60.0  # the same refusal comes back at every poll
 
 
 def envelope(payload: dict[str, Any]) -> dict[str, Any]:
@@ -73,6 +75,7 @@ class KafkaBus:
                     "acks": "all",
                     "linger.ms": 0,
                     "delivery.timeout.ms": int(timeout_s * 1000),
+                    **client_config(),
                 }
             )
         self.producer = producer
@@ -137,7 +140,10 @@ def consume_forever(
     correlation id of the log lines.
 
     `commit=False` is for a replica's own state feed (a group per replica). It is read from the start at every start
-    of every replica, so a message that fails there is logged and counted as `unreadable`, not dead-lettered."""
+    of every replica, so a message that fails there is logged and counted as `unreadable`, not dead-lettered.
+
+    What the broker itself refuses, such as a topic or group this service has no right to, is counted as `read_error`
+    and logged once a minute; the client keeps trying."""
     from confluent_kafka import Consumer, TopicPartition
 
     from crewops.common.logs import correlation
@@ -160,6 +166,17 @@ def consume_forever(
         if metrics is not None:
             metrics.count(msg.topic(), "unreadable")
 
+    logged: dict[tuple[Any, str], float] = {}
+
+    def read_error(msg: Any) -> None:
+        error, now = msg.error(), time.monotonic()
+        topic = msg.topic() or group
+        if metrics is not None:
+            metrics.count(topic, "read_error")
+        if now - logged.get((error.code(), topic), -READ_ERROR_LOG_S) >= READ_ERROR_LOG_S:
+            logged[(error.code(), topic)] = now
+            log.error("group %s cannot read %s: %s", group, topic, error)
+
     failed = dead_letter if commit else skip
     if metrics is not None and commit:
         for topic in topics:
@@ -170,13 +187,17 @@ def consume_forever(
             "group.id": group,
             "enable.auto.commit": False,
             "auto.offset.reset": offset_reset,
+            **client_config(),
         }
     )
     consumer.subscribe(topics)
     try:
         while not stop():
             msg = consumer.poll(1.0)
-            if msg is None or msg.error():
+            if msg is None:
+                continue
+            if msg.error():
+                read_error(msg)
                 continue
             try:
                 try:

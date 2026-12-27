@@ -166,6 +166,16 @@ def test_tracking_logs_metrics_and_artifacts(tmp_path):
         tracking.configure(tmp_path / "artifacts" / "mlruns")
 
 
+def test_a_run_goes_to_the_tracking_server_when_one_is_set(tmp_path, monkeypatch):
+    server = (tmp_path / "server-store").as_uri()
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", server)
+    run_id = tracking.log_run(tmp_path / "mlruns", "unit", {"lr": 0.1}, {"m": 1.0})
+    import mlflow
+
+    assert mlflow.MlflowClient(tracking_uri=server).get_run(run_id).data.params["lr"] == "0.1"
+    assert not (tmp_path / "mlruns").exists()
+
+
 def test_train_config_maps_to_model_config():
     cfg = TrainConfig(hidden=32, heads=4, layers=1).gnn_config(leg_dim=10)
     assert (cfg.leg_dim, cfg.hidden, cfg.heads, cfg.layers) == (10, 32, 4, 1)

@@ -12,6 +12,7 @@ Edge types, all pointing forward in time so no node receives a feature computed 
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
+import io
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,6 +23,7 @@ import pandas as pd
 import torch
 from torch_geometric.data import HeteroData
 
+from crewops.common import lake
 from crewops.graph.features import PEER_WINDOW_MIN, AirportHourTable, FeatureEncoder
 
 ROTATION = ("leg", "rotation", "leg")
@@ -155,14 +157,14 @@ def write_snapshot(
     graph: HeteroData, frame: pd.DataFrame, lake_dir: str | Path, run_id: str, as_of: datetime | str
 ) -> dict[str, Any]:
     """Write the features as Parquet and the graph as a PyTorch file, then return the event that announces them.
+    `lake_dir` is a local folder or an object storage address (crewops.common.lake).
 
     The event is built only after both files are fully written, so a consumer never sees half a snapshot.
     """
-    out = Path(lake_dir) / "snapshots" / run_id
-    out.mkdir(parents=True, exist_ok=True)
-    tmp_parquet, tmp_graph = out / "legs.parquet.tmp", out / "graph.pt.tmp"
-    frame.astype({"service_date": str}).to_parquet(tmp_parquet, index=False)
-    torch.save(graph, tmp_graph)
-    tmp_parquet.replace(out / "legs.parquet")
-    tmp_graph.replace(out / "graph.pt")
-    return snapshot_payload(run_id, as_of, str(out), int(frame["leg_id"].nunique()) if len(frame) else 0)
+    out = lake.join(lake_dir, "snapshots", run_id)
+    legs, saved = io.BytesIO(), io.BytesIO()
+    frame.astype({"service_date": str}).to_parquet(legs, index=False)
+    torch.save(graph, saved)
+    lake.write(f"{out}/legs.parquet", legs.getvalue())
+    lake.write(f"{out}/graph.pt", saved.getvalue())
+    return snapshot_payload(run_id, as_of, out, int(frame["leg_id"].nunique()) if len(frame) else 0)

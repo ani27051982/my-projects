@@ -16,8 +16,20 @@ global:
 # Settings every service reads. Endpoints of managed stores go here; credentials go in the runtime Secret.
 config:
   kafkaBootstrap: kafka:9092
+  # How the services sign in to Kafka. securityProtocol SASL_SSL with saslMechanism PLAIN or SCRAM-SHA-512 takes the
+  # user from saslUsername and the password from the runtime Secret (key kafka-sasl-password); AWS_MSK_IAM signs with
+  # the pod's AWS role and needs awsRegion and images built for AWS (docs/cloud-aws.md).
+  kafka:
+    securityProtocol: PLAINTEXT
+    saslMechanism: ""
+    saslUsername: ""
+    awsRegion: ""
+  # The services take host, port, password and TLS (rediss://) from the runtime Secret (key redis-url). redisHost and
+  # redisPort serve the Java services only where that key is missing.
   redisHost: redis
   redisPort: "6379"
+  # PEM certificate of the cache's own certificate authority, when a public one did not sign it (Memorystore).
+  redisCaCert: ""
   postgresHost: postgres
   postgresDatabase: crewops
   postgresUser: crewops
@@ -37,8 +49,9 @@ config:
   environment: production
   extra: {}
 
-# The Secret every pod reads credentials from. Keys: db-password, postgres-dsn, mongo-url, redis-url,
-# service-token (and kafka-sasl-* when Kafka needs SASL).
+# The Secret every pod reads credentials from. Keys: db-password, postgres-dsn, mongo-url, redis-url, service-token,
+# roster-client-secret (crew-ops-api's Keycloak client; not used with workloadIdentity), and kafka-sasl-password when
+# config.kafka asks for a user and a password.
 runtimeSecret:
   name: crewops-runtime
 
@@ -50,13 +63,14 @@ externalSecrets:
   provider: eso
   refreshInterval: 1h
   secretStoreRef: {kind: ClusterSecretStore, name: crewops-secrets}
-  # Secret key -> name of the entry in the secret manager (placeholders).
+  # Secret key -> name of the entry in the secret manager. Every entry needs a value, or the Secret is not made.
   keys:
     db-password: crewops/db-password
     postgres-dsn: crewops/postgres-dsn
     mongo-url: crewops/mongo-url
     redis-url: crewops/redis-url
     service-token: crewops/service-token
+    roster-client-secret: crewops/roster-client-secret
   azure:
     keyVaultName: ""
     tenantId: ""
@@ -94,6 +108,9 @@ gatewayApi:
     # (GKE pre-shared or Certificate Manager certificates through options, ACM on AWS).
     secretName: crewops-tls
     options: {}
+  # aws or gke: also make the object that tells this cloud's load balancer which path to ask. Without it the load
+  # balancer asks for /, where the api-gateway answers 401. Empty elsewhere: Azure's takes the pods' readiness probe.
+  healthCheck: ""
   # Optional infrastructure settings for the Gateway (labels, annotations, or a controller's parametersRef),
   # and fixed addresses (e.g. a reserved static IP).
   infrastructure: {}
@@ -138,6 +155,18 @@ keda:
   enabled: false
   pollingInterval: 15
   cooldownPeriod: 120
+  # A TriggerAuthentication of your own for Kafka. Empty: the chart makes one from config.kafka when a password is used.
+  authenticationRef: ""
+
+# After an install or upgrade a Job creates what no service creates for itself: the network tables of PostgreSQL
+# (roster and ops are migrated by their Java services) and, with topics.enabled, the Kafka topics. Safe to repeat.
+# The roster itself is a step by hand: crewops roster seed (docs/cloud-*.md).
+setup:
+  enabled: true
+  image: postgres:17-alpine   # for psql
+  topics:
+    enabled: false   # for a broker where nothing else makes them, such as Amazon MSK; runs the Python image
+    partitions: 3
 
 # Default pod settings; each service below can override.
 defaults:
@@ -226,13 +255,6 @@ services:
     resources:
       requests: {cpu: 500m, memory: 1Gi}
       limits: {cpu: "2", memory: 2Gi}
-    env:
-      DEVICE: cpu
-    # The GPU option: the CUDA image on the GPU pool, one GPU per pod.
-    gpu:
-      enabled: false
-      image: {repository: crewops-python, tag: ""}
-      tagSuffix: -gpu
 
   risk-engine:
     enabled: true
@@ -258,7 +280,6 @@ services:
       requests: {cpu: "1", memory: 1Gi}
       limits: {cpu: "4", memory: 2Gi}
     env:
-      SOLVE_DEADLINE: "60"
       WORKERS: "4"
     # Reads recovery.requested.v1 in this group. One solve per pod, so a queue of requests adds pods.
     consumerGroup: recovery-solver
@@ -321,7 +342,8 @@ services:
 # Python image shared by every python service.
 pythonImage: {repository: crewops-python, tag: ""}
 
-# ml-pipeline: nightly training job that logs to MLflow; the orchestrator (Airflow) can run it instead.
+# ml-pipeline: a nightly training run on synthetic data that logs to MLflow, so a broken training path shows. Real
+# training with backtest, gate and register is the DAG crewops_nightly_retrain (Airflow).
 mlPipeline:
   enabled: true
   schedule: "30 2 * * *"
@@ -457,7 +479,7 @@ chaosMesh:
       component: crew-ops-api
       mode: all
       direction: to
-      externalTargets: []   # e.g. the PostgreSQL host; empty partitions all egress outside the release
+      externalTargets: []   # host names; empty means config.postgresHost
       duration: 2m
     # 3 s of latency on notam-service's calls (the LLM): NOTAMs must go to the review queue, never be lost.
     - name: notam-service-llm-delay

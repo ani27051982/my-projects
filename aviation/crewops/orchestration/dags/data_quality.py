@@ -1,19 +1,16 @@
-"""Data quality check: event contracts load, the labelled NOTAM set is well formed, and the lake has today's files.
+"""Airflow DAG, data quality check: the event contracts load and the labelled NOTAM set is well formed.
 
-The three checks run in parallel and a summary task fails the run if any check failed.
+The checks run in parallel and a summary task fails the run if any check failed.
 """
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
-import json
 from datetime import datetime
-from pathlib import Path
-from typing import Any
 
-from _compat import DAG, BashOperator, PythonOperator, default_args
+from _compat import DAG, default_args, python_task
 
 
-def check_contracts(**_: Any) -> int:
+def check_contracts() -> int:
     from crewops.common import contracts
 
     names = contracts.topics()
@@ -24,7 +21,10 @@ def check_contracts(**_: Any) -> int:
     return len(names)
 
 
-def check_notam_labels(path: str | None = None, **_: Any) -> int:
+def check_notam_labels(path: str | None = None) -> int:
+    import json
+    from pathlib import Path
+
     from crewops.notam.cli import default_data
     from crewops.notam.schema import ParsedNotam
 
@@ -41,7 +41,7 @@ def check_notam_labels(path: str | None = None, **_: Any) -> int:
     return len(rows)
 
 
-def summarise(**_: Any) -> str:
+def summarise() -> str:
     return "all data quality checks passed"
 
 
@@ -53,10 +53,8 @@ with DAG(
     default_args=default_args("data"),
     tags=["crewops", "data"],
 ) as dag:
-    contracts_ok = PythonOperator(task_id="check_contracts", python_callable=check_contracts)
-    labels_ok = PythonOperator(task_id="check_notam_labels", python_callable=check_notam_labels)
-    lake_ok = BashOperator(task_id="check_lake_freshness",
-                           bash_command='test -n "$(ls -A ${LAKE_URI:-/tmp/crewops-lake}/raw/{{ ds }} 2>/dev/null)"')
-    summary = PythonOperator(task_id="summarise", python_callable=summarise)
+    contracts_ok = python_task("check_contracts", check_contracts)
+    labels_ok = python_task("check_notam_labels", check_notam_labels)
+    summary = python_task("summarise", summarise)
 
-    [contracts_ok, labels_ok, lake_ok] >> summary
+    [contracts_ok, labels_ok] >> summary

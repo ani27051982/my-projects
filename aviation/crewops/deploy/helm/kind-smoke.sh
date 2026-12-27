@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Author: Animesh Kumar Dubey
 # Installs the chart in the current kind cluster with values-kind.yaml and checks that it works: every pod
-# ready, helm test (the gateway is ready and refuses a call without a token), the gateway's health through a
+# ready, the network tables made, helm test (the gateway is ready and refuses a call without a token), the gateway's health through a
 # port-forward, the network policy that keeps roster-service away from everything but crew-ops-api, the
 # Gateway API routes, and the logs path (a log line sent to the release's collector is found in its Loki).
 # The images api-gateway:ci, crew-ops-api:ci, roster-service:ci, notification-service:ci and
@@ -30,6 +30,8 @@ k create secret generic crewops-runtime --dry-run=client -o yaml \
 
 helm upgrade --install "$RELEASE" crewops --namespace "$NS" -f crewops/values-kind.yaml --wait --timeout 10m
 k wait --for=condition=complete "job/$RELEASE-kafka-topics" --timeout=300s
+# The hook Job of the chart made the tables roster-service reads the legs from.
+[ "$(k exec deploy/postgres -- psql -U crewops -d crewops -tAc "SELECT to_regclass('network.flight_leg') IS NOT NULL")" = t ]
 helm test "$RELEASE" --namespace "$NS" --logs
 
 echo "The gateway answers its health check"

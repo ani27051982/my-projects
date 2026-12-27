@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1.7
 # Author: Animesh Kumar Dubey
 #
-# CrewOps Python services on an NVIDIA GPU (training with the ml-pipeline, or the forecaster on a GPU node).
+# CrewOps Python services with the CUDA build of PyTorch. The code does not use it yet: training and the forecaster
+# stay on the CPU, because nothing moves the model to a GPU. Compose, the chart and CI do not build this file.
 # Same layout, user, entrypoint and services as the CPU Dockerfile; PyTorch is the CUDA 13 build from PyPI.
 # Build from the project folder (aviation/crewops):
 #

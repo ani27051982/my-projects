@@ -6,7 +6,14 @@ global:
 
 config:
   kafkaBootstrap: bootstrap.crewops.us-central1.managedkafka.crewops-example.cloud.goog:9092
+  # The workload service account and a key of it, base64 encoded, as the password (docs/cloud-gcp.md).
+  kafka:
+    securityProtocol: SASL_SSL
+    saslMechanism: PLAIN
+    saslUsername: crewops-workload@crewops-example.iam.gserviceaccount.com
   redisHost: 10.0.0.3   # Memorystore private IP (placeholder)
+  redisPort: "6378"     # its port with TLS
+  redisCaCert: ""       # `terraform output -raw redis_ca_certs`; Memorystore signs with a certificate authority of its own
   postgresHost: 10.0.0.5   # Cloud SQL private IP (placeholder)
   lakeUri: gs://crewops-lake-example
   mlflowTrackingUri: http://mlflow.mlops:5000
@@ -17,6 +24,15 @@ externalSecrets:
   enabled: true
   provider: eso
   secretStoreRef: {kind: ClusterSecretStore, name: gcp-secret-manager}
+  # `terraform output secret_ids`: <name>-<environment>-<key>, here with Terraform's defaults.
+  keys:
+    db-password: crewops-dev-db-password
+    postgres-dsn: crewops-dev-postgres-dsn
+    mongo-url: crewops-dev-mongo-url
+    redis-url: crewops-dev-redis-url
+    service-token: crewops-dev-service-token
+    roster-client-secret: crewops-dev-roster-client-secret
+    kafka-sasl-password: crewops-dev-kafka-sasl-password
 
 serviceAccount:
   annotations:
@@ -28,6 +44,7 @@ gatewayApi:
   enabled: true
   gatewayClassName: gke-l7-global-external-managed
   host: crewops.example.com
+  healthCheck: gke
   addresses:
     - {type: NamedAddress, value: crewops-ip}
   annotations:

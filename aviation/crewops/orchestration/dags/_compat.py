@@ -2,11 +2,17 @@
 
 With Airflow 3 or 2 installed the real classes are used. Without it, the fallback records task ids and
 dependencies only; it runs nothing.
+
+Airflow and crewops need different versions of the same libraries, so each has a virtual environment of its own (see
+the airflow stage of services/python/Dockerfile). `python_task` runs a function in the crewops one; the function's
+source travels there alone, so it imports all it needs itself and uses nothing from its module. Command-line tasks
+start with PYTHON for the same reason.
 """
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Callable, Iterable
 from datetime import timedelta
 from typing import Any
@@ -15,7 +21,7 @@ log = logging.getLogger("crewops.dags")
 
 try:  # Airflow 3
     from airflow.providers.standard.operators.bash import BashOperator
-    from airflow.providers.standard.operators.python import PythonOperator
+    from airflow.providers.standard.operators.python import ExternalPythonOperator
     from airflow.sdk import DAG
 
     AIRFLOW = True
@@ -23,7 +29,7 @@ except ImportError:
     try:  # Airflow 2
         from airflow import DAG  # type: ignore[no-redef]
         from airflow.operators.bash import BashOperator  # type: ignore[no-redef]
-        from airflow.operators.python import PythonOperator  # type: ignore[no-redef]
+        from airflow.operators.python import ExternalPythonOperator  # type: ignore[no-redef]
 
         AIRFLOW = True
     except ImportError:
@@ -95,7 +101,15 @@ class FallbackOperator:
 if not AIRFLOW:
     DAG = FallbackDAG  # type: ignore[assignment,misc]
     BashOperator = FallbackOperator  # type: ignore[assignment,misc]
-    PythonOperator = FallbackOperator  # type: ignore[assignment,misc]
+    ExternalPythonOperator = FallbackOperator  # type: ignore[assignment,misc]
+
+
+PYTHON = os.environ.get("CREWOPS_PYTHON", "/opt/venv/bin/python")
+
+
+def python_task(task_id: str, function: Callable[..., Any], **kwargs: Any) -> Any:
+    return ExternalPythonOperator(task_id=task_id, python=PYTHON, python_callable=function, expect_airflow=False,
+                                  **kwargs)
 
 
 def alert(context: dict[str, Any]) -> None:
@@ -106,7 +120,7 @@ def alert(context: dict[str, Any]) -> None:
 
 
 def default_args(owner: str = "crewops") -> dict[str, Any]:
-    """Every task retries 3 times and alerts on failure; each is idempotent by run date ({{ ds }})."""
+    """Every task but the gates retries 3 times and alerts on failure; each is idempotent by run date ({{ ds }})."""
     return {"owner": owner, "retries": 3, "retry_delay": timedelta(minutes=5), "on_failure_callback": alert}
 
 

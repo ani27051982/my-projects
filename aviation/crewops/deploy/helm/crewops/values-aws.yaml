@@ -6,6 +6,7 @@ global:
 
 config:
   kafkaBootstrap: b-1.crewops.example.kafka.us-east-1.amazonaws.com:9098   # MSK, IAM auth
+  kafka: {securityProtocol: SASL_SSL, saslMechanism: AWS_MSK_IAM, awsRegion: us-east-1}
   redisHost: master.crewops.example.use1.cache.amazonaws.com
   postgresHost: crewops.cluster-example.us-east-1.rds.amazonaws.com
   lakeUri: s3://crewops-lake-example
@@ -17,6 +18,18 @@ externalSecrets:
   enabled: true
   provider: eso
   secretStoreRef: {kind: ClusterSecretStore, name: aws-secrets-manager}
+  # `terraform output runtime_secret_names`: <name>/<environment>/<key>, here with Terraform's defaults.
+  keys:
+    db-password: crewops/dev/db-password
+    postgres-dsn: crewops/dev/postgres-dsn
+    mongo-url: crewops/dev/mongo-url
+    redis-url: crewops/dev/redis-url
+    service-token: crewops/dev/service-token
+    roster-client-secret: crewops/dev/roster-client-secret
+
+# MSK creates no topics by itself, so the setup Job does.
+setup:
+  topics: {enabled: true}
 
 serviceAccount:
   # EKS Pod Identity associates the IAM role with this service account (see terraform); no annotation needed.
@@ -29,6 +42,7 @@ gatewayApi:
   enabled: true
   gatewayClassName: aws-alb
   host: crewops.example.com
+  healthCheck: aws   # target type ip and the health path, for the api-gateway and the console
   tls:
     enabled: true
     secretName: ""   # TLS ends at the ALB with the ACM certificate the controller finds for the host
@@ -48,7 +62,7 @@ serviceMonitor:
 
 keda:
   enabled: true
-  authenticationRef: keda-msk-iam
+  authenticationRef: keda-msk-iam   # you create it, with podIdentity provider aws (docs/cloud-aws.md)
 
 gpu:
   nodeSelector: {eks.amazonaws.com/nodegroup: gpu}   # g6.xlarge (NVIDIA L4) node group, 0 nodes by default

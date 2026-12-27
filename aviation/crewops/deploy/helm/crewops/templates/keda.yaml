@@ -1,9 +1,28 @@
 {{- /* Author: Animesh Kumar Dubey */ -}}
 {{- /* KEDA scales risk-engine and recovery-solver on the lag of the Kafka consumer group each one reads its work
    queue with (installed separately: keda.sh). The group is the service's consumerGroup, which the Deployment also
-   passes to the service as CONSUMER_GROUP, so the scaler always watches the group the pods really consume in. */ -}}
+   passes to the service as CONSUMER_GROUP, so the scaler always watches the group the pods really consume in.
+   KEDA signs in to Kafka as config.kafka says: with the same user and password through the TriggerAuthentication
+   below, or, on Amazon MSK, with its own AWS identity through the one in keda.authenticationRef. */ -}}
 {{- if .Values.keda.enabled }}
 {{- $root := . }}
+{{- $k := .Values.config.kafka }}
+{{- $iam := eq $k.saslMechanism "AWS_MSK_IAM" }}
+{{- $auth := .Values.keda.authenticationRef }}
+{{- if and $k.saslMechanism (not $iam) (not $auth) }}
+{{- $auth = printf "%s-kafka" .Release.Name }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: {{ $auth }}
+  labels: {{- include "crewops.labels" (dict "root" . "component" "keda") | nindent 4 }}
+spec:
+  env:
+    - {parameter: username, name: KAFKA_SASL_USERNAME}
+  secretTargetRef:
+    - {parameter: password, name: {{ .Values.runtimeSecret.name }}, key: kafka-sasl-password}
+{{- end }}
 {{- range $name, $svc := .Values.services }}
 {{- if and $svc.enabled (hasKey $svc "keda") }}
 {{- $c := dict "root" $root "component" $name }}
@@ -31,7 +50,17 @@ spec:
         topic: {{ $svc.keda.topic | quote }}
         lagThreshold: {{ $svc.keda.lagThreshold | quote }}
         offsetResetPolicy: earliest
-      {{- with $root.Values.keda.authenticationRef }}
+        {{- if hasSuffix "SSL" $k.securityProtocol }}
+        tls: enable
+        {{- end }}
+        {{- if $iam }}
+        sasl: oauthbearer
+        saslTokenProvider: aws_msk_iam
+        awsRegion: {{ $k.awsRegion | quote }}
+        {{- else if $k.saslMechanism }}
+        sasl: {{ get (dict "PLAIN" "plaintext" "SCRAM-SHA-256" "scram_sha256" "SCRAM-SHA-512" "scram_sha512") $k.saslMechanism }}
+        {{- end }}
+      {{- with $auth }}
       authenticationRef: {name: {{ . }}}
       {{- end }}
 {{- end }}

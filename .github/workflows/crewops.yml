@@ -103,12 +103,33 @@ jobs:
       - run: python -m pip install -e '.[dev,mlops]' --extra-index-url https://download.pytorch.org/whl/cpu
       - run: ruff format --check src tests
       - run: ruff check src tests
-      - name: Lint the end-to-end, failure-test and security scripts
+      - name: Lint the end-to-end, failure-test, security and cloud-check scripts
         run: |
-          ruff format --check --line-length 120 ../../tests/e2e ../../tests/chaos ../../deploy/security
-          ruff check --line-length 120 --select E,F,I,B,UP ../../tests/e2e ../../tests/chaos ../../deploy/security
+          paths="../../tests/e2e ../../tests/chaos ../../deploy/security ../../deploy/check_cloud.py"
+          ruff format --check --line-length 120 $paths
+          ruff check --line-length 120 --select E,F,I,B,UP $paths
       # Testcontainers starts real Kafka, PostgreSQL, Redis and MongoDB for the integration tests.
       - run: pytest -m "not real_llm" --cov=crewops --cov-report=xml:coverage.xml --cov-report=term --cov-fail-under=99
+      # The storage and MSK libraries that only a cloud image has must fit beside the others.
+      - name: The cloud extra installs
+        run: |
+          python -m pip install --dry-run --quiet -e '.[mlops,otel,cloud]' --extra-index-url https://download.pytorch.org/whl/cpu
+      # The real Airflow, in an environment of its own as in the image, finds the three DAGs and runs the two quick ones.
+      - name: Airflow runs the DAGs
+        run: |
+          version=$(sed -n 's/^ARG AIRFLOW_VERSION=//p' Dockerfile)
+          python -m venv "$RUNNER_TEMP/airflow-venv"
+          "$RUNNER_TEMP/airflow-venv/bin/pip" install --quiet "apache-airflow[postgres]==$version" \
+            --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-$version/constraints-3.13.txt"
+          export AIRFLOW_HOME="$RUNNER_TEMP/airflow" CREWOPS_PYTHON="$(command -v python)" PATH="$RUNNER_TEMP/airflow-venv/bin:$PATH"
+          export AIRFLOW__CORE__LOAD_EXAMPLES=false AIRFLOW__CORE__DAGS_FOLDER="$GITHUB_WORKSPACE/$PROJECT_DIR/orchestration/dags"
+          airflow db migrate > /dev/null
+          airflow dags reserialize
+          # grep ends with 1 when it counts none, which would stop the step before it says why.
+          found=$(airflow dags list --output plain | grep -c '^crewops_' || true)
+          [ "$found" = 3 ] || { airflow dags list-import-errors; exit 1; }
+          airflow dags test crewops_data_quality
+          airflow dags test crewops_notam_eval_daily
       - name: Coverage gate (99%) and badge
         run: >-
           python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py"
@@ -201,7 +222,7 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
-      - name: Coverage gate (90%) and badge
+      - name: Coverage gate (99%) and badge
         run: >-
           python3 "$GITHUB_WORKSPACE/.github/scripts/coverage_badge.py"
           --report coverage/coverage-summary.json --name crewops-frontend --fail-under 99
@@ -257,7 +278,7 @@ jobs:
             echo "::group::$values"
             helm lint "$CHART" -f "$CHART/$values"
             helm template ci "$CHART" -f "$CHART/$values" --kube-version 1.32.0 \
-              --set vllm.enabled=true --set services.delay-forecaster.gpu.enabled=true > "$RUNNER_TEMP/rendered.yaml"
+              --set vllm.enabled=true > "$RUNNER_TEMP/rendered.yaml"
             # Custom resources (ExternalSecret, ScaledObject, ServiceMonitor, SecretProviderClass) are checked
             # against the community CRD catalog where it has them.
             "$RUNNER_TEMP/kubeconform" -strict -summary -kubernetes-version 1.32.0 -ignore-missing-schemas \
@@ -266,6 +287,13 @@ jobs:
               "$RUNNER_TEMP/rendered.yaml"
             echo "::endgroup::"
           done
+      - name: The cloud values fit their Terraform (secrets, sign-in, certificate, health path, versions, Azure's limits)
+        run: |
+          mkdir -p "$RUNNER_TEMP/cloud"
+          for cloud in aws azure gcp; do
+            helm template crewops "$CHART" -f "$CHART/values-$cloud.yaml" > "$RUNNER_TEMP/cloud/values-$cloud.yaml"
+          done
+          python3 "$PROJECT_DIR/deploy/check_cloud.py" "$RUNNER_TEMP/cloud"
       - name: Render with every optional feature on (observability, Chaos Mesh, Istio ambient, workload identity, InferencePool, Ingress fallback)
         run: |
           helm template ci "$CHART" --kube-version 1.35.0 \
@@ -283,10 +311,12 @@ jobs:
             | grep -q 'kind: Ingress'
           # Both ways in at once must be refused.
           ! helm template ci "$CHART" --set ingress.enabled=true >/dev/null 2>&1
-      - name: The chart's rule files match Docker Compose's
+      - name: The chart's rule files and setup files match their originals
         run: |
           diff -u "$PROJECT_DIR/deploy/compose/prometheus/alerts.yml" "$CHART/files/prometheus-alerts.yml"
           diff -u "$PROJECT_DIR/deploy/compose/loki/rules/fake/crewops-logs.yaml" "$CHART/files/loki-rules.yaml"
+          diff -u "$PROJECT_DIR/contracts/database.sql" "$CHART/files/database.sql"
+          diff -u "$PROJECT_DIR/deploy/compose/postgres/migrate-network.sh" "$CHART/files/migrate-network.sh"
       - uses: docker/setup-buildx-action@v3
       - name: Build the Java and console images
         run: |
@@ -316,6 +346,7 @@ jobs:
           - {name: roster-service, context: services/java, file: services/java/roster-service/Dockerfile}
           - {name: notification-service, context: services/java, file: services/java/notification-service/Dockerfile}
           - {name: crewops-python, context: ".", file: services/python/Dockerfile}
+          - {name: crewops-airflow, context: ".", file: services/python/Dockerfile, target: airflow}
           - {name: ops-console, context: frontend, file: frontend/Dockerfile}
           - {name: crewops-mlflow, context: deploy/compose/mlflow, file: deploy/compose/mlflow/Dockerfile}
     steps:
@@ -325,6 +356,7 @@ jobs:
         with:
           context: ${{ env.PROJECT_DIR }}/${{ matrix.image.context }}
           file: ${{ env.PROJECT_DIR }}/${{ matrix.image.file }}
+          target: ${{ matrix.image.target }}
           push: false
           load: true
           tags: crewops/${{ matrix.image.name }}:ci
@@ -393,7 +425,7 @@ jobs:
       - name: Maven runtime dependencies (the jars the services ship)
         working-directory: aviation/crewops/services/java
         run: >-
-          mvn --batch-mode --no-transfer-progress -DskipTests -Djacoco.skip=true package dependency:copy-dependencies
+          mvn --batch-mode --no-transfer-progress -Paws -DskipTests -Djacoco.skip=true package dependency:copy-dependencies
           -DincludeScope=runtime -DexcludeGroupIds=dev.animesh.crewops -DoutputDirectory="$RUNNER_TEMP/deps/java"
       - uses: actions/setup-python@v5
         with:
@@ -402,7 +434,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install --dry-run --ignore-installed --quiet --report "$RUNNER_TEMP/pip-report.json" \
-            --extra-index-url https://download.pytorch.org/whl/cpu "torch==2.15.0" "./$PROJECT_DIR/services/python[mlops,otel]"
+            --extra-index-url https://download.pytorch.org/whl/cpu "torch==2.15.0" "./$PROJECT_DIR/services/python[mlops,otel,cloud]"
           mkdir -p "$RUNNER_TEMP/deps/python"
           python - "$RUNNER_TEMP/pip-report.json" "$RUNNER_TEMP/deps/python/requirements.txt" <<'PY'
           import json, sys

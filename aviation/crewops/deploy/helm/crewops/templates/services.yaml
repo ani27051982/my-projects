@@ -10,14 +10,9 @@
 {{- $hpa := dict "enabled" (ternary $sh.enabled $d.hpa.enabled (hasKey $sh "enabled")) "minReplicas" ($sh.minReplicas | default $d.hpa.minReplicas) "maxReplicas" ($sh.maxReplicas | default $d.hpa.maxReplicas) "targetCPU" ($sh.targetCPU | default $d.hpa.targetCPU) }}
 {{- $sp := $svc.pdb | default dict }}
 {{- $pdb := dict "enabled" (ternary $sp.enabled $d.pdb.enabled (hasKey $sp "enabled")) "maxUnavailable" ($sp.maxUnavailable | default $d.pdb.maxUnavailable) }}
-{{- $gpu := dig "enabled" false ($svc.gpu | default dict) }}
 {{- $useKeda := and $root.Values.keda.enabled (hasKey $svc "keda") }}
 {{- $image := $svc.image | default $root.Values.pythonImage }}
 {{- $wi := and $root.Values.workloadIdentity.enabled (eq $name "crew-ops-api") }}
-{{- if $gpu }}
-{{- $tag := printf "%s%s" ($svc.gpu.image.tag | default $root.Values.global.imageTag | default $root.Chart.AppVersion) $svc.gpu.tagSuffix }}
-{{- $image = dict "repository" $svc.gpu.image.repository "tag" $tag }}
-{{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -79,12 +74,10 @@ spec:
           labelSelector:
             matchLabels: {{- include "crewops.selector" $c | nindent 14 }}
       {{- end }}
-      {{- $nodeSelector := ternary $root.Values.gpu.nodeSelector ($svc.nodeSelector | default $d.nodeSelector) $gpu }}
-      {{- with $nodeSelector }}
+      {{- with ($svc.nodeSelector | default $d.nodeSelector) }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- $tolerations := ternary $root.Values.gpu.tolerations ($svc.tolerations | default $d.tolerations) $gpu }}
-      {{- with $tolerations }}
+      {{- with ($svc.tolerations | default $d.tolerations) }}
       tolerations: {{- toYaml . | nindent 8 }}
       {{- end }}
       terminationGracePeriodSeconds: 40
@@ -108,6 +101,13 @@ spec:
             # The shared X-Service-Token is only used in Docker Compose; kept optional for older Secrets.
             - name: SERVICE_TOKEN
               valueFrom: {secretKeyRef: {name: {{ $root.Values.runtimeSecret.name }}, key: service-token, optional: true}}
+            # Host, port, password and TLS of the cache in one address, the same the Python services use. It wins over
+            # REDIS_HOST and REDIS_PORT.
+            - name: SPRING_DATA_REDIS_URL
+              valueFrom: {secretKeyRef: {name: {{ $root.Values.runtimeSecret.name }}, key: redis-url, optional: true}}
+            {{- end }}
+            {{- if ne $svc.kind "web" }}
+            {{- include "crewops.kafkaPasswordEnv" (dict "root" $root "kind" $svc.kind) | nindent 12 }}
             {{- end }}
             {{- if eq $svc.kind "python" }}
             - name: POSTGRES_DSN
@@ -116,17 +116,13 @@ spec:
               valueFrom: {secretKeyRef: {name: {{ $root.Values.runtimeSecret.name }}, key: mongo-url}}
             - name: REDIS_URL
               valueFrom: {secretKeyRef: {name: {{ $root.Values.runtimeSecret.name }}, key: redis-url}}
-            {{- if $gpu }}
-            - {name: DEVICE, value: cuda}
-            {{- end }}
             {{- with $svc.consumerGroup }}
             # The Kafka consumer group of the service's work queue; KEDA reads the lag of the same group.
             - {name: CONSUMER_GROUP, value: {{ . | quote }}}
             {{- end }}
             {{- end }}
             {{- range $key, $value := $svc.env }}
-            {{- if and (eq $key "DEVICE") $gpu }}
-            {{- else if hasPrefix "@secret:" (toString $value) }}
+            {{- if hasPrefix "@secret:" (toString $value) }}
             - name: {{ $key }}
               valueFrom: {secretKeyRef: {name: {{ $root.Values.runtimeSecret.name }}, key: {{ trimPrefix "@secret:" $value }}}}
             {{- else }}
@@ -151,12 +147,7 @@ spec:
             {{- end }}
           {{- $resources := $svc.resources | default $d.resources }}
           resources:
-            {{- if $gpu }}
-            requests: {{- toYaml (merge (dict "nvidia.com/gpu" 1) $resources.requests) | nindent 14 }}
-            limits: {{- toYaml (merge (dict "nvidia.com/gpu" 1) $resources.limits) | nindent 14 }}
-            {{- else }}
             {{- toYaml $resources | nindent 12 }}
-            {{- end }}
           startupProbe:
             httpGet: {path: {{ include "crewops.livePath" $svc }}, port: http}
             periodSeconds: 5
@@ -185,6 +176,9 @@ spec:
             {{- end }}
             {{- if eq $svc.kind "python" }}
             - {name: ml, mountPath: /opt/crewops/ml/mlruns}
+            {{- if $root.Values.config.redisCaCert }}
+            - {name: redis-ca, mountPath: /etc/crewops/redis, readOnly: true}
+            {{- end }}
             {{- end }}
             {{- if $wi }}
             - {name: keycloak-token, mountPath: /var/run/secrets/crewops/keycloak, readOnly: true}
@@ -199,6 +193,10 @@ spec:
         {{- if eq $svc.kind "python" }}
         - name: ml
           emptyDir: {sizeLimit: 2Gi}
+        {{- if $root.Values.config.redisCaCert }}
+        - name: redis-ca
+          configMap: {name: {{ $root.Release.Name }}-redis-ca}
+        {{- end }}
         {{- end }}
         {{- if $wi }}
         # A short-lived token for Keycloak only (its audience is the realm), refreshed by the kubelet.

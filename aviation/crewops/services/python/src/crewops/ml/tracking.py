@@ -1,5 +1,5 @@
-"""MLflow logging to a local file store (an mlruns folder beside the git-ignored artifacts directory), or to the
-server named by MLFLOW_TRACKING_URI, and registration of a saved model bundle under an alias."""
+"""MLflow logging to the server named by MLFLOW_TRACKING_URI, or without one to a local file store (an mlruns folder
+beside the git-ignored artifacts directory), and registration of a saved model bundle under an alias."""
 
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
@@ -9,17 +9,28 @@ import os
 from pathlib import Path
 from typing import Any
 
+_local: set[str] = set()  # set_tracking_uri writes MLFLOW_TRACKING_URI too; a folder chosen here is not a server
 
-def configure(tracking_dir: str | Path, experiment: str = "crewops-delay") -> str:
-    """Point MLflow at a local folder and return the tracking URI. No network calls are made."""
+
+def configure(tracking_dir: str | Path | None, experiment: str = "crewops-delay") -> str:
+    """Point MLflow at the server in MLFLOW_TRACKING_URI when that is set, else at a local folder (no network calls),
+    and return the tracking URI."""
     configure_env()
     import mlflow
 
+    server = os.environ.get("MLFLOW_TRACKING_URI", "")
+    if server and server not in _local:
+        mlflow.set_tracking_uri(server)
+        mlflow.set_experiment(experiment)
+        return server
+    if tracking_dir is None:
+        raise ValueError("set MLFLOW_TRACKING_URI or give a local tracking folder")
     path = Path(tracking_dir).resolve()
     if "artifacts" in path.parts:
         raise ValueError(f"MLflow's file store cannot live under a folder named 'artifacts': {path}")
     path.mkdir(parents=True, exist_ok=True)
     uri = path.as_uri()
+    _local.add(uri)
     mlflow.set_tracking_uri(uri)
     mlflow.set_experiment(experiment)
     return uri
@@ -89,18 +100,7 @@ def register_bundle(
         raise FileNotFoundError(f"no bundle.json in {bundle}")
     if alias not in ALIASES:
         raise ValueError(f"alias must be one of {ALIASES}")
-    server = os.environ.get("MLFLOW_TRACKING_URI", "")
-    if server:
-        configure_env()
-        import mlflow
-
-        mlflow.set_tracking_uri(server)
-        mlflow.set_experiment(experiment)
-        uri = server
-    else:
-        if tracking_dir is None:
-            raise ValueError("set MLFLOW_TRACKING_URI or give a local tracking folder")
-        uri = configure(tracking_dir, experiment)
+    uri = configure(tracking_dir, experiment)
     import mlflow
     from mlflow import MlflowClient
     from mlflow.exceptions import MlflowException

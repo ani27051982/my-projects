@@ -27,13 +27,19 @@ variable "environment" {
 variable "kubernetes_version" {
   description = "AKS Kubernetes version."
   type        = string
-  default     = "1.33"
+  default     = "1.36"
 }
 
 variable "cpu_vm_size" {
   description = "VM size of the CPU pool."
   type        = string
   default     = "Standard_D4s_v5"
+}
+
+variable "redis_sku" {
+  description = "Azure Managed Redis size: Balanced_B0 has 0.5 GB, Balanced_B1 has 1 GB."
+  type        = string
+  default     = "Balanced_B0"
 }
 
 variable "gpu_node_count" {
@@ -64,7 +70,7 @@ variable "topics" {
 }
 
 variable "high_availability" {
-  description = "Zone-redundant PostgreSQL and a Premium cache (prod)."
+  description = "Zone-redundant PostgreSQL and a cache with a replica (prod). It changes no sizes or node counts."
   type        = bool
   default     = false
 }

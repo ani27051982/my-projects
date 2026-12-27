@@ -5,6 +5,7 @@ crewops risk risk-eval --days 5
 crewops notam eval
 crewops serve forecaster --port 8000
 crewops serve graph-builder
+crewops topics                 # the Kafka topics of contracts/events (a broker that makes none, such as Amazon MSK)
 crewops roster seed            # the simulated roster into roster-service's schema (local runs and the e2e)
 """
 
@@ -144,6 +145,21 @@ def list_services() -> None:
     """List the services `crewops serve` can run, with their factories and default ports."""
     for spec in SERVICES.values():
         typer.echo(f"{spec.name:14s} {spec.port:5d}  {spec.title:18s} {spec.factory}")
+
+
+@app.command("topics")
+def kafka_topics(
+    bootstrap: str = typer.Option("", envvar="KAFKA_BOOTSTRAP", help="brokers (default from Settings)"),
+    partitions: int = typer.Option(3),
+    replicas: int = typer.Option(-1, help="copies of each partition (-1 = the broker's default)"),
+) -> None:
+    """Create the Kafka topics and their .dlq twins; topics that exist are left alone."""
+    import json
+
+    from crewops.common.config import Settings
+    from crewops.common.topics import create_topics
+
+    typer.echo(json.dumps(create_topics(bootstrap or Settings().kafka_bootstrap, partitions, replicas)))
 
 
 @roster_app.command("seed")

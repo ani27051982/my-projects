@@ -28,7 +28,7 @@ The whole chain runs on Kafka; no step waits for an HTTP call. The Java side:
 |---|---|---|
 | crew-ops-api | `risk.items.v1` (opens one scenario per cluster at risk), `recovery.options.v1` (stores the plans), `briefing.ready.v1` (audit and SSE), group `crew-ops-api` | `recovery.requested.v1`, `rules.changed.v1` through `ops.outbox_event` |
 | roster-service | `rules.changed.v1`, group `roster-service` | `roster.changed.v1` through `roster.outbox_event` |
-| notification-service | `roster.changed.v1`, `briefing.ready.v1` (group `notification-service`); the live feed reads `roster.changed.v1`, `risk.items.v1`, `recovery.options.v1`, `briefing.ready.v1` in a group per replica | crew messages (MongoDB) |
+| notification-service | `roster.changed.v1` (group `notification-service`); `briefing.ready.v1` from the start in a group per replica, so every replica can name the latest briefing; the live feed reads `roster.changed.v1`, `risk.items.v1`, `recovery.options.v1`, `briefing.ready.v1` in a group per replica | crew messages (MongoDB) |
 
 The Python services consume their own topics in groups named after them: graph-builder (`flight.status.v1`,
 `wx.observation.v1`), delay-forecaster (`network.snapshot.v1`), risk-engine (`delay.forecast.v1`, plus
@@ -369,6 +369,11 @@ Build from this folder so the parent POM and `crewops-common` are in the context
 docker build -f roster-service/Dockerfile -t crewops/roster-service .
 docker build -f api-gateway/Dockerfile -t crewops/api-gateway .
 ```
+
+A managed Kafka and Redis need no code: Spring reads the sign-in from `SPRING_KAFKA_SECURITY_PROTOCOL`,
+`SPRING_KAFKA_PROPERTIES_SASL_*` and `SPRING_DATA_REDIS_URL` (`rediss://:<password>@<host>:<port>/0`), which the Helm chart
+sets. Amazon MSK also needs its sign-in library: build the three services that use Kafka with
+`--build-arg MAVEN_PROFILES=aws`.
 
 Images run as user 10001 on `eclipse-temurin:25-jre` with Spring Boot's layered jar. Health:
 `/actuator/health/liveness`, `/actuator/health/readiness`; metrics: `/actuator/prometheus`; API docs:

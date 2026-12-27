@@ -91,7 +91,7 @@ start_java() {  # name port extra-env...
 common_python=(
   KAFKA_BOOTSTRAP=localhost:19092 REDIS_URL=redis://localhost:6379/0
   POSTGRES_DSN=postgresql://crewops:crewops@localhost:5432/crewops MONGO_URL=mongodb://localhost:27017/crewops
-  LAKE_URI="$RUN_DIR/lake" SNAPSHOT_EVERY="${SNAPSHOT_EVERY:-30s}" HORIZON_HOURS=6 PATHS=2000 SOLVE_DEADLINE=60
+  LAKE_URI="$RUN_DIR/lake" SNAPSHOT_EVERY="${SNAPSHOT_EVERY:-30s}" HORIZON_HOURS=6 PATHS=2000
   OIDC_ISSUER_URI=http://localhost:8180/realms/crewops
   RISK_DEBOUNCE_S=3 BRIEFING_DEBOUNCE_S=10 METAR_URL= LLM_MODEL=stand-in LOG_LEVEL=info
 )

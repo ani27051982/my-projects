@@ -1,19 +1,18 @@
-"""Daily NOTAM evaluation: make sure the labelled set exists, score the configured backend, check the F1 gate.
+"""Airflow DAG, daily NOTAM evaluation: make sure the labelled set exists, score the configured backend, check the F1 gate.
 
 With LLM_MODEL unset the backend is the rule-based stand-in, not a language model.
 """
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
-import json
 from datetime import datetime
-from pathlib import Path
-from typing import Any
 
-from _compat import DAG, PythonOperator, default_args
+from _compat import DAG, default_args, python_task
 
 
-def ensure_labels(path: str | None = None, **_: Any) -> str:
+def ensure_labels(path: str | None = None) -> str:
+    from pathlib import Path
+
     from crewops.data.notam_gen import generate, write_jsonl
     from crewops.notam.cli import default_data
 
@@ -23,7 +22,9 @@ def ensure_labels(path: str | None = None, **_: Any) -> str:
     return str(target)
 
 
-def run_eval(data: str | None = None, out: str | None = None, ds: str = "manual", **_: Any) -> str:
+def run_eval(data: str | None = None, out: str | None = None, ds: str = "manual") -> str:
+    from pathlib import Path
+
     from crewops.common.config import Settings
     from crewops.data.notam_gen import read_jsonl
     from crewops.notam.cli import default_data, default_results
@@ -38,7 +39,10 @@ def run_eval(data: str | None = None, out: str | None = None, ds: str = "manual"
     return str(write(result, target))
 
 
-def check_gate(result_path: str, **_: Any) -> float:
+def check_gate(result_path: str) -> float:
+    import json
+    from pathlib import Path
+
     result = json.loads(Path(result_path).read_text())
     f1 = float(result["field_f1"]["f1"])
     if f1 < float(result["f1_gate"]):
@@ -54,10 +58,10 @@ with DAG(
     default_args=default_args("llm"),
     tags=["crewops", "llm"],
 ) as dag:
-    labels = PythonOperator(task_id="ensure_labelled_set", python_callable=ensure_labels)
-    evaluate_task = PythonOperator(task_id="evaluate_notam_parser", python_callable=run_eval,
-                                   op_kwargs={"ds": "{{ ds }}"})
-    gate = PythonOperator(task_id="check_f1_gate", python_callable=check_gate,
-                          op_kwargs={"result_path": "{{ ti.xcom_pull(task_ids='evaluate_notam_parser') }}"})
+    labels = python_task("ensure_labelled_set", ensure_labels)
+    evaluate_task = python_task("evaluate_notam_parser", run_eval, op_kwargs={"ds": "{{ ds }}"})
+    # No retry: the same file gives the same verdict.
+    gate = python_task("check_f1_gate", check_gate, retries=0,
+                       op_kwargs={"result_path": "{{ ti.xcom_pull(task_ids='evaluate_notam_parser') }}"})
 
     labels >> evaluate_task >> gate

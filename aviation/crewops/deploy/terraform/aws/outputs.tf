@@ -13,8 +13,9 @@ output "postgres_endpoint" {
   value = aws_db_instance.postgres.address
 }
 
-output "postgres_master_secret_arn" {
-  value = aws_db_instance.postgres.master_user_secret[0].secret_arn
+output "postgres_password" {
+  value     = random_password.postgres.result
+  sensitive = true
 }
 
 output "cache_endpoint" {

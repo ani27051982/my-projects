@@ -16,6 +16,10 @@ data:
   DB_USER: {{ $cfg.postgresUser | quote }}
   REDIS_HOST: {{ $cfg.redisHost | quote }}
   REDIS_PORT: {{ $cfg.redisPort | quote }}
+  {{- with $cfg.redisCaCert }}
+  SPRING_DATA_REDIS_SSL_BUNDLE: redis
+  SPRING_SSL_BUNDLE_PEM_REDIS_TRUSTSTORE_CERTIFICATE: {{ . | quote }}
+  {{- end }}
   OIDC_ISSUER_URI: {{ $cfg.oidcIssuerUri | quote }}
   {{- with $cfg.oidcJwkSetUri }}
   OIDC_JWK_SET_URI: {{ . | quote }}
@@ -27,6 +31,22 @@ data:
   OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: {{ printf "%s/v1/logs" $otlp | quote }}
   # Both languages
   KAFKA_BOOTSTRAP: {{ $cfg.kafkaBootstrap | quote }}
+  # Kafka sign-in: KAFKA_* for Python, SPRING_KAFKA_* for Java. The password part is in services.yaml.
+  {{- with $cfg.kafka }}
+  KAFKA_SECURITY_PROTOCOL: {{ .securityProtocol | quote }}
+  SPRING_KAFKA_SECURITY_PROTOCOL: {{ .securityProtocol | quote }}
+  {{- if .saslMechanism }}
+  KAFKA_SASL_MECHANISM: {{ .saslMechanism | quote }}
+  SPRING_KAFKA_PROPERTIES_SASL_MECHANISM: {{ .saslMechanism | quote }}
+  {{- end }}
+  {{- if eq .saslMechanism "AWS_MSK_IAM" }}
+  AWS_REGION: {{ required "config.kafka.awsRegion is required with AWS_MSK_IAM" .awsRegion | quote }}
+  SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG: software.amazon.msk.auth.iam.IAMLoginModule required;
+  SPRING_KAFKA_PROPERTIES_SASL_CLIENT_CALLBACK_HANDLER_CLASS: software.amazon.msk.auth.iam.IAMClientCallbackHandler
+  {{- else if .saslMechanism }}
+  KAFKA_SASL_USERNAME: {{ required "config.kafka.saslUsername is required with this saslMechanism" .saslUsername | quote }}
+  {{- end }}
+  {{- end }}
   # Python (crewops.common.config)
   LAKE_URI: {{ $cfg.lakeUri | quote }}
   MODEL_URI: {{ $cfg.modelUri | quote }}
@@ -43,6 +63,17 @@ data:
   {{- range $key, $value := $cfg.extra }}
   {{ $key }}: {{ $value | quote }}
   {{- end }}
+{{- with $cfg.redisCaCert }}
+---
+# For the Python services: the redis-url ends with ?ssl_ca_certs=/etc/crewops/redis/ca.pem.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $.Release.Name }}-redis-ca
+  labels: {{- include "crewops.labels" (dict "root" $ "component" "config") | nindent 4 }}
+data:
+  ca.pem: {{ . | quote }}
+{{- end }}
 ---
 apiVersion: v1
 kind: ServiceAccount

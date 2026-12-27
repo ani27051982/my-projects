@@ -14,7 +14,23 @@ output "postgres_fqdn" {
 }
 
 output "redis_hostname" {
-  value = azurerm_redis_cache.main.hostname
+  value = azurerm_managed_redis.main.hostname
+}
+
+output "redis_port" {
+  value = azurerm_managed_redis.main.default_database[0].port
+}
+
+output "redis_access_key" {
+  description = "The password in the redis-url entry of Key Vault."
+  value       = azurerm_managed_redis.main.default_database[0].primary_access_key
+  sensitive   = true
+}
+
+output "kafka_connection_string" {
+  description = "The kafka-sasl-password entry of Key Vault; empty with kafka_mode = self-hosted."
+  value       = var.kafka_mode == "eventhubs" ? azurerm_eventhub_namespace_authorization_rule.app[0].primary_connection_string : ""
+  sensitive   = true
 }
 
 output "kafka_bootstrap" {

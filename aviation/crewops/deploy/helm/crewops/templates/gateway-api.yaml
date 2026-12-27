@@ -2,7 +2,8 @@
 {{- /*
   The way in, with Kubernetes Gateway API: a Gateway (or the platform's shared one) and two HTTPRoutes, the API
   paths to the api-gateway and everything else to the console. Server-sent events and WebSockets get no request
-  timeout. With TLS, plain HTTP is redirected to HTTPS.
+  timeout. With TLS, plain HTTP is redirected to HTTPS. healthCheck tells the cloud's load balancer which path of the
+  two services to ask.
 */ -}}
 {{- if .Values.gatewayApi.enabled }}
 {{- $g := .Values.gatewayApi }}
@@ -57,6 +58,8 @@ spec:
       protocol: HTTPS
       port: 443
       hostname: {{ $g.host | quote }}
+      {{- /* No tls block without a certificate in it: the API server refuses the Gateway. */}}
+      {{- if or $g.tls.secretName $g.tls.options }}
       tls:
         mode: Terminate
         {{- if $g.tls.secretName }}
@@ -66,6 +69,7 @@ spec:
         {{- with $g.tls.options }}
         options: {{- toYaml . | nindent 10 }}
         {{- end }}
+      {{- end }}
       allowedRoutes:
         namespaces: {from: Same}
     {{- end }}
@@ -128,5 +132,38 @@ spec:
     - filters:
         - type: RequestRedirect
           requestRedirect: {scheme: https, statusCode: 301}
+{{- end }}
+{{- range $component := list "api-gateway" "ops-console" }}
+{{- $name := include "crewops.name" (dict "root" $ "component" $component) }}
+{{- $path := include "crewops.readyPath" (index $.Values.services $component) }}
+{{- if eq $g.healthCheck "gke" }}
+---
+apiVersion: networking.gke.io/v1
+kind: HealthCheckPolicy
+metadata:
+  name: {{ $name }}
+  labels: {{- include "crewops.labels" (dict "root" $ "component" $component) | nindent 4 }}
+spec:
+  targetRef: {group: "", kind: Service, name: {{ $name }}}
+  default:
+    config:
+      type: HTTP
+      httpHealthCheck: {portSpecification: USE_SERVING_PORT, requestPath: {{ $path }}}
+{{- else if eq $g.healthCheck "aws" }}
+---
+apiVersion: gateway.k8s.aws/v1beta1
+kind: TargetGroupConfiguration
+metadata:
+  name: {{ $name }}
+  labels: {{- include "crewops.labels" (dict "root" $ "component" $component) | nindent 4 }}
+spec:
+  targetReference: {kind: Service, name: {{ $name }}}
+  defaultConfiguration:
+    # Straight to the pods: the default goes through a port of the nodes, which the service has not.
+    targetType: ip
+    healthCheckConfig: {healthCheckProtocol: HTTP, healthCheckPath: {{ $path }}}
+{{- else if $g.healthCheck }}
+{{- fail "gatewayApi.healthCheck is aws, gke or empty" }}
+{{- end }}
 {{- end }}
 {{- end }}

@@ -47,7 +47,6 @@ class Settings:
     prompt_version: str = field(default_factory=lambda: _env("PROMPT_VERSION", "notam-v1"))
     risk_threshold: float = field(default_factory=lambda: float(_env("RISK_THRESHOLD", "0.3")))
     paths: int = field(default_factory=lambda: int(_env("PATHS", "2000")))
-    solve_deadline_s: int = field(default_factory=lambda: int(_env("SOLVE_DEADLINE", "60")))
     confidence_min: float = field(default_factory=lambda: float(_env("CONFIDENCE_MIN", "0.8")))
     # Resilience: LLM calls, circuit breakers and the model registry
     llm_timeout_s: float = field(default_factory=lambda: float(_env("LLM_TIMEOUT_S", "20")))

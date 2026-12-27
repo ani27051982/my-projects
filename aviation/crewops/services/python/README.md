@@ -8,9 +8,18 @@ Python 3.13 package `crewops`: the seven FastAPI services, the ML pipeline and t
 python -m pip install -e '.[dev,mlops]' --extra-index-url https://download.pytorch.org/whl/cpu
 crewops services                 # the services `crewops serve` can run, with ports
 crewops serve risk               # one service (PORT overrides the default port)
+crewops topics                   # the Kafka topics, where nothing else makes them (Amazon MSK)
 crewops roster seed              # the simulated roster into roster-service's schema (once per database)
 pytest -m "not real_llm" --cov=crewops
 ```
+
+For a cloud, build the image with `--build-arg EXTRAS=mlops,otel,cloud`: the `cloud` extra holds the storage libraries for
+`LAKE_URI=s3://...`, `abfs://...` or `gs://...` and the sign-in to Amazon MSK. Kafka's sign-in comes from
+`KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME` and `KAFKA_SASL_PASSWORD`
+([`kafka_security.py`](src/crewops/common/kafka_security.py)). `docker build --target airflow` gives the orchestrator's image.
+
+The rules come from `rules/part117.json` at start. A rule set approved in crew-ops-api (`rules.changed.v1`) changes nothing
+here: only roster-service follows it.
 
 ## Event flow
 
@@ -27,6 +36,8 @@ What happens to a message:
 - **A message that fails** goes to `<topic>.dlq` with the error, and only then is it committed. In a replica's own
   group it is logged and counted (`crewops_events_total{outcome="unreadable"}`) instead, because every start reads it
   again.
+- **What the broker refuses** (no right to a topic or group, no such topic) is logged once a minute and counted
+  (`outcome="read_error"`); the client keeps trying and the pod stays ready.
 - **A dependency that is down** (an open circuit, MongoDB away, a locked solve) is not a failure: the message is read
   again after a pause.
 - **Debounced work** (risk runs, briefings) starts after the message is committed. A run whose result did not reach

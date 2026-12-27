@@ -7,7 +7,8 @@ global:
 config:
   # Event Hubs' Kafka endpoint (SASL over TLS on 9093; the connection string lives in Key Vault).
   kafkaBootstrap: crewops-example.servicebus.windows.net:9093
-  redisHost: crewops-example.eastus.redis.azure.net
+  kafka: {securityProtocol: SASL_SSL, saslMechanism: PLAIN, saslUsername: $ConnectionString}
+  redisHost: crewops-example.eastus.redis.azure.net   # Azure Managed Redis
   redisPort: "10000"
   postgresHost: crewops-example.postgres.database.azure.com
   lakeUri: abfs://lake@crewopsexample.dfs.core.windows.net
@@ -18,6 +19,15 @@ config:
 externalSecrets:
   enabled: true
   provider: azure-csi
+  # `terraform output key_vault_secret_names`.
+  keys:
+    db-password: db-password
+    postgres-dsn: postgres-dsn
+    mongo-url: mongo-url
+    redis-url: redis-url
+    service-token: service-token
+    roster-client-secret: roster-client-secret
+    kafka-sasl-password: kafka-sasl-password   # the Event Hubs connection string
   azure:
     keyVaultName: crewops-example-kv
     tenantId: 00000000-0000-0000-0000-000000000000   # placeholder
@@ -36,13 +46,14 @@ gatewayApi:
   host: crewops.example.com
   tls: {enabled: true, secretName: crewops-tls}
   annotations:
+    cert-manager.io/cluster-issuer: letsencrypt   # writes the certificate to crewops-tls (docs/cloud-azure.md)
     alb.networking.azure.io/alb-name: crewops-alb
     alb.networking.azure.io/alb-namespace: alb-system
 
 networkPolicy:
   ingressControllerNamespace: alb-system
   # The Application Gateway for Containers subnet from terraform.
-  loadBalancerCidrs: [10.30.8.0/24]
+  loadBalancerCidrs: [10.30.17.0/24]
 
 serviceMonitor:
   enabled: true

@@ -9,8 +9,15 @@
 locals {
   prefix = "${var.name}-${var.environment}"
 
-  # Secret Manager entries the Helm chart reads through External Secrets (values are set outside Terraform).
-  secrets = ["postgres-dsn", "mongo-url", "redis-url", "service-token", "db-password"]
+  # Secret Manager entries the Helm chart reads through External Secrets (values are set outside Terraform). The same
+  # names, with the prefix, stand in values-gcp.yaml; deploy/check_cloud.py compares the two.
+  secrets = [
+    "postgres-dsn", "mongo-url", "redis-url", "service-token", "db-password", "roster-client-secret",
+    "kafka-sasl-password",
+  ]
+
+  # The release's service account, and the one crew-ops-api gets of its own with workloadIdentity.enabled.
+  service_accounts = [var.service_account, "${var.service_account}-crew-ops-api"]
 
   labels = {
     project     = var.name
@@ -349,9 +356,10 @@ resource "google_service_account" "workloads" {
 }
 
 resource "google_service_account_iam_member" "workload_identity" {
+  for_each           = toset(local.service_accounts)
   service_account_id = google_service_account.workloads.name
   role               = "roles/iam.workloadIdentityUser"
-  member             = "serviceAccount:${var.project_id}.svc.id.goog[${var.namespace}/${var.service_account}]"
+  member             = "serviceAccount:${var.project_id}.svc.id.goog[${var.namespace}/${each.value}]"
 }
 
 resource "google_secret_manager_secret_iam_member" "workloads" {

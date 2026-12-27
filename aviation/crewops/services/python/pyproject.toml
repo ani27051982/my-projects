@@ -11,6 +11,7 @@ dependencies = [
   "pandas==3.1.2",
   "polars==2.2.0",
   "pyarrow==26.0.1",
+  "fsspec>=2026.9.0",
   "scikit-learn==1.10.0",
   "joblib==1.6.0",
   "torch==2.15.0",
@@ -38,6 +39,9 @@ mlops = ["mlflow==3.19.0", "ray[tune]==2.61.0"]
 llm = ["transformers==5.27.1"]
 otel = ["opentelemetry-sdk==1.46.2", "opentelemetry-exporter-otlp-proto-http==1.46.2",
         "opentelemetry-exporter-otlp-proto-grpc==1.46.2"]
+# The lake on object storage (s3://, abfs://, gs://) and Amazon MSK's IAM sign-in. The image leaves it out unless built
+# with EXTRAS=mlops,otel,cloud, which every cloud install needs.
+cloud = ["s3fs==2026.9.0", "adlfs==2026.8.0", "gcsfs==2026.12.0", "aws-msk-iam-sasl-signer-python==1.0.2"]
 dev = ["pytest==9.2.0", "pytest-cov", "hypothesis==6.177.3", "testcontainers==4.15.0", "ruff"]
 
 [project.scripts]

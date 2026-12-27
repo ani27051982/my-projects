@@ -61,6 +61,20 @@ helm.sh/chart: {{ printf "%s-%s" .root.Chart.Name .root.Chart.Version }}
 {{- end -}}
 {{- end -}}
 
+{{/* The Kafka password from the runtime Secret, for user and password sign-in; Java takes both in one JAAS line. */}}
+{{- define "crewops.kafkaPasswordEnv" -}}
+{{- $k := .root.Values.config.kafka -}}
+{{- if and $k.saslMechanism (ne $k.saslMechanism "AWS_MSK_IAM") }}
+- name: KAFKA_SASL_PASSWORD
+  valueFrom: {secretKeyRef: {name: {{ .root.Values.runtimeSecret.name }}, key: kafka-sasl-password}}
+{{- if eq .kind "java" }}
+{{- $module := ternary "scram.ScramLoginModule" "plain.PlainLoginModule" (hasPrefix "SCRAM" $k.saslMechanism) }}
+- name: SPRING_KAFKA_PROPERTIES_SASL_JAAS_CONFIG
+  value: {{ printf "org.apache.kafka.common.security.%s required username=\"%s\" password=\"$(KAFKA_SASL_PASSWORD)\";" $module $k.saslUsername | squote }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
 {{/* True ("true") when vLLM runs behind an InferencePool (two or more replicas). */}}
 {{- define "crewops.inferencePool" -}}
 {{- if and .Values.vllm.enabled .Values.vllm.inferencePool.enabled (gt (int .Values.vllm.replicas) 1) -}}true{{- end -}}

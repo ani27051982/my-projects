@@ -17,6 +17,22 @@ output "redis_host" {
   value = google_redis_instance.main.host
 }
 
+output "redis_port" {
+  description = "6378: Memorystore's port with in-transit encryption."
+  value       = google_redis_instance.main.port
+}
+
+output "redis_auth_string" {
+  description = "The password in the redis-url secret."
+  value       = google_redis_instance.main.auth_string
+  sensitive   = true
+}
+
+output "redis_ca_certs" {
+  description = "For config.redisCaCert in values-gcp.yaml: the instance's own certificate authorities (public, not secret)."
+  value       = join("\n", google_redis_instance.main.server_ca_certs[*].cert)
+}
+
 output "kafka_cluster" {
   description = "Managed Kafka cluster id; empty with kafka_mode = self-hosted."
   value       = var.kafka_mode == "managed" ? google_managed_kafka_cluster.main[0].cluster_id : ""

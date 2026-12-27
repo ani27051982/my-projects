@@ -21,6 +21,7 @@ back, and never hammers MLflow while it is down."""
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
+import io
 import logging
 import re
 import threading
@@ -35,7 +36,7 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from crewops.common import contracts
+from crewops.common import contracts, lake
 from crewops.common.bus import Bus
 from crewops.common.config import Settings
 from crewops.common.consumers import (
@@ -60,9 +61,9 @@ SNAPSHOT_TOPIC = "network.snapshot.v1"
 
 
 def read_snapshot(lake_path: str) -> tuple[pd.DataFrame, str]:
-    """The feature rows of a snapshot and the path of its graph file (local folder or any fsspec URL)."""
+    """The feature rows of a snapshot and the path of its graph file (a local folder or object storage)."""
     base = lake_path.rstrip("/")
-    frame = pd.read_parquet(f"{base}/legs.parquet")
+    frame = pd.read_parquet(io.BytesIO(lake.read(f"{base}/legs.parquet")))
     missing = {"leg_id", "horizon_min", "prop_point"} - set(frame.columns)
     if missing:
         raise ValueError(f"snapshot {lake_path} lacks columns {sorted(missing)}")
@@ -76,7 +77,7 @@ def predict_from_graph(bundle: ModelBundle, frame: pd.DataFrame, graph_path: str
     import torch
 
     assert bundle.gnn is not None
-    graph = torch.load(graph_path, weights_only=False)
+    graph = torch.load(io.BytesIO(lake.read(graph_path)), weights_only=False)
     graph["leg"].x = torch.tensor(bundle.encoder.matrix(frame.reset_index(drop=True)), dtype=torch.float32)
     graph["airport_hour"].x_seq = torch.tensor(bundle.encoder.airport_matrix(graph["airport_hour"].x_seq.numpy()))
     bundle.gnn.eval()

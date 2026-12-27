@@ -39,5 +39,5 @@ services still call the vLLM Service directly. Set it to the internal Gateway's 
 {{- if not .Values.externalSecrets.enabled }}
 
 The services read credentials from the Secret "{{ .Values.runtimeSecret.name }}" (keys: db-password,
-postgres-dsn, mongo-url, redis-url, service-token). Create it, or set externalSecrets.enabled=true.
+postgres-dsn, mongo-url, redis-url, service-token, roster-client-secret{{ if .Values.config.kafka.saslUsername }}, kafka-sasl-password{{ end }}). Create it, or set externalSecrets.enabled=true.
 {{- end }}

@@ -46,6 +46,9 @@ class NotificationFlowIT extends IntegrationTestBase {
     dev.animesh.crewops.notify.service.BriefingTracker briefings;
 
     @Autowired
+    org.springframework.kafka.config.KafkaListenerEndpointRegistry listeners;
+
+    @Autowired
     AckTracker acks;
 
     @Autowired
@@ -82,6 +85,7 @@ class NotificationFlowIT extends IntegrationTestBase {
     void eachAffectedCrewGetsOneMessageThatCanBeAcknowledged() throws Exception {
         String briefing = EventJson.write(new BriefingReady("ev-b", Instant.now(), "brief-42", "shift-1", 1, true, false));
         assertThat(ContractFiles.validateEvent(Topics.BRIEFING_READY, briefing)).isEmpty();
+        kafka.send(Topics.BRIEFING_READY, "brief-42", "not json").get();
         kafka.send(Topics.BRIEFING_READY, "brief-42", briefing).get();
         await().atMost(Duration.ofSeconds(30)).until(() -> briefings.latest().filter("brief-42"::equals).isPresent());
 
@@ -120,6 +124,14 @@ class NotificationFlowIT extends IntegrationTestBase {
         mvc.perform(withToken(post("/acks/{id}", messageId))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("ACKED"));
         mvc.perform(withToken(post("/acks/{id}", "nope"))).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void everyReplicaReadsAllBriefings() {
+        // In a group shared by two replicas, only one of them would hear of a briefing.
+        assertThat(listeners.getListenerContainers())
+                .filteredOn(c -> List.of(c.getContainerProperties().getTopics()).equals(List.of(Topics.BRIEFING_READY)))
+                .singleElement().satisfies(c -> assertThat(c.getGroupId()).startsWith("notification-service-briefings-"));
     }
 
     @Test

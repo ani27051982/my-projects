@@ -29,9 +29,7 @@ class ChannelMetricsIT extends IntegrationTestBase {
                 .andExpect(content().string(containsString("name=\"crew-channel\"")))
                 .andExpect(content().string(containsString("resilience4j_bulkhead_available_concurrent_calls")))
                 .andExpect(content().string(containsString(
-                        "outcome=\"dlq\",service=\"notification-service\",topic=\"roster.changed.v1\"")))
-                .andExpect(content().string(containsString(
-                        "outcome=\"dlq\",service=\"notification-service\",topic=\"briefing.ready.v1\"")));
+                        "outcome=\"dlq\",service=\"notification-service\",topic=\"roster.changed.v1\"")));
         mvc.perform(get("/actuator/circuitbreakers")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.circuit_breakers['crew-channel'].state").value("CLOSED"));
     }

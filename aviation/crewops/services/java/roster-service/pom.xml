@@ -148,6 +148,21 @@
     </dependency>
   </dependencies>
 
+  <profiles>
+    <!-- For Amazon MSK: signs in to Kafka with the pod's IAM role. Docker: build-arg MAVEN_PROFILES=aws. -->
+    <profile>
+      <id>aws</id>
+      <dependencies>
+        <dependency>
+          <groupId>software.amazon.msk</groupId>
+          <artifactId>aws-msk-iam-auth</artifactId>
+          <version>${aws-msk-iam-auth.version}</version>
+          <scope>runtime</scope>
+        </dependency>
+      </dependencies>
+    </profile>
+  </profiles>
+
   <build>
     <plugins>
       <plugin>

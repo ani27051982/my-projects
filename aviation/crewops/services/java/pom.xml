@@ -37,6 +37,8 @@
     <jacoco.minimum.line>0.99</jacoco.minimum.line>
     <spring-cloud.version>2026.0.1</spring-cloud.version>
     <resilience4j.version>2.4.0</resilience4j.version>
+    <!-- Amazon MSK's IAM sign-in, only in images built with the Maven profile aws (docs/cloud-aws.md). -->
+    <aws-msk-iam-auth.version>2.4.1</aws-msk-iam-auth.version>
     <otel-logback-appender.version>2.34.0-alpha</otel-logback-appender.version>
     <!-- Failure tests: Docker Hub image by default (ghcr.io is not reachable everywhere); CI may pass
          -Dtoxiproxy.image=ghcr.io/shopify/toxiproxy:2.12.0 -->

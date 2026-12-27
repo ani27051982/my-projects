@@ -2,10 +2,11 @@
 
 Variables: one boolean per legal crew-to-pairing choice (x), one per pairing variant (y: as planned
 or with round trips cancelled) and one per pairing cancelled outright (z). Constraints: each pairing
-takes exactly one variant or is cancelled; each seat (captain, first officer) of the chosen variant
-is covered by exactly one crew; each crew flies at most one pairing; a crew moved onto another
-crew's pairing is a swap, so that crew must take the first crew's pairing in return. The objective
-adds move costs, cancellation costs and the risk penalty carried by each choice.
+takes exactly one variant or is cancelled (only while it has a leg that has not left); each seat
+(captain, first officer) of the chosen variant is covered by exactly one crew; each crew flies at most
+one pairing; a crew moved onto another crew's pairing is a swap, so that crew must take the first
+crew's pairing in return; a deadhead goes with no choice of the other seat that it makes illegal. The
+objective adds move costs, cancellation costs and the risk penalty carried by each choice.
 """
 
 # Author: Animesh Kumar Dubey
@@ -84,7 +85,7 @@ class RecoveryModel:
                 for rank in RANKS:
                     if rank in sp.original:
                         m.add(sum(self.x[i] for i in by_seat[(pid, v.name, rank)]) == y)
-            if self.allow_cancel:
+            if self.allow_cancel and sp.remaining_legs:
                 z = m.new_bool_var(f"z_{pid}")
                 self.z[pid] = z
                 choices.append(z)
@@ -102,6 +103,8 @@ class RecoveryModel:
                 m.add(sum(self.x[j] for j in back) >= self.x[i])
             else:
                 m.add(self.x[i] == 0)
+        for users, other in c.clashes:
+            m.add(sum(self.x[i] for i in users) + self.x[other] <= 1)
         m.minimize(sum(objective))
 
     def solve(self, time_limit_s: float, seed: int = 0) -> Solution:

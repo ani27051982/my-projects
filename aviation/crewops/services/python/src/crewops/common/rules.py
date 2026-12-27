@@ -2,6 +2,9 @@
 
 This is the Python half of the two independent legality checks; the Java LegalityGuard is the
 other. Both must give the same verdict on every case in rules/fixtures.
+
+Every length of time here is real time. Python subtracts two local times of the same zone by the wall clock, which
+is an hour out on a clock-change night, so lengths and shifts go through UTC. Only the limit tables read the clock.
 """
 
 # Author: Animesh Kumar Dubey
@@ -9,13 +12,28 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
 from crewops.common.paths import rules_dir
 
 HOUR = 3600.0
+
+
+def shift(at: datetime, by: timedelta) -> datetime:
+    """`at` moved by a real length of time, in the same time zone."""
+    return (at.astimezone(UTC) + by).astimezone(at.tzinfo)
+
+
+def hours_between(start: datetime, end: datetime) -> float:
+    return (end.timestamp() - start.timestamp()) / HOUR
+
+
+def overlap_hours(start: datetime, end: datetime, window_start_s: float, window_end_s: float) -> float:
+    """Hours of [start, end] that lie inside the window (given in epoch seconds)."""
+    return max(min(end.timestamp(), window_end_s) - max(start.timestamp(), window_start_s), 0.0) / HOUR
 
 
 @dataclass(frozen=True)
@@ -27,7 +45,7 @@ class Leg:
 
     @property
     def block_hours(self) -> float:
-        return (self.arr - self.dep).total_seconds() / HOUR
+        return hours_between(self.dep, self.arr)
 
 
 @dataclass(frozen=True)
@@ -36,25 +54,33 @@ class Duty:
     report_offset: timedelta = timedelta(minutes=60)
     release_offset: timedelta = timedelta(minutes=30)
 
-    @property
+    @cached_property
     def report(self) -> datetime:
-        return self.legs[0].dep - self.report_offset
+        return shift(self.legs[0].dep, -self.report_offset)
 
     @property
     def last_arr(self) -> datetime:
         return self.legs[-1].arr
 
-    @property
+    @cached_property
     def release(self) -> datetime:
-        return self.last_arr + self.release_offset
+        return shift(self.last_arr, self.release_offset)
 
-    @property
+    @cached_property
     def fdp_hours(self) -> float:
-        return (self.last_arr - self.report).total_seconds() / HOUR
+        return hours_between(self.report, self.last_arr)
 
-    @property
+    @cached_property
     def flight_hours(self) -> float:
         return sum(leg.block_hours for leg in self.legs if not leg.deadhead)
+
+    def fdp_hours_within(self, start_s: float, end_s: float) -> float:
+        """The part of the flight duty period inside a window (epoch seconds)."""
+        return overlap_hours(self.report, self.last_arr, start_s, end_s)
+
+    def flight_hours_within(self, start_s: float, end_s: float) -> float:
+        """The part of the flown legs inside a window (epoch seconds)."""
+        return sum(overlap_hours(leg.dep, leg.arr, start_s, end_s) for leg in self.legs if not leg.deadhead)
 
     @property
     def segments(self) -> int:
@@ -113,7 +139,7 @@ class RuleSet:
         return RuleSet.from_dict(json.loads(path.read_text()))
 
     def duty(self, legs: list[Leg] | tuple[Leg, ...]) -> Duty:
-        return Duty(tuple(sorted(legs, key=lambda leg: leg.dep)), self.report_before, self.release_after)
+        return Duty(tuple(sorted(legs, key=lambda leg: leg.dep.timestamp())), self.report_before, self.release_after)
 
     def rule(self, rule_type: str) -> dict[str, Any] | None:
         return next((r for r in self.rules if r["type"] == rule_type), None)
@@ -157,23 +183,28 @@ class RuleSet:
                     )
                 )
             elif kind == "min_rest":
-                before = [d for d in history if d.report < proposed.report]
-                if before:
-                    previous = max(before, key=lambda d: d.release)
-                    rest = (proposed.report - previous.release).total_seconds() / HOUR
+                rest = rest_before(history, proposed)
+                if rest is not None:
                     if rest < rule["hours"] - 1e-9:
                         verdict.violations.append(Violation(code, f"rest {rest:.2f} h under {rule['hours']} h"))
             elif kind in ("cumulative_fdp", "cumulative_flight_time"):
-                end = proposed.last_arr
-                start = end - timedelta(hours=rule["window_hours"])
-                window = [d for d in [*history, proposed] if start <= d.report <= end]
-                attr = "fdp_hours" if kind == "cumulative_fdp" else "flight_hours"
-                total = sum(getattr(d, attr) for d in window)
+                end_s = proposed.last_arr.timestamp()
+                start_s = end_s - rule["window_hours"] * HOUR
+                within = Duty.fdp_hours_within if kind == "cumulative_fdp" else Duty.flight_hours_within
+                # A duty that began before the window opened counts with the part inside it.
+                total = sum(within(d, start_s, end_s) for d in [*history, proposed])
                 if total > rule["max_hours"] + 1e-9:
                     verdict.violations.append(
                         Violation(code, f"{total:.2f} h in {rule['window_hours']} h over {rule['max_hours']} h")
                     )
         return verdict
+
+
+def rest_before(history: list[Duty], duty: Duty) -> float | None:
+    """Real hours of rest between the crew's latest earlier release and this duty's report; None without one."""
+    report_s = duty.report.timestamp()
+    releases = [d.release.timestamp() for d in history if d.report.timestamp() < report_s]
+    return (report_s - max(releases)) / HOUR if releases else None
 
 
 def legs_from_json(items: list[dict[str, str]]) -> list[Leg]:

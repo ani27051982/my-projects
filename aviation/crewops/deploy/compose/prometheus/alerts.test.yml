@@ -1,0 +1,61 @@
+# Author: Animesh Kumar Dubey
+# Unit tests for alerts.yml: promtool test rules alerts.test.yml. Each feeds the series a service really exposes.
+rule_files: [alerts.yml]
+evaluation_interval: 1m
+tests:
+  - name: a Python breaker opens and the alert names it
+    interval: 1m
+    input_series:
+      - series: 'crewops_circuit_breaker_state{service="risk-engine", breaker="redis-risk-board"}'
+        values: "0 1x10"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CircuitBreakerOpen
+        exp_alerts:
+          - exp_labels: {severity: warn, service: risk-engine, name: redis-risk-board}
+            exp_annotations:
+              summary: Breaker redis-risk-board in risk-engine is open
+              runbook: docs/runbook.md#circuit-breaker-open
+  - name: one dead letter is reported
+    interval: 1m
+    input_series:
+      - series: 'crewops_events_total{service="notam-service", topic="notam.raw.v1", outcome="dlq"}'
+        values: "0x5 1x30"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: DeadLettersGrowing
+        exp_alerts:
+          - exp_labels: {severity: warn, topic: notam.raw.v1}
+            exp_annotations:
+              summary: Messages on notam.raw.v1 are going to the dead-letter topic
+              runbook: docs/runbook.md#alerts
+  - name: solves of 60 to 90 seconds are slow
+    interval: 1m
+    input_series:
+      - series: 'crewops_step_seconds_bucket{service="recovery-solver", step="solve", le="60.0"}'
+        values: "0x40"
+      - series: 'crewops_step_seconds_bucket{service="recovery-solver", step="solve", le="90.0"}'
+        values: "0+1x40"
+      - series: 'crewops_step_seconds_bucket{service="recovery-solver", step="solve", le="+Inf"}'
+        values: "0+1x40"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: SolverSlow
+        exp_alerts:
+          - exp_labels: {severity: warn}
+            exp_annotations:
+              summary: Recovery solves take more than 60 s at p95
+              runbook: docs/runbook.md#alerts
+  - name: the gateway lets requests through without limits
+    interval: 1m
+    input_series:
+      - series: 'crewops_gateway_ratelimit_failopen_total{route="risk"}'
+        values: "0+10x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RateLimitFailOpen
+        exp_alerts:
+          - exp_labels: {severity: warn}
+            exp_annotations:
+              summary: The gateway cannot reach Redis and lets requests through without the caller limits
+              runbook: docs/runbook.md#alerts

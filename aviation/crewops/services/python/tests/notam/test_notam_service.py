@@ -1,11 +1,13 @@
 # Author: Animesh Kumar Dubey
+from datetime import timedelta
+
 import pytest
 from notam_fakes import ILS_EST, RWY, FakeRedis
 
 from crewops.common import contracts
-from crewops.common.bus import MemoryBus
+from crewops.common.bus import DeliveryError, MemoryBus
 from crewops.common.config import Settings
-from crewops.notam import standin
+from crewops.notam import standin, store
 from crewops.notam.cache import NotamCache
 from crewops.notam.llm import LlmError, StandInLlm
 from crewops.notam.service import NotamService, ReviewError
@@ -125,3 +127,87 @@ def test_no_bus_means_no_event(fake_db):
 def test_repository_rejects_unknown_status(fake_db):
     with pytest.raises(ValueError):
         NotamRepository(fake_db).save("x", "JFK", "t", "MAYBE", None, [])
+
+
+def test_a_repeated_message_keeps_a_persons_decision(fake_db):
+    svc, bus = make(fake_db)
+    raw = {"notam_id": "B2001/26", "station": "SFO", "text": ILS_EST}
+    svc.handle_raw(raw)
+    svc.confirm("B2001/26", "ops-anna")
+    again = svc.handle_raw(raw)
+    assert again.status == "CONFIRMED" and again.parsed.runway == "28R" and again.event is None
+    stored = svc.repo.get("B2001/26")
+    assert (stored["status"], stored["confirmed_by"]) == ("CONFIRMED", "ops-anna")
+    assert svc.review.list() == [] and len(bus.messages["notam.parsed.v1"]) == 1
+    changed = svc.handle_raw(raw | {"text": ILS_EST.replace("28R", "28L")})
+    assert changed.status == "REVIEW", "another text is another decision"
+
+
+def test_a_decision_the_broker_did_not_take_stays_open(fake_db):
+    svc, bus = make(fake_db)
+    svc.parse("B2001/26", "SFO", ILS_EST)
+
+    class Down:
+        def publish(self, *args):
+            raise DeliveryError("broker away")
+
+    svc.bus = Down()
+    with pytest.raises(DeliveryError):
+        svc.confirm("B2001/26", "ops-anna")
+    assert [i["notam_id"] for i in svc.review.list()] == ["B2001/26"]
+    svc.bus = bus
+    assert svc.confirm("B2001/26", "ops-anna").status == "CONFIRMED"
+    assert len(bus.messages["notam.parsed.v1"]) == 1
+
+
+def test_two_reviewers_at_once_publish_one_reading(fake_db):
+    svc, bus = make(fake_db)
+    svc.parse("B2001/26", "SFO", ILS_EST)
+    refused = []
+
+    class Slow:
+        """While the first decision waits for the broker, a second person decides the same NOTAM."""
+
+        def publish(self, *args):
+            svc.bus = bus
+            with pytest.raises(ReviewError, match="already") as err:
+                svc.correct("B2001/26", "ops-bob", {})
+            refused.append(err.value)
+            return bus.publish(*args)
+
+    svc.bus = Slow()
+    assert svc.confirm("B2001/26", "ops-anna").status == "CONFIRMED"
+    assert len(refused) == 1
+    assert [e["confirmed_by"] for e in bus.messages["notam.parsed.v1"]] == ["ops-anna"]
+    assert svc.repo.get("B2001/26")["confirmed_by"] == "ops-anna"
+
+
+def test_a_claim_ends_by_itself_when_its_pod_is_gone(fake_db, monkeypatch):
+    svc, _ = make(fake_db)
+    svc.parse("B2001/26", "SFO", ILS_EST)
+    assert svc.review.claim("B2001/26") and not svc.review.claim("B2001/26")
+    assert [i["notam_id"] for i in svc.review.list()] == ["B2001/26"], "a claimed NOTAM still shows in the queue"
+    later = store._now() + timedelta(seconds=store.CLAIM_S + 1)
+    monkeypatch.setattr(store, "_now", lambda: later)
+    assert svc.confirm("B2001/26", "ops-anna").status == "CONFIRMED"
+
+
+def test_a_claim_that_cannot_be_given_back_does_not_hide_the_cause(fake_db):
+    svc, _ = make(fake_db)
+    svc.parse("B2001/26", "SFO", ILS_EST)
+
+    def away(*args):
+        raise ConnectionError("mongo away")
+
+    svc.repo.save = svc.review.release = away
+    with pytest.raises(ConnectionError, match="mongo away"):
+        svc.confirm("B2001/26", "ops-anna")
+
+
+def test_daily_hours_are_counted_apart_from_an_unsure_model(fake_db):
+    svc, _ = make(fake_db)
+    assert svc.parse("A1234/26", "JFK", RWY.replace("\nE)", "\nD) 0600-0800 DAILY\nE)")).status == "REVIEW"
+    count = svc.metrics.registry.get_sample_value
+    labels = {"service": "notam-service", "topic": "notam.parsed.v1"}
+    assert count("crewops_events_total", labels | {"outcome": "review_daily_hours"}) == 1
+    assert count("crewops_events_total", labels | {"outcome": "review"}) is None

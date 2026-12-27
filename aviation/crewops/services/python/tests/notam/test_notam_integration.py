@@ -35,7 +35,11 @@ def test_repository_and_review_queue_on_mongo(mongo_db):
 
     review.enqueue("B2001/26", "SFO", ILS_EST, None, ["confidence 0.70 is under 0.80"])
     assert review.list()[0]["reasons"]
+    assert review.claim("B2001/26") and not review.claim("B2001/26")
+    review.release("B2001/26")
+    assert review.claim("B2001/26")
     review.resolve("B2001/26", "ops", "correct", {"x": 1})
+    assert not review.claim("B2001/26")
     assert review.list() == [] and review.list("RESOLVED")[0]["resolution"]["by"] == "ops"
 
 

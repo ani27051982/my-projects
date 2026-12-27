@@ -196,7 +196,9 @@ def test_middleware_passes_other_scopes_through():
 
 
 # OTLP ---------------------------------------------------------------------------------------------------------
-def test_otlp_is_off_without_an_endpoint_or_exporter(caplog):
+def test_otlp_is_off_without_an_endpoint_or_exporter(caplog, monkeypatch):
+    # The exporter is an extra; behave as if it is missing also where it is installed.
+    monkeypatch.setitem(sys.modules, "opentelemetry.exporter.otlp.proto.http.trace_exporter", None)
     assert logs.configure_otlp("svc", env={}) is None
     with caplog.at_level(logging.WARNING, logger="crewops.common.logs"):
         assert logs.configure_otlp("svc", env={"OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector:4318"}) is None

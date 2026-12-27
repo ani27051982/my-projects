@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+import threading
 
 import pytest
 
@@ -152,3 +153,85 @@ def test_sync_works_for_an_engine_without_cached_specs(world):
     assert sync.handle("roster.changed.v1", event) == {crew, reserve}
     assert not hasattr(engine, "_specs") and sync.status() == {"roster_version": 5, "options_applied": 1}
     assert reserve in engine.world.crew_on(pid).values()
+
+
+def _change(version, option, *changes):
+    return envelope({"option_id": option, "roster_version": version, "crew_ids": ["x"], "changes": list(changes)})
+
+
+def _state(world):
+    return (
+        {c: sorted(p) for c, p in world.rosters.items() if p},
+        {k: (p.duties, p.dates, p.deadhead) for k, p in world.pairings.items()},
+    )
+
+
+def _three_changes(world):
+    """Version 2 gives a pairing to a reserve, 3 moves it on from that reserve, 4 cancels its first leg."""
+    pid, _, crew, _, reserve = _two_flyers(world)
+    second = next(r for r in world.reserves(rank=cr.CAPTAIN) if r != reserve)
+    leg = world.pairings[pid].leg_ids[0]
+    return [
+        _change(2, "o2", {"type": "RESERVE", "crew_id": crew, "pairing_id": pid, "other_crew_id": reserve}),
+        _change(3, "o3", {"type": "RESERVE", "crew_id": reserve, "pairing_id": pid, "other_crew_id": second}),
+        _change(4, "o4", {"type": "CANCEL", "pairing_id": pid, "leg_id": leg}),
+    ]
+
+
+@pytest.mark.parametrize("order", [(1, 0, 2), (2, 1, 0), (1, 2, 0), (0, 2, 1, 1, 0), (2, 0, 2, 1)])
+def test_changes_in_any_order_end_in_the_same_world(base_world, order):
+    expected, world = copy.deepcopy(base_world), copy.deepcopy(base_world)
+    events = _three_changes(base_world)
+    in_order = rsy.RosterSync(Engine(expected))
+    for event in events:
+        in_order.handle("roster.changed.v1", event)
+    sync, versions = rsy.RosterSync(Engine(world)), []
+    for k in order:
+        sync.handle("roster.changed.v1", events[k])
+        versions.append(sync.roster_version or 0)
+    assert _state(world) == _state(expected) != _state(base_world)
+    assert versions == sorted(versions) and sync.status() == {"roster_version": 4, "options_applied": 3}
+
+
+def test_a_change_that_needs_a_missing_one_waits_for_it(world):
+    second, third, _ = _three_changes(world)
+    before = _state(world)
+    sync = rsy.RosterSync(Engine(world))
+    assert sync.handle("roster.changed.v1", third) == set()  # nothing half applied, nothing dead-lettered
+    assert _state(world) == before
+    assert sync.status() == {"roster_version": None, "options_applied": 0, "waiting": 1}
+    sync.handle("roster.changed.v1", second)
+    assert sync.status() == {"roster_version": 3, "options_applied": 2}
+
+
+def test_a_gap_does_not_hold_back_a_change_that_can_be_applied(world):
+    fourth = _three_changes(world)[2]
+    sync = rsy.RosterSync(Engine(world))
+    assert sync.handle("roster.changed.v1", fourth)
+    assert sync.status() == {"roster_version": 4, "options_applied": 1}
+
+
+def test_a_late_change_that_does_not_fit_takes_no_other_change_with_it(world):
+    second, third, fourth = _three_changes(world)
+    engine = Engine(world)
+    sync = rsy.RosterSync(engine)
+    sync.handle("roster.changed.v1", second)
+    sync.handle("roster.changed.v1", fourth)
+    before = _state(world)
+    misfit = _change(3, "o3-bad", {**third["changes"][0], "crew_id": "C-nobody"})
+    with pytest.raises(ValueError, match="does not hold"):
+        sync.handle("roster.changed.v1", misfit)
+    assert _state(world) == before
+    assert sync.status() == {"roster_version": 4, "options_applied": 2}
+
+
+def test_waiting_for_a_version(world):
+    second = _three_changes(world)[0]
+    sync = rsy.RosterSync(Engine(world))
+    assert sync.wait_for(1, 0), "the first roster is version 1; no change is needed for it"
+    assert not sync.wait_for(2, 0.01)
+    arrives = threading.Timer(0.1, sync.handle, ("roster.changed.v1", second))
+    arrives.start()
+    assert sync.wait_for(2, 10)
+    arrives.join()
+    assert not sync.wait_for(3, 0)

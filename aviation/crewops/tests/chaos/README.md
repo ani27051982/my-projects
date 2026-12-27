@@ -24,7 +24,7 @@ docker compose down -v
 | PostgreSQL | The gateway answers `503` with `"status": "DEGRADED"` and a reason; its `crew-ops-api` breaker is `OPEN` in `/actuator/circuitbreakers` | Calls answer 200; the breaker is `CLOSED` |
 | Kafka (Redpanda) | An approval is accepted (or, with no plan ready, a recovery request): the event waits in the outbox | The outbox delivers it to `roster.changed.v1` / `recovery.requested.v1` |
 | LLM | Every NOTAM goes to the review queue (`status: REVIEW`), none is lost; notam-service shows `DEGRADED` on `/health/breakers` | NOTAMs are accepted again; `/health/breakers` is `UP` |
-| MongoDB | notam-service stays alive; reads fail cleanly within the gateway timeout | NOTAM reads answer 200 |
+| MongoDB | notam-service stays alive; reads are answered with `503` within the gateway timeout | NOTAM reads answer 200 |
 
 Kafka needs a special listener: Redpanda advertises `toxiproxy:29092` on its `CHAOS` listener, so after the
 bootstrap every client connection still goes through the proxy. The LLM is `llm_standin_server.py`, an

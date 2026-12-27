@@ -87,7 +87,7 @@ def test_briefing_service_wiring_creates_indexes_and_writes(fake_mongo):
     [client] = fake_mongo.made
     assert client.kwargs == {"serverSelectionTimeoutMS": 5000, "tz_aware": True}
     assert set(client.db["briefings"].indexes) == {"briefing_version_unique", "shift_version"}
-    facts = FactSheet.build("S-20261223-AM", RISK, OPTIONS, NOTAMS, WEATHER, now=NOW)
+    facts = FactSheet.build("S-20261223-AM", RISK, [OPTIONS], NOTAMS, WEATHER, now=NOW)
     saved = svc.create(facts, "crew")
     assert saved["grounded"] and saved["version"] == 1
     assert client.db["briefings"].count_documents({}) == 1

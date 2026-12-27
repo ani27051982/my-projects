@@ -461,6 +461,7 @@ jobs:
       - name: Alert rules, Prometheus, Alertmanager, Loki and collector configs load
         run: |
           docker run --rm -v "$PWD/prometheus:/p:ro" --entrypoint promtool prom/prometheus:v3.2.1 check rules /p/alerts.yml
+          docker run --rm -v "$PWD/prometheus:/p:ro" --entrypoint promtool prom/prometheus:v3.2.1 test rules /p/alerts.test.yml
           docker run --rm -v "$PWD/prometheus:/p:ro" -v "$PWD/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro" \
             --entrypoint promtool prom/prometheus:v3.2.1 check config /p/prometheus.yml
           docker run --rm -v "$PWD/alertmanager:/a:ro" --entrypoint amtool prom/alertmanager:v0.35.1 \
@@ -515,7 +516,7 @@ jobs:
           print("services with logs in Loki:", names)
           missing = [s for s in ("api-gateway", "crew-ops-api", "risk-engine", "notam-service") if s not in names]
           if missing:
-              print("::warning::no OTLP logs yet from", missing, "(check the service's OTLP log export settings)")
+              raise SystemExit(f"no OTLP logs from {missing} (check the service's OTLP log export settings)")
           PY
       - name: Every service is scraped by Prometheus
         run: |
@@ -551,6 +552,8 @@ jobs:
         run: docker compose up --build -d --wait --wait-timeout 900 $(docker compose config --services | grep -vx ml-pipeline)
       - name: Replay a day, so the risk board has clusters to recover
         run: |
+          # An approval names crews and pairings, so roster-service needs the same simulated roster.
+          docker compose exec -T ingest-service crewops roster seed
           docker compose --profile replay run --rm replay-day
           python3 - <<'PY'
           import sys, time
@@ -564,7 +567,7 @@ jobs:
                   break
               time.sleep(5)
           else:
-              print("::warning::no risk items after 10 minutes; the recovery flow will be skipped")
+              raise SystemExit("no risk items after 10 minutes, so the recovery flow has nothing to do")
           PY
       # As the runner's user, so k6 can write its summary into the checked-out folder (the image's own user cannot).
       - name: k6 smoke (k6 2.4.0)

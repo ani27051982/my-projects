@@ -10,6 +10,7 @@
       "minLength": 1
     },
     "occurred_at": {
+      "description": "The time the forecast is made for (the snapshot's as_of), not when it was sent. In a replay it is simulated time. risk-engine and recovery-solver take it as now.",
       "type": "string",
       "format": "date-time"
     },

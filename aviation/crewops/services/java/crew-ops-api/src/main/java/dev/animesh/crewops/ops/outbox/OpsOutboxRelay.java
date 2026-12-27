@@ -21,9 +21,9 @@ import dev.animesh.crewops.ops.service.EventSink;
 import dev.animesh.crewops.ops.service.KafkaEventSink;
 
 /**
- * Publishes unsent ops.outbox_event rows to Kafka in id order. Rows are locked with FOR UPDATE SKIP
- * LOCKED so replicas can poll together; a failed send stops the batch and the row is tried again on
- * the next poll (at-least-once; consumers skip repeated event ids).
+ * Publishes unsent ops.outbox_event rows to Kafka in id order. Replicas can poll together, but an
+ * advisory lock lets only one send at a time, so events keep their order; a failed send stops the batch
+ * and the row is tried again on the next poll (at-least-once: a consumer may see an event twice).
  */
 @Component
 public class OpsOutboxRelay {
@@ -70,8 +70,11 @@ public class OpsOutboxRelay {
     /** Publishes one batch; returns how many rows were marked sent. */
     public int relay() {
         Integer count = tx.execute(status -> {
+            if (!outbox.lockRelay("kafka")) {
+                return 0;
+            }
             int done = 0;
-            for (OutboxRow row : outbox.lockUnsent(props.batchSize())) {
+            for (OutboxRow row : outbox.unsentEvents(props.batchSize())) {
                 try {
                     kafka.send(row.topic(), row.key(), row.payload());
                 } catch (RuntimeException e) {

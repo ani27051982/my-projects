@@ -22,7 +22,7 @@ Control centres usually see this chain only as it happens, and fix it by phone a
 
 1. **Feeds come in.** ingest-service replays a flight day as live events and polls weather and NOTAM sources, each behind a rate limit and a breaker.
 2. **The network becomes a graph.** Every 15 minutes graph-builder links legs by aircraft and airport-hour and writes a snapshot.
-3. **Delays are forecast.** delay-forecaster gives p10, p50 and p90 departure delay 2, 4 and 6 hours ahead, from a graph neural network.
+3. **Delays are forecast.** delay-forecaster gives p10, p50 and p90 departure delay 2, 4 and 6 hours ahead, from the trained model named in `MODEL_URI`. Without one, as in the local stack, the propagation baseline answers.
 4. **Risk is simulated.** risk-engine runs 2,000 Monte Carlo paths and gives each crew a chance of breaking a duty limit or missing a connection.
 5. **Plans are solved.** recovery-solver uses OR-Tools CP-SAT to find up to three legal plans within 60 seconds.
 6. **A person decides.** The controller compares plans in the console and approves or rejects one. A different person must approve rule-set and model changes.
@@ -49,26 +49,26 @@ All numbers come from runs on the build machine. Full detail is in the [model ca
 
 | Risk | Monte Carlo | Propagation baseline |
 |---|---|---|
-| Duty breach | **0.01516** | 0.02218 |
+| Duty breach | **0.01452** | 0.02089 |
 | Missed connection | **0.00893** | 0.00991 |
 
 The forecasts behind this test are a stand-in from the simulator, not the graph model.
 
-**Solver.** A simulated thunderstorm at ATL: two problems, the largest cluster (16 crews at risk) and every at-risk crew at ATL (22). CP-SAT returned 3 plans for each, proven optimal, in 0.73 to 0.97 seconds ([solver timing](ml/results/solver-timing.json)).
+**Solver.** A simulated thunderstorm at ATL: two problems, the largest cluster (16 crews at risk) and every at-risk crew at ATL (22). CP-SAT returned 3 plans for each, proven optimal, in 0.68 to 0.74 seconds ([solver timing](ml/results/solver-timing.json)).
 
-**NOTAM reading.** Measured only with a rule-based stand-in on 300 synthetic NOTAMs: 100% of fields right, 9.7% sent to review. This is **not** a language model, and the score says nothing about one. No real model has run anywhere yet.
+**NOTAM reading.** Measured only with a rule-based stand-in on 300 synthetic NOTAMs: 100% of fields right, 33.3% sent to review (26.3% because the NOTAM limits the hours of each day, which the event cannot hold; the rest because the end time is an estimate). This is **not** a language model, and the score says nothing about one. No real model has run anywhere yet.
 
 **Tests.**
 
 | Part | Tests | Line coverage |
 |---|---|---|
-| Java (5 modules) | 262, 0 failures | 100% in every module (crewops-common, roster-service, crew-ops-api, notification-service, api-gateway) |
-| Python 3.13 | 408 passed, plus the real-LLM test that runs in CI only | 100% line coverage in every package; 99.95% with branches |
-| Console | 57 | 99.8%; production build OK |
+| Java (5 modules) | 311, 0 failures | 100% in every module (crewops-common, roster-service, crew-ops-api, notification-service, api-gateway) |
+| Python 3.13 | 580 passed, plus the real-LLM test that runs in CI only | 100% line coverage in every package; 99.91% with branches |
+| Console | 62 | 99.8%; production build OK |
 
 Every part fails CI below 99% line coverage.
 
-The Toxiproxy failure tests ran for real here: 6 in Java and 5 in Python, with `shopify/toxiproxy:2.1.4`.
+The Toxiproxy failure tests ran for real here: 8 in Java and 5 in Python, with `shopify/toxiproxy:2.1.4`.
 
 ## Architecture
 
@@ -100,7 +100,7 @@ Every diagram is drawn from what was built. Every layer is joined to the layer a
 
 ![HLD-6 AWS deployment](docs/architecture/diagrams/CrewOps-HLD-6-AWS-deployment.png)
 
-**HLD-7. ML pipeline.** Data, training, the promotion gate and shadow scoring.
+**HLD-7. ML pipeline.** Data, training and the promotion gate.
 
 ![HLD-7 ML pipeline](docs/architecture/diagrams/CrewOps-HLD-7-ML-pipeline.png)
 
@@ -177,7 +177,7 @@ docker compose --profile replay run --rm replay-day    # plays one simulated sto
 From the replay on, every step runs on Kafka: graph-builder snapshots the feed, delay-forecaster forecasts each
 snapshot, risk-engine scores the forecasts, crew-ops-api opens a scenario for each cluster at risk, recovery-solver
 answers it with plans, and briefing-service writes the shift briefing. The seed gives roster-service the same
-crews, pairings and assignments that the risk engine and the solver plan with, so an approved plan applies.
+crews, pairings, assignments and last 28 days of duty that the risk engine and the solver plan with, so an approved plan applies.
 
 Without building images, `tests/e2e/run_local.sh` runs the infrastructure in Compose and every service as a host
 process, replays the day and runs the end-to-end check (the last run is in
@@ -222,9 +222,9 @@ k6 run tests/load/crewops.js        # load smoke; PROFILE=normal, peak or soak f
 
 **Resilience** (diagram LLD-8):
 
-- **The gateway** has a breaker per route. A failure answers `503 {"status":"DEGRADED"}` with `Retry-After`. Only GET is retried.
+- **The gateway** has a breaker per service, and one of their own for decisions and for reading a NOTAM. A failure answers `503 {"status":"DEGRADED"}` with `Retry-After`. Only GET is retried.
 - **Rate limits** are per user in Redis, with the IETF RateLimit headers. If Redis fails, requests pass and a metric counts them.
-- **Load shedding** in crew-ops-api and the Python services drops cheap reads first. Approvals and solves are never shed.
+- **Load shedding** in crew-ops-api and the Python services drops cheap reads first, with 429. Approvals and solves are never shed.
 - **crew-ops-api → roster-service** uses retry, breaker, time limit and bulkhead. The option id is the idempotency key, so a retry cannot change the roster twice.
 - **Outboxes** in crew-ops-api and roster-service keep events in PostgreSQL until Kafka takes them.
 - **Python breakers** guard the LLM, Redis, MongoDB, the model registry and the weather and NOTAM sources. Each has a fallback: review queue, template, stale board, propagation baseline.
@@ -285,10 +285,10 @@ AWS is recommended; Azure and Google Cloud use the same Helm chart. Each guide l
 - **The graph model ties gradient boosting** on this data. Only New York departures are in it, so most signal is tabular.
 - **Risk and solver run on the simulated airline,** not a real roster. The risk test used simulator forecasts.
 - **No language model has run.** NOTAM numbers come from a rule-based stand-in. The real small model runs only in the weekly CI job.
-- **Every service consumes its topics.** graph-builder, delay-forecaster, risk-engine, recovery-solver, notam-service and briefing-service read Kafka in their own consumer groups (named after the service; KEDA scales risk-engine and recovery-solver on theirs), commit after handling and send poison messages to `<topic>.dlq`. The HTTP endpoints (`POST /forecast`, `/runs`, `/solve`, `/notams/parse`, `/briefings`) stay for tests and manual runs.
+- **Every service consumes its topics.** delay-forecaster, risk-engine, recovery-solver, notam-service and briefing-service share their work in a consumer group named after the service (KEDA scales risk-engine and recovery-solver on theirs), commit after the result is confirmed on Kafka and send poison messages to `<topic>.dlq`. graph-builder and the state feeds read from the start in a group per replica; what they cannot read is logged and counted. The HTTP endpoints (`POST /forecast`, `/runs`, `/solve`, `/notams/parse`, `/briefings`) stay for tests and manual runs.
 - **The roster is the simulated airline's.** `crewops roster seed` writes it into roster-service; risk-engine and recovery-solver follow approved changes on `roster.changed.v1`. A plan that changes nothing ("every crew stays legal") cannot be approved yet: roster-service needs at least one change.
-- **Run on the build machine:** all tests above, the Toxiproxy failure tests, Compose config for every profile, the infrastructure and logging containers healthy, a log line found in Loki by `trace_id`, a test alert delivered to Mailpit, and the end to end check with the infrastructure in Compose and all eleven services as host processes (`tests/e2e/run_local.sh`): replay, snapshots, forecasts, risk items, a scenario with plans, an approval through the gateway, `roster.changed.v1`, the change in roster-service's tables, a parsed NOTAM and a briefing.
-- **CI only, not run here:** helm lint and the kind install, Terraform validate, k6, the Grype and Syft scans, gitleaks, full-stack chaos, the end to end check on the service images, image builds.
+- **Run on the build machine:** all tests above, the Toxiproxy failure tests, Compose config for every profile, the infrastructure and logging containers healthy, a log line found in Loki by `trace_id`, a test alert delivered to Mailpit, and the end to end check with the infrastructure in Compose and all eleven services as host processes (`tests/e2e/run_local.sh`): replay, snapshots, forecasts, risk items, a scenario with plans, an approval through the gateway, `roster.changed.v1`, the change in roster-service's tables, a parsed NOTAM and a briefing. The k6 smoke ran against the same processes: every limit held.
+- **CI only, not run here:** helm lint and the kind install, Terraform validate, the Grype and Syft scans, gitleaks, full-stack chaos, the end to end check on the service images, image builds.
 - **Nothing is deployed** to any cloud, and no GPU was used.
 
 ## Find your way

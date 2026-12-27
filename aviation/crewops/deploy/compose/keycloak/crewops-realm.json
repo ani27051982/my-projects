@@ -79,7 +79,22 @@
       "attributes": {
         "pkce.code.challenge.method": "S256",
         "post.logout.redirect.uris": "http://localhost:5173/*##http://localhost:8080/*##http://crewops.localtest.me/*"
-      }
+      },
+      "protocolMappers": [
+        {
+          "name": "crew id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "crew_id",
+            "claim.name": "crew_id",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
     },
     {
       "clientId": "crewops-e2e",
@@ -93,7 +108,22 @@
       "serviceAccountsEnabled": false,
       "fullScopeAllowed": true,
       "redirectUris": [],
-      "webOrigins": []
+      "webOrigins": [],
+      "protocolMappers": [
+        {
+          "name": "crew id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "crew_id",
+            "claim.name": "crew_id",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
     }
   ],
   "users": [
@@ -230,6 +260,11 @@
       "lastName": "Crew",
       "email": "crew-1@example.test",
       "emailVerified": true,
+      "attributes": {
+        "crew_id": [
+          "C-0193"
+        ]
+      },
       "realmRoles": [
         "crew"
       ],

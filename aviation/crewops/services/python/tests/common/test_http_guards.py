@@ -160,7 +160,7 @@ def test_shedding_middleware_under_real_concurrency():
             return shed, critical, probe, done
 
     shed, critical, probe, done = asyncio.run(scenario())
-    assert shed.status_code == 503 and shed.headers["retry-after"] == "2" and shed.json()["priority"] == "LOW"
+    assert shed.status_code == 429 and shed.headers["retry-after"] == "2" and shed.json()["priority"] == "LOW"
     assert critical.status_code == 200 and probe.status_code == 200
     assert all(r.status_code == 200 for r in done) and shedder.in_flight == 0
 

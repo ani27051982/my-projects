@@ -3,7 +3,8 @@
 groups:
   - name: crewops-logs
     rules:
-      # ml-pipeline is a job with no metrics endpoint: the promotion gate's verdict is only in its log.
+      # The promotion gate runs in Airflow's nightly retrain (crewops ml backtest and gate), not in the training job.
+      # Those commands have no metrics endpoint: they log a failure as ml-pipeline.
       - alert: ModelGateFailed
         expr: sum by (service_name) (count_over_time({service_name="ml-pipeline"} |~ "(?i)gate failed" [1h])) > 0
         for: 0m

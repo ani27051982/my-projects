@@ -15,8 +15,10 @@ from fractions import Fraction
 from typing import Any
 
 WIND = re.compile(r"\b(?P<dir>\d{3}|VRB)(?P<spd>\d{2,3})(?:G(?P<gust>\d{2,3}))?KT\b")
-VIS = re.compile(r"\s(?:(?P<whole>\d{1,2})\s)?(?P<num>\d{1,2})(?:/(?P<den>\d{1,2}))?SM\b")
+# M and P stand for less and more than the value that follows (M1/4SM is dense fog); the value is kept.
+VIS = re.compile(r"\s(?:(?P<whole>\d{1,2})\s)?[MP]?(?P<num>\d{1,2})(?:/(?P<den>\d{1,2}))?SM\b")
 TEMP = re.compile(r"\s(?P<t>M?\d{2})/(?P<d>M?\d{2})?\s")
+REPORT_TYPE = re.compile(r"^\s*(?:METAR|SPECI)\s+")
 PRECIP = re.compile(r"\bP(?P<p>\d{4})\b")
 TIME = re.compile(r"\b(?P<day>\d{2})(?P<hh>\d{2})(?P<mm>\d{2})Z\b")
 
@@ -80,6 +82,7 @@ def encode(
 
 def decode(raw: str) -> dict[str, Any]:
     """Fields of a METAR line: station, day/hour/minute, wind, gust, visibility, temperature, precipitation."""
+    raw = REPORT_TYPE.sub("", raw)
     text = f" {raw.strip()} "
     out: dict[str, Any] = {
         "station": raw.split()[0] if raw.strip() else None,

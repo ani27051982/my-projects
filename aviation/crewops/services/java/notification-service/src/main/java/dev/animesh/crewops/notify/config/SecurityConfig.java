@@ -19,8 +19,9 @@ import dev.animesh.crewops.common.security.ServiceTokenFilter;
 import dev.animesh.crewops.notify.live.LiveSocketHandler;
 
 /**
- * Callers present either the shared service token or any valid JWT from the realm (the crew app
- * acknowledges with the crew member's token). The console's live feed /ws/notifications needs an ops
+ * Callers present a valid JWT from the realm (the crew app acknowledges with the crew member's token) or,
+ * for local Compose, the shared service token. Whose messages a caller may see is checked in
+ * MessageController. The console's live feed /ws/notifications needs an ops
  * role and is the one path where the token may come as ?access_token=, because browsers cannot set
  * headers on a WebSocket; everywhere else a token in the query is ignored.
  */
@@ -36,7 +37,7 @@ public class SecurityConfig {
                                 "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                         .requestMatchers(LiveSocketHandler.PATH).hasAnyRole(props.live().roles().toArray(String[]::new))
                         .anyRequest().authenticated())
-                .addFilterBefore(new ServiceTokenFilter(props.serviceToken(), List.of("scheduler")),
+                .addFilterBefore(new ServiceTokenFilter(props.serviceTokenEnabled() ? props.serviceToken() : null, List.of("scheduler")),
                         BearerTokenAuthenticationFilter.class)
                 .oauth2ResourceServer(o -> o
                         .bearerTokenResolver(new LiveFeedTokenResolver())

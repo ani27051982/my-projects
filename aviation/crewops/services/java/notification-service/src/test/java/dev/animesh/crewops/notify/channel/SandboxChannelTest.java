@@ -18,7 +18,7 @@ class SandboxChannelTest {
     private static final Instant NOW = Instant.parse("2026-03-02T12:00:00Z");
 
     private static SandboxChannel channel(String... failCrews) {
-        return new SandboxChannel(new NotifyProperties("t", null, null,
+        return new SandboxChannel(new NotifyProperties("t", true, null, null,
                 new NotifyProperties.Sandbox(List.of(failCrews)), null));
     }
 

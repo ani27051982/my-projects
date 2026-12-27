@@ -14,6 +14,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.web.filter.OncePerRequestFilter;
 
@@ -25,8 +26,9 @@ import dev.animesh.crewops.ops.config.OpsProperties.LoadShed;
 
 /**
  * Prioritised load shedding. Every API request is given a priority and counted while it runs; when
- * too many run at once the least important work is refused first, with 503 and Retry-After, so the
- * requests that matter still get a database connection:
+ * too many run at once the least important work is refused first, with 429 and Retry-After, so the
+ * requests that matter still get a database connection. It is 429 and not 503 because the gateway takes a
+ * 503 for a failing service: it would send the refused read again and count it against the circuit breaker.
  * <ul>
  *   <li>{@link Priority#CRITICAL}: approve, reject, re-solve and change-request approvals (each also
  *       writes the audit chain). Never shed.</li>
@@ -61,7 +63,7 @@ public final class LoadShedFilter extends OncePerRequestFilter {
         this.normalLimit = settings.normalLimit();
         for (Priority p : new Priority[] {Priority.NORMAL, Priority.LOW}) {
             shed.put(p, Counter.builder("crewops.loadshed.shed").tag("priority", p.name().toLowerCase())
-                    .description("requests refused with 503 because crew-ops-api was overloaded").register(meters));
+                    .description("requests refused with 429 because crew-ops-api was overloaded").register(meters));
         }
         Gauge.builder("crewops.loadshed.in_flight", inFlight, AtomicInteger::get)
                 .description("API requests running now, as counted by the load shedder").register(meters);
@@ -118,14 +120,14 @@ public final class LoadShedFilter extends OncePerRequestFilter {
 
     private void refuse(HttpServletResponse response, Priority priority, int limit) throws IOException {
         String policy = priority == Priority.LOW ? "reads" : "writes";
-        response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
+        response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
         response.setHeader(HttpHeaders.RETRY_AFTER, Long.toString(retryAfterSeconds));
         response.setHeader("RateLimit-Policy", "\"%s\";q=%d;qu=\"concurrent-requests\"".formatted(policy, limit));
         response.setHeader("RateLimit", "\"%s\";r=0;t=%d".formatted(policy, retryAfterSeconds));
         response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.getWriter().write("""
-                {"type":"about:blank","title":"Service Unavailable","status":503,\
+                {"type":"about:blank","title":"Too Many Requests","status":429,\
                 "detail":"crew-ops-api is overloaded; this %s-priority request was shed, try again shortly",\
                 "priority":"%s"}""".formatted(priority.name().toLowerCase(), priority.name()));
     }

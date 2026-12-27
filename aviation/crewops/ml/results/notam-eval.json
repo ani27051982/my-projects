@@ -1,6 +1,6 @@
 {
   "all_fields_correct_rate": 1.0,
-  "auto_accepted": 271,
+  "auto_accepted": 200,
   "auto_accepted_all_correct_rate": 1.0,
   "auto_accepted_with_an_error": 0,
   "backend_failures": 0,
@@ -29,8 +29,9 @@
   "parser": "stand-in parser, not a language model",
   "passes_gate": true,
   "prompt_version": "notam-v1",
-  "review_rate": 0.0967,
+  "review_rate": 0.3333,
   "review_reasons": {
-    "confidence": 29
+    "confidence": 29,
+    "daily_hours": 79
   }
 }

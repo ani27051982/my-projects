@@ -5,6 +5,7 @@ import java.time.Clock;
 import java.util.Map;
 
 import org.springframework.http.MediaType;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
@@ -13,6 +14,7 @@ import tools.jackson.databind.PropertyNamingStrategies;
 import tools.jackson.databind.annotation.JsonNaming;
 
 import dev.animesh.crewops.ops.domain.ModelInfo;
+import dev.animesh.crewops.ops.domain.UnprocessableException;
 import dev.animesh.crewops.ops.domain.UpstreamException;
 
 /**
@@ -51,6 +53,9 @@ public class RestMlflowClient implements MlflowClient {
                     .body(Map.of("name", name, "alias", alias, "version", version))
                     .retrieve()
                     .toBodilessEntity();
+        } catch (HttpClientErrorException.NotFound | HttpClientErrorException.BadRequest e) {
+            throw new UnprocessableException("MLflow has no version " + version + " of " + name + " to promote ("
+                    + e.getStatusCode().value() + ")");
         } catch (RestClientException e) {
             throw new UpstreamException("MLflow did not set alias " + alias + " on " + name + " v" + version, e);
         }

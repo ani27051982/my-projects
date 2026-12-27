@@ -40,6 +40,7 @@ def test_mlflow_down_gives_baseline_then_recovers(bundle_dir, request_body):
         "models:/delay-gnn@champion",
         loader=registry.load,
         breaker=breaker,
+        version_of=lambda uri: "1",
         retry=Retry(max_attempts=2, retry_on=(), retry_if=transient_load_error, sleep=lambda s: None),
     )
     assert registry.calls == 2 and breaker.state is BreakerState.OPEN and not service.ready()

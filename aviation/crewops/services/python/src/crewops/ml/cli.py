@@ -10,6 +10,7 @@ python -m crewops.ml.cli register --bundle ../../ml/artifacts/delay-gnn --alias 
 from __future__ import annotations
 
 import json
+import logging
 import time
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -17,6 +18,7 @@ from pathlib import Path
 import pandas as pd
 import typer
 
+from crewops.common import logs
 from crewops.common.paths import project_root
 from crewops.forecaster.bundle import ModelBundle
 from crewops.ml import tracking
@@ -26,6 +28,7 @@ from crewops.ml.gate import promotion_gate
 from crewops.ml.synthetic import synthetic_network
 from crewops.ml.train import TrainConfig, train_all
 
+log = logging.getLogger(__name__)
 app = typer.Typer(help="CrewOps ML pipeline: delay GNN and baselines", no_args_is_help=True)
 
 SYNTHETIC_SPLITS = {"train": [1], "val": [2], "calib": [3], "test": [4]}
@@ -54,6 +57,17 @@ def load_data(data: str) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, list[int
 def make_dataset(data: str, train_fraction: float, seed: int) -> Dataset:
     legs, weather, splits = load_data(data)
     return build_dataset(legs, weather, splits, train_fraction=train_fraction, seed=seed)
+
+
+def say_verdict(passed: bool, before: str = "") -> None:
+    """Print the promotion gate's verdict. A failure also goes to the log store as a warning (where the collector's
+    address is set), because the alert ModelGateFailed reads it there and a finished job has no metrics endpoint."""
+    line = f"{before}gate {'passed' if passed else 'failed'}"
+    typer.echo(line)
+    otel = None if passed else logs.configure_otlp("ml-pipeline", set_global=False)
+    if otel is not None:
+        log.warning(line)
+        otel.shutdown()
 
 
 @app.command()
@@ -160,8 +174,7 @@ def backtest(
         typer.echo(
             f"{model:12s} pinball {o['pinball']:.3f}  mae_p50 {o['mae_p50']:.2f}  coverage {o['coverage_80']:.3f}"
         )
-    verdict = "passed" if results["gate"]["passed"] else "failed"
-    typer.echo(f"winner {results['winners'].get('overall')}; gate {verdict}")
+    say_verdict(results["gate"]["passed"], f"winner {results['winners'].get('overall')}; ")
 
 
 @app.command()
@@ -174,7 +187,7 @@ def gate(
     decision = promotion_gate(json.loads(results.read_text()), candidate=candidate, per_horizon=per_horizon)
     for reason in decision.reasons:
         typer.echo(f"- {reason}")
-    typer.echo("gate passed" if decision.passed else "gate failed")
+    say_verdict(decision.passed)
     raise typer.Exit(0 if decision.passed else 1)
 
 

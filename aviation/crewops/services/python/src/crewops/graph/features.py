@@ -2,8 +2,10 @@
 
 For a leg with scheduled departure S and a horizon h, every feature is computed from what was known at
 T = S - h: an actual time counts only when it is at or before T, a weather report only when it was
-observed at or before T, and the leg's own outcome is never read. Times are handled as float minutes
-since the Unix epoch so the whole year can be encoded with NumPy in a few seconds.
+observed at or before T, and the leg's own outcome is never read. A live snapshot stands at its own time
+(`as_of`): a leg whose T is still ahead is seen from now, so nothing is taken for late that merely has not
+happened yet. Times are handled as float minutes since the Unix epoch so the whole year can be encoded with NumPy
+in a few seconds.
 """
 
 # Author: Animesh Kumar Dubey
@@ -286,8 +288,10 @@ class FeatureEncoder:
         weather: pd.DataFrame | None = None,
         horizons: tuple[int, ...] = HORIZONS,
         targets: list[str] | None = None,
+        as_of: pd.Timestamp | str | None = None,
     ) -> pd.DataFrame:
-        """One row per (target leg, horizon): META columns plus LEG_NUMERIC, all known at T = sched_dep - h."""
+        """One row per (target leg, horizon): META columns plus LEG_NUMERIC, all known at T = sched_dep - h, or at
+        `as_of` when that is earlier. Training leaves `as_of` out: every T is in the past there."""
         df = normalise_legs(legs).sort_values(["sched_dep", "leg_id"], kind="stable").reset_index(drop=True)
         n = len(df)
         sched_dep, sched_arr = to_minutes(df["sched_dep"]), to_minutes(df["sched_arr"])
@@ -312,10 +316,11 @@ class FeatureEncoder:
         weather_index = WeatherIndex(normalise_weather(weather))
 
         rows = np.arange(n) if targets is None else np.flatnonzero(df["leg_id"].isin(list(targets)).to_numpy())
+        latest = np.inf if as_of is None else float(to_minutes(pd.Series([pd.Timestamp(as_of)]))[0])
         frames = []
         for h in horizons:
             r = rows
-            t = sched_dep[r] - h
+            t = np.minimum(sched_dep[r] - h, latest)
             pr, hp = p[r], has_prev[r]
             dep_known = hp & (act_dep[pr] <= t)
             arr_known = hp & (act_arr[pr] <= t)

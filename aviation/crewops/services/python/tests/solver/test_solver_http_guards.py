@@ -32,8 +32,10 @@ def test_idempotency_key_replays_the_first_answer(scenario, fake_redis):
     assert first.status_code == 200 and first.json()["status"] in ("OPTIMAL", "FEASIBLE")
     again = client.post("/solve", json=_body(scenario, "sc-guard-1"), headers=headers)
     assert again.json() == first.json() and again.headers["idempotent-replayed"] == "true"
-    without_key = client.post("/solve", json=_body(scenario, "sc-guard-1"))
-    assert without_key.json()["skipped"] is True  # the worker's own duplicate check still applies
+    event = {**_body(scenario, "sc-guard-1"), "event_id": first.json()["event_id"]}
+    assert client.post("/solve", json=event).json()["options"]
+    without_key = client.post("/solve", json=event)
+    assert without_key.json()["skipped"] is True  # the worker's own duplicate check (by event id) still applies
     reused = client.post("/solve", json=_body(scenario, "sc-guard-2"), headers=headers)
     assert reused.status_code == 422
     assert any(k.startswith("idem:http:recovery-solver:") for k in fake_redis.data)
@@ -48,7 +50,7 @@ def test_overload_sheds_reads_but_never_a_solve(scenario):
     client = TestClient(create_app(_worker(scenario), shedder=shedder))
     shedder.in_flight = 2  # two solves already running
     read = client.get("/openapi.json")
-    assert read.status_code == 503 and read.headers["retry-after"] == "3" and read.json()["priority"] == "LOW"
+    assert read.status_code == 429 and read.headers["retry-after"] == "3" and read.json()["priority"] == "LOW"
     solve = client.post("/solve", json=_body(scenario, "sc-guard-shed"))
     assert solve.status_code == 200 and solve.json()["status"] in ("OPTIMAL", "FEASIBLE")
     assert client.get("/health/ready").status_code == 200 and client.get("/metrics").status_code == 200

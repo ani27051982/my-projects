@@ -41,14 +41,16 @@ def test_app_runs_and_serves_the_board(engine, forecast, fake_redis):
     p = pub.RiskPublisher(MemoryBus(), fake_redis)
     client = TestClient(create_app(engine, p))
     assert client.get("/board/latest").status_code == 404
-    body = {k: forecast[k] for k in ("run_id", "model_version", "forecasts")}
+    body = {k: forecast[k] for k in ("run_id", "occurred_at", "model_version", "forecasts")}
     resp = client.post("/runs", json=body)
     assert resp.status_code == 200 and resp.json()["published"] is True
     latest = client.get("/board/latest").json()
     assert latest["run_id"] == forecast["run_id"] and latest["stale"] is False
     assert client.post("/runs", json={"run_id": "x"}).status_code == 422
+    assert client.post("/runs", json={"run_id": "x", "occurred_at": body["occurred_at"]}).status_code == 422
     bad = {
         "run_id": "x",
+        "occurred_at": body["occurred_at"],
         "model_version": "m",
         "forecasts": [{"leg_id": "nope", "horizon_min": 120, "p10": 0, "p50": 0, "p90": 0}],
     }
@@ -56,3 +58,11 @@ def test_app_runs_and_serves_the_board(engine, forecast, fake_redis):
     assert client.get("/health/ready").json() == {"status": "UP"}
     no_store = TestClient(create_app(engine, pub.RiskPublisher(MemoryBus())))
     assert no_store.get("/board/latest").status_code == 503
+
+
+def test_the_board_is_there_when_the_risk_items_go_out(engine, forecast, fake_redis):
+    bus, run = MemoryBus(), engine.run(forecast)
+    seen = []
+    bus.subscribe("risk.items.v1", lambda event: seen.append((pub.read_latest(fake_redis) or {}).get("run_id")))
+    pub.RiskPublisher(bus, fake_redis).publish(run)
+    assert seen == [run.run_id]

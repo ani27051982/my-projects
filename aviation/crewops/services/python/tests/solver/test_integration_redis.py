@@ -52,6 +52,6 @@ def test_solve_lock_and_idempotency_on_real_redis(scenario, redis_client):
     out = worker.handle(req)
     assert out is not None and out["status"] in ("OPTIMAL", "FEASIBLE")
     assert redis_client.get(lock_key("CL-it")) is None
-    assert redis_client.get(idem_key("it-1", 3)) == out["event_id"]
-    assert 0 < redis_client.ttl(idem_key("it-1", 3)) <= 86400
+    assert redis_client.get(idem_key(req["event_id"])) == out["event_id"]
+    assert 0 < redis_client.ttl(idem_key(req["event_id"])) <= 86400
     worker._release("CL-it", "not-mine")

@@ -29,9 +29,11 @@ import dev.animesh.crewops.roster.repo.RosterRepository;
 @Component
 public class RosterPlanner {
 
-    /** Days of history loaded around a changed pairing: the 672 h window plus a margin. */
-    static final int DAYS_BEFORE = 29;
-    static final int DAYS_AFTER = 2;
+    /**
+     * Days loaded on each side of a changed pairing: the 672 h window plus a margin. Before it for its own
+     * totals, after it because it counts in the totals of the duties that follow.
+     */
+    static final int WINDOW_DAYS = 29;
 
     /**
      * The planned roster.
@@ -126,8 +128,8 @@ public class RosterPlanner {
         Map<String, LocalDate> dates = repo.serviceDates(holdings);
         LocalDate first = affected.stream().map(dates::get).min(LocalDate::compareTo).orElseThrow();
         LocalDate last = affected.stream().map(dates::get).max(LocalDate::compareTo).orElseThrow();
-        LocalDate from = first.minusDays(DAYS_BEFORE);
-        LocalDate to = last.plusDays(DAYS_AFTER);
+        LocalDate from = first.minusDays(WINDOW_DAYS);
+        LocalDate to = last.plusDays(WINDOW_DAYS);
         return holdings.stream().filter(p -> {
             LocalDate d = dates.get(p);
             return !d.isBefore(from) && !d.isAfter(to);

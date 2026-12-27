@@ -1,13 +1,15 @@
 """briefing-service: shift briefings from the structured events on the bus.
 
-- Kafka (KAFKA_BOOTSTRAP set): consumes risk.items.v1, recovery.options.v1, notam.parsed.v1 and wx.observation.v1
-  in group `briefing-service` into the fact collector. A new risk run, plan or parsed NOTAM schedules a briefing
-  for the current shift; the schedule is debounced (BRIEFING_DEBOUNCE_S quiet, BRIEFING_MAX_WAIT_S at most), so a
-  burst gives one new version, published on briefing.ready.v1. Weather only updates the facts.
+- Kafka (KAFKA_BOOTSTRAP set): every replica reads risk.items.v1, recovery.options.v1, notam.parsed.v1 and
+  wx.observation.v1 from the start in a group of its own, so each one knows all the facts, also after a restart.
+  A new risk run, plan or parsed NOTAM reaches one replica (shared group `briefing-service`), which schedules a
+  briefing for the current shift; the schedule is debounced (BRIEFING_DEBOUNCE_S quiet, BRIEFING_MAX_WAIT_S at
+  most), so a burst gives one new version, published on briefing.ready.v1. Weather only updates the facts.
 - HTTP: POST /briefings writes one now (from the collected facts or a given fact sheet); GET lists and reads them.
 
 Shifts are three UTC bands per day, named <BRIEFING_SHIFT_PREFIX>-<yyyymmdd>-<AM|PM|NT>: AM 06-14, PM 14-22 and
-NT 22-06 (a night shift keeps the date it started on).
+NT 22-06 (a night shift keeps the date it started on). The current shift follows the time of the data
+(FactCollector.now), so a replayed day gets its own shifts.
 """
 
 # Author: Animesh Kumar Dubey
@@ -15,7 +17,6 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -30,6 +31,7 @@ from crewops.common.consumers import (
     ConsumeFn,
     ConsumerRunner,
     Debouncer,
+    broadcast_group,
     consumer_lifespan,
     group_id,
     kafka_consumers,
@@ -63,19 +65,21 @@ class BriefingConsumer:
         quiet_s: float = 30.0,
         max_wait_s: float = 120.0,
         prefix: str = "ops",
-        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.service, self.collector = service, collector
-        self.prefix, self.clock = prefix, clock
+        self.prefix = prefix
         self.debouncer = Debouncer("briefing", self.write, quiet_s, max_wait_s, metrics=service.metrics)
         self.last: dict[str, Any] | None = None
 
+    def shift(self) -> str:
+        return shift_of(self.collector.now(), self.prefix)
+
     def handle(self, topic: str, event: dict[str, Any]) -> None:
-        if topic not in INPUT_TOPICS:
-            raise ValueError(f"briefing-service does not consume {topic}")
+        """A message of the shared group. It also goes into the facts, as this replica's own feed may be behind."""
+        if topic not in TRIGGER_TOPICS:
+            raise ValueError(f"{topic} does not start a briefing")
         self.collector.handle(topic, event)
-        if topic in TRIGGER_TOPICS:
-            self.debouncer.offer(shift_of(self.clock(), self.prefix), topic)
+        self.debouncer.offer(self.shift(), topic)
 
     def write(self, shift_id: str, _trigger: Any) -> dict[str, Any]:
         saved = self.service.create(self.collector.facts(shift_id), "dispatcher")
@@ -119,7 +123,7 @@ def create_app(
         return {
             "last": consumer.last,
             "debounce": consumer.debouncer.status(),
-            "current_shift": shift_of(consumer.clock(), consumer.prefix),
+            "current_shift": consumer.shift(),
             "consumers": [r.status() for r in runners],
         }
 
@@ -171,9 +175,13 @@ def build_consumer(
         float(env.get("BRIEFING_MAX_WAIT_S", "120")),
         env.get("BRIEFING_SHIFT_PREFIX", "ops"),
     )
+    state_feed = {"commit": False}
     runners = kafka_consumers(
         "briefing-service",
-        [("facts", group_id("briefing-service", env), list(INPUT_TOPICS), consumer.handle, {})],
+        [
+            ("facts", broadcast_group("briefing-service"), list(INPUT_TOPICS), consumer.collector.handle, state_feed),
+            ("briefings", group_id("briefing-service", env), list(TRIGGER_TOPICS), consumer.handle, {}),
+        ],
         service.metrics,
         env,
         consume,

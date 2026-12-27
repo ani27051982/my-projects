@@ -7,6 +7,13 @@ crewops.common.rules.RuleSet.check on every duty twice: at scheduled times, and 
 at the projected (p50, propagated) delays with the report kept at its scheduled time. A choice is
 legal only if both pass. Each legal choice also gets its breach probability over the Monte Carlo
 delay paths, which becomes the risk penalty and the plan's robustness.
+
+With the clock (`now_s`, the time of the forecast) nothing that has already left is offered: no leg that has
+departed is cancelled, and no crew takes over a duty that has begun or that is closer than the call-out time.
+
+Both roster stores (this world and roster-service) keep an assignment for a whole pairing and a deadhead leg with
+the pairing. So a crew is never moved onto or off a pairing that began on an earlier day (yesterday's flown hours
+would move with it), and a deadhead must leave the pairing's other pilot legal too (`Compiled.clashes`).
 """
 
 # Author: Animesh Kumar Dubey
@@ -46,10 +53,15 @@ class PairingScope:
     variants: list[Variant]
     original: dict[str, str]
     affected: bool
+    departed: frozenset[str] = frozenset()  # today's legs that have left; nothing can be changed about them
+
+    @property
+    def remaining_today(self) -> list[str]:
+        return [leg for leg in self.variants[0].today if leg not in self.departed]
 
     @property
     def remaining_legs(self) -> list[str]:
-        return [*self.variants[0].today, *[leg for duty in self.future for leg in duty]]
+        return [*self.remaining_today, *[leg for duty in self.future for leg in duty]]
 
 
 @dataclass(frozen=True)
@@ -85,6 +97,8 @@ class Compiled:
     original_codes: dict[str, list[str]]  # crew -> codes its own pairing breaks (projected)
     n_paths: int
     checks: int = 0
+    # (options that put one deadhead leg on a pairing, an option of the other seat that this leg makes illegal)
+    clashes: list[tuple[list[int], int]] = field(default_factory=list)
 
     def variant(self, pairing_id: str, name: str) -> Variant:
         return next(v for v in self.pairings[pairing_id].variants if v.name == name)
@@ -118,6 +132,13 @@ class RuleCompiler:
             self._today[ref.crew_id] = (ref.pairing_id, ref.index, ref.leg_ids)
 
     # Scope ---------------------------------------------------------------------------------------
+    def _departed(self, leg_id: str) -> bool:
+        return self.now_s is not None and self._dep_s(leg_id) < self.now_s
+
+    def _began_earlier(self, pairing_id: str) -> bool:
+        """The pairing's first duty was on an earlier day, so its crew has flown part of it."""
+        return self.world.pairings[pairing_id].dates.index(self.day) > 0
+
     def today_pairing(self, crew_id: str) -> str | None:
         hit = self._today.get(crew_id)
         return hit[0] if hit else None
@@ -130,7 +151,7 @@ class RuleCompiler:
         affected_p: list[str] = []
         for c in crew_ids:
             p = self.today_pairing(c)
-            if p and p not in affected_p:
+            if p and p not in affected_p and not all(self._departed(x) for x in self._open_legs(p)):
                 affected_p.append(p)
         bases = {self.world.pairings[p].base for p in affected_p}
         starts = [self._dep_s(self._today_legs(p)[0]) for p in affected_p]
@@ -140,6 +161,8 @@ class RuleCompiler:
             if pid in seen or self.world.pairings[pid].base not in bases:
                 continue
             seen.add(pid)
+            if self._began_earlier(pid):
+                continue
             dep = self._dep_s(legs[0])
             if self.now_s is not None and dep < self.now_s + CALLOUT_S["SWAP"]:
                 continue
@@ -158,6 +181,11 @@ class RuleCompiler:
         p = self.world.pairings[pairing_id]
         return p.duties[p.dates.index(self.day)]
 
+    def _open_legs(self, pairing_id: str) -> list[str]:
+        """The pairing's legs from today on."""
+        p = self.world.pairings[pairing_id]
+        return [leg for duty in p.duties[p.dates.index(self.day) :] for leg in duty]
+
     def variants(self, pairing_id: str) -> list[Variant]:
         p = self.world.pairings[pairing_id]
         legs = list(self._today_legs(pairing_id))
@@ -175,6 +203,8 @@ class RuleCompiler:
             if len(legs) <= 2:
                 break
             a, b = legs[-2], legs[-1]
+            if self._departed(a):
+                break
             round_trip = origin(a) == p.base and dest(b) == p.base and dest(a) == origin(b)
             if not round_trip:
                 break
@@ -285,6 +315,7 @@ class RuleCompiler:
                 self.variants(pid),
                 self.world.crew_on(pid),
                 pid in affected_set,
+                frozenset(x for x in self._today_legs(pid) if self._departed(x)),
             )
         rank_of = {c: self.world.crews[c].rank for c in crews}
         own = {c: self.today_pairing(c) for c in crews if self.today_pairing(c) in scope}
@@ -301,7 +332,9 @@ class RuleCompiler:
                     if not orig and rank not in sp.original:
                         continue
                     move = "KEEP" if orig else ("RESERVE" if self.world.crews[c].is_reserve else "SWAP")
-                    if move == "SWAP" and c not in own:
+                    if move == "SWAP" and (c not in own or pairings[own[c]].today_index > 0):
+                        continue
+                    if move != "KEEP" and sp.today_index > 0:
                         continue
                     if (
                         not orig
@@ -336,4 +369,31 @@ class RuleCompiler:
             original_codes,
             self.paths.n if self.paths is not None else 0,
             self.checks,
+            self._clashes(options, pairings, scope),
         )
+
+    def _clashes(
+        self, options: list[Option], pairings: dict[str, PairingScope], scope: set[str]
+    ) -> list[tuple[list[int], int]]:
+        """For every deadhead a choice puts on a pairing: the choices of the other seat that become illegal with it
+        (or that bring a deadhead of their own, which this one would then get too)."""
+        by_variant: dict[tuple[str, str], list[int]] = {}
+        for i, o in enumerate(options):
+            by_variant.setdefault((o.pairing_id, o.variant), []).append(i)
+        out: list[tuple[list[int], int]] = []
+        for (pid, name), idx in by_variant.items():
+            sp = pairings[pid]
+            variant = next(v for v in sp.variants if v.name == name)
+            users: dict[tuple[str, str], list[int]] = {}
+            for i in idx:
+                if options[i].deadhead_leg is not None:
+                    users.setdefault((options[i].rank, str(options[i].deadhead_leg)), []).append(i)
+            for (rank, leg), group in users.items():
+                plans = self.schedule_for(sp, variant, leg)
+                for j in idx:
+                    mate = options[j]
+                    if mate.rank == rank or mate.deadhead_leg == leg:
+                        continue
+                    if mate.deadhead_leg is not None or self.check_schedule(mate.crew_id, plans, scope):
+                        out.append((group, j))
+        return out

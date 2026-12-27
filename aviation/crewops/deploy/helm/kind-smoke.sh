@@ -54,11 +54,15 @@ k run "probe-$RANDOM" --rm -i --quiet --restart=Never --image=busybox:1.37 \
   }
 
 echo "roster-service refuses everyone but crew-ops-api"
-if k run "probe-$RANDOM" --rm -i --quiet --restart=Never --image=busybox:1.37 --command -- \
-  wget -q -T 5 -O - "http://$RELEASE-roster-service:8082/actuator/health/liveness"; then
-  echo "roster-service answered a stranger; the network policy should refuse it" >&2
-  exit 1
-fi
+# The policy drops the packets, so the only right answer is wget's own time-out. A probe that fails for another
+# reason (no image, no such name, connection refused) proves nothing about the policy.
+answer=$(k run "probe-$RANDOM" --rm -i --quiet --restart=Never --image=busybox:1.37 --command -- \
+  sh -c "wget -q -T 5 -O /dev/null http://$RELEASE-roster-service:8082/actuator/health/liveness && echo answered; true" 2>&1 || true)
+case "$answer" in
+  *answered*) echo "roster-service answered a stranger; the network policy should refuse it" >&2; exit 1 ;;
+  *"timed out"*) echo "refused: $answer" ;;
+  *) echo "the probe did not reach the policy: ${answer:-no output}" >&2; exit 1 ;;
+esac
 
 echo "The Gateway API routes exist"
 k get gateway "$RELEASE"

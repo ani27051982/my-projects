@@ -133,3 +133,30 @@ def test_rest_before_today_needs_both_a_rest_rule_and_an_earlier_duty():
     assert not spec.rest_before_violation  # the same short rest, but no rule asks for rest
     res = BreachScorer(no_rest, table).evaluate(spec, np.zeros((2, 1)), np.zeros((2, 1)))
     assert "MIN_REST" not in res.codes or not res.codes["MIN_REST"].any()
+
+
+def test_a_duty_cut_by_the_window_start_scores_as_ruleset_check_does():
+    """The 168 h window ends at the delayed last arrival, so a delay also moves the part of an old duty it holds."""
+    rules = RuleSet.load()
+    ny = ZoneInfo("America/New_York")
+
+    def at(day, hour):
+        return datetime(2026, 6, day, hour, tzinfo=ny)
+
+    hist = [
+        rules.duty([Leg(at(d, 10), at(d, 12), False, f"w{d}a"), Leg(at(d, 19), at(d, 21), False, f"w{d}b")])
+        for d in range(1, 6)
+    ]
+    legs = [Leg(at(8, 6), at(8, 9), False, "P0"), Leg(at(8, 12), at(8, 15), False, "P1")]
+    rows = [
+        (x.leg_id, "T1", "ATL", "ATL", pd.Timestamp(x.dep).tz_convert("UTC"), pd.Timestamp(x.arr).tz_convert("UTC"))
+        for x in legs
+    ]
+    table = _table(rows)
+    spec = make_spec(rules, table, "C1", "P1", legs, hist, None)
+    arr = np.array([[0.0, 0.0], [0.0, 120.0], [0.0, 400.0]])
+    res = BreachScorer(rules, table).evaluate(spec, np.zeros_like(arr), arr)
+    for k in range(3):
+        duty = delayed_duty(rules, legs, [0.0, 0.0], list(arr[k]))
+        assert {c for c, hit in res.codes.items() if hit[k]} == check_codes(rules, hist, duty, None), k
+    assert res.codes["FDP_168H"].tolist() == [True, True, True]

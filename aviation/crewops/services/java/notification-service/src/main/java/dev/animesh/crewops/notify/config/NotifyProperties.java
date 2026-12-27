@@ -11,6 +11,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * notification-service settings.
  *
  * @param serviceToken     shared secret accepted in X-Service-Token (blank disables it)
+ * @param serviceTokenEnabled accept X-Service-Token at all; off by default, on only in local Compose
  * @param relay            delivery loop settings
  * @param ackEscalateAfter a SENT message not acknowledged after this long is escalated
  * @param sandbox          sandbox channel settings
@@ -18,6 +19,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  */
 @ConfigurationProperties("crewops.notify")
 public record NotifyProperties(String serviceToken,
+                               @DefaultValue("false") boolean serviceTokenEnabled,
                                @DefaultValue Relay relay,
                                @DefaultValue("30m") Duration ackEscalateAfter,
                                @DefaultValue Sandbox sandbox,

@@ -16,8 +16,10 @@ import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterable
+from functools import partial
 from typing import Any
 
+from crewops.common.bus import DeliveryError, KafkaBus, consume_forever
 from crewops.common.telemetry import Metrics
 
 log = logging.getLogger(__name__)
@@ -150,23 +152,12 @@ def kafka_consumers(
     bootstrap = env.get("KAFKA_BOOTSTRAP", "")
     if not bootstrap:
         return []
-    if consume is None:  # pragma: no cover - needs a broker
-        from crewops.common.bus import KafkaBus, consume_forever
-
-        dlq = KafkaBus(bootstrap)
-        consume = _with_dlq(consume_forever, dlq)
+    if consume is None:
+        consume = partial(consume_forever, dlq=KafkaBus(bootstrap), metrics=metrics)
     return [
         ConsumerRunner(name, group, topics, handle, consume, bootstrap, metrics, options=options)
         for name, group, topics, handle, options in specs
     ]
-
-
-def _with_dlq(consume: ConsumeFn, dlq: Any) -> ConsumeFn:  # pragma: no cover - wiring
-    def run(*args: Any, **kwargs: Any) -> None:
-        kwargs.setdefault("dlq", dlq)
-        consume(*args, **kwargs)
-
-    return run
 
 
 def consumer_lifespan(
@@ -194,7 +185,8 @@ class Debouncer:
     `max_wait_s` after its first offer, so a burst of events gives one run and a steady stream still runs.
     `offer` keeps the newest value per key. `flush` runs what is due now (all of it with force=True); the
     background thread calls it every `tick_s`. A failing action is logged and counted; the key is dropped, so
-    the next event offers it again."""
+    the next event offers it again. Only when the broker did not take the result is the key kept for another try.
+    `stop` runs what is still waiting, because the messages behind it are committed."""
 
     def __init__(
         self,
@@ -226,6 +218,12 @@ class Debouncer:
             self._pending[key] = (value, first, now)
             self.offers += 1
 
+    def _keep(self, key: str, value: Any) -> None:
+        """Wait another quiet period with this value, unless a newer one has come in."""
+        now = self.clock()
+        with self._lock:
+            self._pending.setdefault(key, (value, now, now))
+
     @property
     def pending(self) -> int:
         with self._lock:
@@ -256,6 +254,8 @@ class Debouncer:
                     if self.metrics is not None:
                         self.metrics.count(self.name, "debounced_failed")
                     log.exception("%s run for %s failed", self.name, key)
+                    if isinstance(exc, DeliveryError):
+                        self._keep(key, value)
         return out
 
     def start(self) -> None:
@@ -273,6 +273,7 @@ class Debouncer:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout)
+        self.flush(force=True)
 
     def status(self) -> dict[str, Any]:
         return {

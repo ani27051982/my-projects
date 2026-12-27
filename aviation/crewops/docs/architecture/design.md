@@ -80,24 +80,24 @@ Fig. 1 · Architecture
 
 ### Data flow and events
 
-Services hand work to each other through Kafka, so any service can restart without losing a cycle. As built, every service consumes its topics: graph-builder, delay-forecaster, risk-engine, recovery-solver, notam-service and briefing-service each read in a consumer group named after the service (the groups KEDA watches for risk-engine and recovery-solver), commit after handling and send poison messages to `<topic>.dlq`; the three Java services do the same with Spring Kafka. The HTTP endpoints (POST /forecast, /runs, /solve) remain for tests and manual runs. Every topic has a JSON Schema in `contracts/`, checked in CI from both Java and Python.
+Services hand work to each other through Kafka, so any service can restart without losing a cycle. As built, every service consumes its topics: delay-forecaster, risk-engine, recovery-solver, notam-service and briefing-service share their work in a consumer group named after the service (the groups KEDA watches for risk-engine and recovery-solver), commit after handling and send poison messages to `<topic>.dlq`. State that every replica needs (graph-builder’s flight and weather feed, briefing-service’s facts, flight and roster changes in risk-engine and recovery-solver) is read from the start in a group of its own per replica, without commits; what cannot be read there is logged and counted, not sent to `.dlq`, because every start would send it again. A result counts as sent only when the broker has confirmed it; until then the input is not committed. The three Java services consume with Spring Kafka. The HTTP endpoints (POST /forecast, /runs, /solve) remain for tests and manual runs. Every topic has a JSON Schema in `contracts/`, checked in CI from both Java and Python.
 
 | Topic | Key | Producer | Consumers | Holds |
 | --- | --- | --- | --- | --- |
 | `flight.status.v1` | leg id | ingest-service | graph-builder, risk-engine (actual delays) | Scheduled, estimated and actual times |
 | `wx.observation.v1` | ICAO code | ingest-service | graph-builder, briefing-service | Decoded METAR and TAF fields |
-| `notam.raw.v1` | NOTAM id | ingest-service | notam-service | Original NOTAM text |
-| `notam.parsed.v1` | ICAO code | notam-service | briefing-service (graph-builder planned) | Validated restriction |
+| `notam.raw.v1` | station | ingest-service | notam-service | Original NOTAM text |
+| `notam.parsed.v1` | NOTAM id | notam-service | briefing-service (graph-builder planned) | Validated restriction |
 | `network.snapshot.v1` | run id | graph-builder | delay-forecaster | Lake path of the snapshot |
 | `delay.forecast.v1` | run id | delay-forecaster | risk-engine | p10, p50, p90 per leg and horizon |
-| `risk.items.v1` | crew id | risk-engine | crew-ops-api, briefing-service, notification-service | Crews above the threshold |
-| `recovery.requested.v1` | scenario id | crew-ops-api | recovery-solver | Risk cluster and deadline |
+| `risk.items.v1` | run id | risk-engine | crew-ops-api, briefing-service, notification-service | Crews above the threshold |
+| `recovery.requested.v1` | cluster id | crew-ops-api | recovery-solver | Risk cluster and deadline |
 | `recovery.options.v1` | scenario id | recovery-solver | crew-ops-api, briefing-service, notification-service | Ranked plans |
-| `roster.changed.v1` | crew id | roster-service (outbox) | notification-service, recovery-solver, risk-engine | Committed change and version |
-| `rules.changed.v1` | rule set id | crew-ops-api | roster-service, recovery-solver | New rule-set version |
-| `briefing.ready.v1` | shift id | briefing-service | crew-ops-api, notification-service | Briefing id and version |
+| `roster.changed.v1` | `roster`, one key for all, so changes stay in order | roster-service (outbox) | notification-service, recovery-solver, risk-engine | Committed change and version |
+| `rules.changed.v1` | rule set id | crew-ops-api | roster-service | New rule-set version |
+| `briefing.ready.v1` | briefing id | briefing-service | crew-ops-api, notification-service | Briefing id and version |
 
-Every consumer is idempotent: it stores the last event id it handled per key and skips repeats. Failed messages go to a `.dlq` topic with the error, and a dashboard counts them.
+Delivery is at least once, so a repeat must do no harm. recovery-solver stores the event id of each request it answered and skips a redelivery; a new request for the same scenario is always solved. `occurred_at` of `delay.forecast.v1` and `risk.items.v1` is the time the run is for, not the time it was sent; the steps after it take it as “now”. notam-service leaves a NOTAM alone that a person has already decided. delay-forecaster and risk-engine compute again and publish under the same run id; briefing-service writes a new version. Failed messages go to a `.dlq` topic with the error, and a dashboard counts them.
 
 Fig. 2 · One cycle (data flow)
 
@@ -112,7 +112,7 @@ Each store holds one kind of data, and no two services write the same table.
 | PostgreSQL 17 | Airports, flight legs, flight status (monthly partitions), predictions (daily partitions), crews, pairings, assignments, duty rules, risks, scenarios, options, decisions, audit, outbox | Each table has one owning service | Foreign keys and transactions for rosters; partitions keep the time series fast |
 | MongoDB 8 | `notams`, `briefings`, `llm_calls`, `crew_messages` | notam-service, briefing-service, notification-service | Each NOTAM arrives in a different shape; briefings are versioned documents with their sources |
 | Redis | Risk board, duty totals, parsed NOTAMs, idempotency keys, solve locks | See the cache strategy | Sub-millisecond reads for data read many times per cycle |
-| Kafka | The topics above, 7-day retention | All services | Replayable hand-offs |
+| Kafka | The topics above, kept 7 days; `roster.changed.v1` for good | All services | Replayable hand-offs |
 | Object storage | Raw BTS and METAR files, curated Parquet, graph snapshots, MLflow models, backtest reports | ingest-service, graph-builder, ml-pipeline | Cheap, versioned history for training and replays |
 
 MongoDB is the easiest piece to remove: the four collections become JSONB tables in PostgreSQL, and only the two LLM services and the notification service change.
@@ -128,14 +128,15 @@ The cache serves reads that repeat inside one 15-minute cycle. It never holds th
 | Key | Pattern | Writer | Readers | Lifetime and invalidation |
 | --- | --- | --- | --- | --- |
 | `risk:board:{runId}` and `risk:latest` | Write-through per run, pointer swap | risk-engine | crew-ops-api, console | 2 hours; a new run moves the pointer, so readers never see half a board |
-| `crew:duty:{crewId}` | Cache-aside | roster-service | recovery-solver, crew-ops-api | 24 hours; rewritten after every committed change; rebuilt from PostgreSQL on a miss |
+| `crew:duty:{crewId}` | Cache-aside | roster-service | roster-service (`GET /crews/{crewId}/duty`) | 24 hours; rewritten after every committed change; rebuilt from PostgreSQL on a miss |
 | `notam:parsed:{hash}` | Read-through on text + prompt version + model version | notam-service | notam-service | 7 days; a new prompt or model version changes the hash |
 | `idem:{key}` | SET NX | crew-ops-api | crew-ops-api | 24 hours; the unique constraint in PostgreSQL is the final guard |
+| `idem:recovery-solver:{eventId}` | Set after the answer is on Kafka | recovery-solver | recovery-solver | 24 hours; a redelivered request is not solved twice |
 | `lock:solve:{clusterId}` | Lock with a token | recovery-solver | recovery-solver | 90 seconds; the scenario version in PostgreSQL fences a late writer |
-| Compiled duty rules | In-process (Caffeine in Java, LRU in Python) | Each service | Each service | Evicted by `rules.changed.v1` |
+| Compiled duty rules | In-process | roster-service (Caffeine), risk-engine and recovery-solver | The same services | roster-service reads the active version for every check; the Python services keep `rules/part117.json` until a restart |
 | Gateway rate-limit buckets | Token bucket per user and route | api-gateway | api-gateway | Refilled all the time; if Redis is down, requests pass and a metric counts them |
 
-Stampedes are avoided with one rebuild per key behind a short lock, and every TTL gets up to 10% random jitter. If Redis is down, every reader falls back to PostgreSQL and the cycle still completes, only slower; an alert fires.
+Stampedes are avoided with one rebuild per key behind a short lock, and every TTL gets up to 10% random jitter. If Redis is down, the risk board stays on the last run, marked stale, and the gateway stops limiting callers; CircuitBreakerOpen, RiskBoardStale and RateLimitFailOpen report it. New plans also wait for Redis, because the solver reads the forecast from there: without it the solver answers “no plan” with the reason `NO_FORECAST`, never a plan for another day.
 
 Fig. 4 · Cache strategy
 
@@ -161,8 +162,8 @@ Five parts learn or generate; the solver is optimisation, not ML, because legali
 
 - **Training:** a Ray job trains the GNN and both baselines on the same months, and Ray Tune searches layer sizes, learning rate and dropout on validation pinball loss.
 - **Tracking:** every run logs its data window, code version, metrics and a backtest report to MLflow.
-- **Promotion:** a model that passes the gate gets the `candidate` alias, scores in shadow beside the `champion` for 7 replayed days, and moves to `champion` only after the ML owner approves in the console. The approval is audited.
-- **Monitoring:** live coverage of p10 to p90, p50 error once actual times arrive, and weekly feature drift (population stability index). Coverage outside 70 to 90% for a day raises an alert and can roll back to the previous champion.
+- **Promotion:** a model that passes the gate gets the `candidate` alias, and moves to `champion` only after the ML owner approves, with a call to crew-ops-api (the console has no page for it; see the runbook). The approval is audited. The forecaster looks at the alias every 5 minutes (`MODEL_CHECK_S`) and loads a new version by itself. Shadow scoring is only for a comparison by hand: with `SHADOW_MODEL_URI` set, `POST /forecast` answers with both models. Snapshots on Kafka are scored by the champion alone, and no shadow result is stored.
+- **Monitoring:** forecasts per outcome (model or baseline) and latency. Live coverage of p10 to p90, live p50 error and feature drift are not built: nothing compares forecasts with actual times after the backtest, so a model that gets worse shows only in the next backtest.
 - **Reproducibility:** fixed seeds for Monte Carlo and training, locked dependencies with uv, and snapshot paths stored with every prediction run.
 
 Fig. 5 · ML pipeline and promotion gate
@@ -300,7 +301,7 @@ Fig. 14 · Sequence: NOTAM to checked restriction
 aviation/crewops/
 ├── README.md
 ├── contracts/                 # event schemas, tables, Redis keys, roster API, live feed
-├── rules/                     # part117.json and 14 shared fixtures
+├── rules/                     # part117.json and 15 shared fixtures
 ├── services/
 │   ├── java/                  # Maven multi-module, Java 25, Spring Boot 4.2
 │   │   ├── crewops-common/    # rule set, LegalityGuard, events, audit chain
@@ -326,25 +327,25 @@ aviation/crewops/
 ### 1. ingest-service (Python)
 
 - **Does:** replays BTS months as a live feed at a chosen speed, polls METAR and TAF, splits NOTAM text, and lands every raw file in the lake.
-- **API:** `POST /replay {month, speed, start}`, `GET /replay/status`, `POST /replay/stop`.
+- **API:** `POST /replay {seed, day, speed, start, storm_hub}`, `GET /replay/status`, `POST /replay/stop`.
 - **Events out:** `flight.status.v1`, `wx.observation.v1`, `notam.raw.v1`.
 - **Data:** writes `flight_leg` and `flight_status` (partitioned by month; index on `(leg_id, observed_at DESC)`), and `raw/` and `curated/` Parquet in object storage.
 - **Modules:** `bts_loader` (Polars, column types fixed), `metar_decoder`, `replay_clock`, `producer` (confluent-kafka, idempotent producer).
 - **Failures:** a bad row goes to a quarantine file with the reason; the weather API’s 429 triggers back-off within its 100 requests a minute; replay resumes from its last offset after a restart.
 - **Config:** `REPLAY_SPEED`, `AIRPORTS`, `KAFKA_BOOTSTRAP`, `LAKE_URI`.
-- **Scaling:** one replay leader (a Kubernetes Lease), weather pollers sharded by airport.
+- **Scaling:** one replica; there is no leader election, and a second one could run a replay of its own.
 - **Tests:** loader on a 1,000-row sample with known answers; replay ordering; contract tests on every event.
-- **As built:** METAR and NOTAM sources sit behind a rate limiter (100 calls a minute), retry with full jitter, a breaker and a bulkhead of 4; POST /replay plays a simulated day (port 8090).
+- **As built:** METAR and NOTAM sources sit behind a rate limiter (100 calls a minute), retry with full jitter, a breaker and a bulkhead of 4; POST /replay plays a simulated day (port 8090). A leg is announced six hours before departure, the longest forecast horizon. An event the broker does not confirm is sent again before the next one.
 
 ### 2. notam-service (Python)
 
 - **Does:** turns NOTAM text into a validated restriction, or sends it to a person.
-- **API:** `GET /notams?icao=&status=`, `POST /notams/{id}/confirm`, `POST /notams/{id}/correct`.
+- **API:** `GET /notams?icao=&status=`, `POST /notams/review/confirm` and `POST /notams/review/correct` with `notam_id` in the body (`POST /notams/{id}/confirm` and `/correct` stay for calls that do not pass the gateway, which refuses the id’s slash).
 - **Events:** in `notam.raw.v1`; out `notam.parsed.v1`.
 - **Data:** MongoDB `notams` (indexes: unique `notam_id`; `(icao, valid_from)`; `status`) and `llm_calls` (TTL index, 30 days); Redis `notam:parsed:{hash}`.
-- **Modules:** `NotamSchema` (Pydantic), `LlmClient` (OpenAI-compatible, vLLM or CPU model), `NotamValidator` (ICAO code exists, runway belongs to the airport, window inside the NOTAM’s validity), `ReviewQueue`.
+- **Modules:** `NotamSchema` (Pydantic), `LlmClient` (OpenAI-compatible, vLLM or CPU model), `NotamValidator` (ICAO code exists, runway belongs to the airport and is the closed one, window equals items B and C, type and EST flag match the text, capacity effect matches the planning table, no daily hours in item D), `ReviewQueue`.
 - **Flow:** cache lookup, LLM with the JSON schema, validation, save, publish or queue for review.
-- **Failures:** LLM timeout after 20 seconds, two retries, then the NOTAM is queued for review; it is never dropped.
+- **Failures:** LLM timeout after 20 seconds and up to six calls in all (two rounds, because an answer that is not JSON is asked for once more, each with two retries), then the NOTAM is queued for review; it is never dropped. The same text again never undoes a person’s confirm or correct.
 - **Config:** `LLM_BASE_URL`, `LLM_MODEL`, `PROMPT_VERSION`, `CONFIDENCE_MIN=0.8`.
 - **Scaling:** stateless; batches of 16 NOTAMs per LLM call.
 - **Tests:** the 300 labelled NOTAMs with a rule-based stand-in in unit tests; the real CPU model in CI; F1 gate 0.90.
@@ -353,12 +354,12 @@ aviation/crewops/
 ### 3. graph-builder (Python)
 
 - **Does:** keeps live state for every leg and, every 15 minutes, writes a graph snapshot.
-- **Events:** in `flight.status.v1`, `wx.observation.v1`, `notam.parsed.v1`, `roster.changed.v1`; out `network.snapshot.v1`.
-- **Data:** in-memory leg state rebuilt from PostgreSQL on start; snapshots as Parquet plus a PyTorch Geometric `HeteroData` file in the lake.
+- **Events:** in `flight.status.v1`, `wx.observation.v1`; out `network.snapshot.v1`.
+- **Data:** in-memory leg state of the last two days, rebuilt from the retained Kafka events on start; snapshots as Parquet plus a PyTorch Geometric `HeteroData` file in the lake.
 - **Modules:** `LegState`, `SnapshotBuilder` (node types: leg, airport, aircraft; edge types: rotation, crew connection, departs, arrives), `FeatureEncoder` (shared with training, so features match exactly).
 - **Failures:** a snapshot is published only after it is fully written; a missed cycle is logged and the next one carries on.
 - **Config:** `SNAPSHOT_EVERY=15m`, `HORIZON_HOURS=6`.
-- **Scaling:** one active builder per region (Lease); the target is under 30 seconds per snapshot for a full US day, measured in the load test.
+- **Scaling:** one replica; there is no leader election, and a second one would publish snapshots of its own; the target is under 30 seconds per snapshot for a full US day, measured in the load test.
 - **Tests:** rotation and crew edges on a hand-built day; the same encoder output in training and serving.
 - **As built:** a FastAPI service on port 8096 (GET /state, POST /snapshots) with a Kafka consumer for flight.status.v1 and wx.observation.v1; seeded from the simulated airline for local runs.
 
@@ -368,12 +369,12 @@ aviation/crewops/
 - **API:** `POST /forecast {legs}`, `GET /model` (version and alias).
 - **Events:** in `network.snapshot.v1`; out `delay.forecast.v1`.
 - **Data:** writes `delay_prediction` (partitioned by day; primary key `(run_id, leg_id, horizon)`), and `model_run`.
-- **Modules:** `ModelLoader` (MLflow `models:/delay-gnn@champion`), `DelayGNN`, `ConformalAdjuster`, `ShadowScorer` (runs the candidate beside the champion).
+- **Modules:** `ModelLoader` (MLflow `models:/delay-gnn@champion`), `DelayGNN`, `ConformalAdjuster`, `ShadowScorer` (runs the candidate beside the champion, on POST /forecast only).
 - **Failures:** if the model cannot load, the service stays not-ready and the propagation baseline answers instead, marked as such.
 - **Config:** `MODEL_URI`, `SHADOW_MODEL_URI`, `DEVICE=cpu`.
 - **Scaling:** CPU by default; a GPU is optional.
 - **Tests:** a fixed snapshot gives fixed outputs (seeded); quantiles never cross after adjustment.
-- **As built:** consumes network.snapshot.v1 (group `delay-forecaster`), scores the snapshot's feature rows from the lake (graph.pt with the graph model) and publishes delay.forecast.v1 under the snapshot's run id; POST /forecast takes legs with whatever actual times are known for manual runs. Without a configured model it is ready and the baseline answers; a configured model that fails to load makes it not ready. The target is departure delay in minutes. Model loading has a timeout, a retry and a registry breaker; while the model is missing, the propagation baseline answers, marked as such.
+- **As built:** consumes network.snapshot.v1 (group `delay-forecaster`), scores the snapshot's feature rows from the lake (graph.pt with the graph model) and publishes delay.forecast.v1 under the snapshot's run id; POST /forecast takes legs with whatever actual times are known for manual runs. Without a configured model it is ready and the baseline answers; a configured model that fails to load makes it not ready. The event’s `occurred_at` is the time the forecast is made for (the snapshot’s time), which risk-engine and recovery-solver use as “now”. The target is departure delay in minutes. Model loading has a timeout, a retry and a registry breaker; while the model is missing, the propagation baseline answers, marked as such.
 
 ### 5. risk-engine (Python)
 
@@ -385,19 +386,19 @@ aviation/crewops/
 - **Config:** `PATHS=2000`, `RISK_THRESHOLD=0.3`.
 - **Scaling:** KEDA on consumer lag; work split by airport cluster.
 - **Tests:** property tests that probabilities lie in 0 to 1 and grow with delay; reliability on replayed days.
-- **As built:** runs on the simulated airline (the roster `crewops roster seed` gives roster-service). Consumes delay.forecast.v1 (group `risk-engine`), debounced so a burst of forecasts makes one run, with departed legs pinned to their actual delays from flight.status.v1 and the crew world kept in step through roster.changed.v1 (both read in a group of its own per replica); stores the scored forecast as `risk:forecast:{runId}` for the solver. POST /runs scores a forecast run on request. Redis sits behind a breaker (the last board stays, marked stale). Load shedding keeps at most 32 requests in flight and sheds reads first.
+- **As built:** runs on the simulated airline (the roster `crewops roster seed` gives roster-service). Consumes delay.forecast.v1 (group `risk-engine`), debounced so a burst of forecasts makes one run for the forecast’s own day and time, with departed legs pinned to their actual delays from flight.status.v1 and the crew world kept in step through roster.changed.v1 (both read in a group of its own per replica); stores the scored forecast as `risk:forecast:{runId}` for the solver. POST /runs scores a forecast run on request. Redis sits behind a breaker (the last board stays, marked stale). Load shedding keeps at most 32 requests in flight and sheds reads first.
 
 ### 6. recovery-solver (Python)
 
 - **Does:** compiles duty rules into CP-SAT constraints and returns up to three distinct legal plans within the deadline.
-- **Events:** in `recovery.requested.v1`, `rules.changed.v1`, `roster.changed.v1`; out `recovery.options.v1`.
-- **Data:** reads rules, pairings and assignments from PostgreSQL, duty totals from Redis; writes `recovery_option` rows.
+- **Events:** in `recovery.requested.v1`, `roster.changed.v1`; out `recovery.options.v1`.
+- **Data:** the crew world in memory (the simulated airline plus `roster.changed.v1`), rules from the rule-set file, the forecast from Redis.
 - **Modules:** `RuleCompiler` (JSON rule set to constraints, schema-checked), `RecoveryModel` (moves: swap, reserve call-out, deadhead, cancel), `PlanRanker` (cost, robustness from Monte Carlo samples, number of crews changed), `SolveWorker` (Redis lock per cluster, deadline 60 seconds).
 - **Failures:** no feasible plan returns an explicit “no legal plan” with the binding rules; a timeout returns the best plans found so far, marked as not proven optimal.
 - **Config:** `SOLVE_DEADLINE=60s`, `MAX_PLANS=3`, `WORKERS=8`.
 - **Scaling:** one solve per pod; KEDA adds pods as requests queue.
 - **Tests:** Hypothesis-generated rosters where every returned plan must pass the Java guard’s rule fixtures; solve time on replayed days.
-- **As built:** consumes recovery.requested.v1 (group `recovery-solver`; a locked cluster is read again after a pause, a repeat for the same scenario and roster version is skipped) and plans against the forecast the risk run scored (`risk:forecast:{runId}`), on the simulated airline kept in step through roster.changed.v1. POST /solve (optional Idempotency-Key) does the same on request. A solve is never shed; reads are shed above 16 in flight.
+- **As built:** consumes recovery.requested.v1 (group `recovery-solver`; a locked cluster is read again after a pause, a redelivery of the same request is skipped) and plans against the forecast the risk run scored (`risk:forecast:{runId}`), with that forecast’s time as “now”: a duty that has begun is not handed to another crew, and a flight that has left is not cancelled. Without a stored forecast it answers TIMEOUT_NO_PLAN with the reason `NO_FORECAST`. It works on the simulated airline, kept in step through roster.changed.v1. Each answer names the roster version of its request, and is planned on that version or a newer one: a copy that is behind is waited for up to 20 s, then the answer is TIMEOUT_NO_PLAN with the reason `ROSTER_BEHIND`. crew-ops-api shows a TIMEOUT_NO_PLAN as “No answer”, not as “No legal plan”. POST /solve (optional Idempotency-Key) does the same on request. A solve is never shed; reads are shed above 16 in flight.
 
 ### 7. briefing-service (Python)
 
@@ -408,7 +409,7 @@ aviation/crewops/
 - **Modules:** `FactSheet`, `BriefingWriter`, `GroundingCheck`, `BriefingStore`.
 - **Failures:** a draft that fails the grounding check is regenerated once, then replaced by a plain template filled from the facts.
 - **Tests:** a briefing that invents a number must fail; template fallback path.
-- **As built:** consumes risk.items.v1, recovery.options.v1, notam.parsed.v1 and wx.observation.v1 (group `briefing-service`) into the fact sheet and writes one briefing per shift after a burst (debounced); POST /briefings and GET /briefings?shift\_id= on port 8095; same LLM client and guards as the NOTAM service; one regeneration, then the template.
+- **As built:** every replica reads risk.items.v1, recovery.options.v1, notam.parsed.v1 and wx.observation.v1 from the start into its fact sheet; the shared group `briefing-service` gives each new risk run, plan or NOTAM to one replica, which writes one briefing per shift after a burst (debounced). The shift follows the time of the data, a NOTAM that has ended is left out, each scenario keeps its newest plan for one shift, and before the first risk run the text says so instead of “no crew at risk”; POST /briefings and GET /briefings?shift\_id= on port 8095; same LLM client and guards as the NOTAM service; one regeneration, then the template.
 
 ### 8. ml-pipeline (Python)
 
@@ -450,7 +451,7 @@ aviation/crewops/
 ### 12. notification-service (Java 25, Spring Boot 4.2)
 
 - **Does:** sends each affected crew a message and tracks acknowledgements.
-- **API:** `POST /acks/{messageId}`, `GET /messages?crewId=`.
+- **API:** `POST /acks/{messageId}`, `GET /messages?crewId=`. A crew token reads and acknowledges only the messages of its own `crew_id` claim; ops roles see every crew’s.
 - **Events:** in `roster.changed.v1`, `briefing.ready.v1`.
 - **Classes:** `ChangeListener`, `MessageComposer`, `OutboxRelay`, `AckTracker`.
 - **Failures:** exponential back-off for 6 tries, then the duty officer sees the message as undelivered; no acknowledgement after 30 minutes escalates.
@@ -459,7 +460,7 @@ aviation/crewops/
 
 ### ops-console (TypeScript)
 
-React with deck.gl: a network map coloured by risk, a timeline of risks for the next 6 hours, side-by-side plan comparison, NOTAM review, rule-set and model approvals. Built with React 19 and deck.gl 9.4, Keycloak sign-in with PKCE, a WebSocket live feed with server-sent events as the fallback, and a demo mode on made-up data. 57 Vitest tests, 99.8% line coverage.
+React with deck.gl: a network map coloured by risk, a timeline of risks for the next 6 hours, side-by-side plan comparison, NOTAM review and briefings. Rule-set and model approvals have no page; they are calls to crew-ops-api. Built with React 19 and deck.gl 9.4, Keycloak sign-in with PKCE, a WebSocket live feed with server-sent events as the fallback, and a demo mode on made-up data. 62 Vitest tests, 99.8% line coverage.
 
 ## API gateway
 
@@ -468,16 +469,19 @@ Every public API call enters through `api-gateway` (Spring Cloud Gateway 5.1.1 o
 | Path | Goes to | Breaker and retry | Rate limit per user (per second, burst) |
 | --- | --- | --- | --- |
 | `/api/v1/stream` (SSE) | crew-ops-api | none; no response timeout | 1, 5 |
-| `/api/v1/**` | crew-ops-api | breaker; GET retried | 20, 40 |
+| POST approve, reject and resolve of a scenario, approve of a change request | crew-ops-api | a breaker of their own; never retried; up to 15 s | 20, 40 |
+| `/api/v1/**`, everything else | crew-ops-api | breaker; GET retried | 20, 40 |
 | `/forecast/**` | delay-forecaster | breaker; GET retried | 10, 20 |
-| `/risk/**` | risk-engine | breaker; GET retried | 10, 20 |
-| `/notams/**` | notam-service | breaker; GET retried | 10, 20 |
-| `/briefings/**` | briefing-service | breaker; GET retried | 5, 10 |
+| `/risk/board/latest`, `/risk/runs/**` | risk-engine | breaker; GET retried | 10, 20 |
+| `POST /notams/parse` | notam-service | a breaker of its own; never retried; up to 55 s | 10, 20 |
+| `/notams/**`, everything else | notam-service | breaker; GET retried | 10, 20 |
+| `/briefings/**` | briefing-service | breaker; GET retried; up to 55 s | 5, 10 |
+| `/messages`, `/acks/**` | notification-service | breaker; GET retried | 5, 10 |
 | `/ws/**` (WebSocket) | notification-service | none (long-lived) | 1, 5 |
 
-- **Token check at the edge.** A Keycloak JWT with a valid signature, expiry and issuer, or 401 before any service. Each service checks the token and its roles again. On `/ws/**` the token may come in the query, because browsers cannot set headers on a WebSocket.
-- **Rate limits.** A Redis token bucket per user (per client IP without a token); 429 with `Retry-After` and the IETF RateLimit headers (draft 12). If Redis fails the gateway lets requests through and counts them in `crewops_gateway_ratelimit_failopen_total`, because failing closed would turn a cache outage into a console outage.
-- **Breakers, retries, timeouts.** One Resilience4j breaker per route (window 20 calls, opens at 50% failures, 10 s open). A failure answers `503 {"status":"DEGRADED"}` with `Retry-After: 10`. Only GET is retried (2 tries); 2 s to connect, 5 s per try, 8 s in all.
+- **Token check at the edge.** A Keycloak JWT with a valid signature, expiry and issuer, or 401 before any service. Each service checks the token and its roles again, the Python services too: ops roles read, and controller, scheduler or dispatcher act. Health and metrics stay open. On `/ws/**` the token may come in the query, because browsers cannot set headers on a WebSocket.
+- **Rate limits.** A Redis token bucket per user; a request without a valid token is a 401 first and is not limited. 429 with `Retry-After` and the IETF RateLimit headers (draft 12). If Redis fails the gateway lets requests through and counts them in `crewops_gateway_ratelimit_failopen_total`, because failing closed would turn a cache outage into a console outage.
+- **Breakers, retries, timeouts.** One Resilience4j breaker per service, and one more each for decisions and for reading a NOTAM (window 20 calls, opens at 50% failures, 10 s open). A failure answers `503 {"status":"DEGRADED"}` with `Retry-After: 10`. Only GET is retried (2 tries); 2 s to connect, 5 s per try, 8 s in all. Three routes may take longer, because their services do: decisions (15 s per try, 16 s in all), briefings and `POST /notams/parse` (55 s and 56 s).
 - **Correlation ids.** `X-Correlation-Id` is kept or created, passed on, returned on every answer and written on every log line. `Idempotency-Key` passes through unchanged, and a POST is sent once.
 
 Why a gateway: one checked door means one place for limits and breakers, and services never see a call without a valid token. Why Spring Cloud Gateway: it runs on the same Spring Boot 4.2 line, has a Redis rate limiter built in, and pairs with Resilience4j.
@@ -488,18 +492,18 @@ Every call that leaves a service has a guard and a planned fallback, so one slow
 
 | Where | Pattern | Falls back to | Why |
 | --- | --- | --- | --- |
-| api-gateway, every route | Breaker per route, GET retry, timeouts, Redis rate limit | 503 DEGRADED with Retry-After; limits fail open | One service failing must not hold the console’s threads |
-| crew-ops-api, incoming | Prioritised load shedding: reads over 48 running, other writes over 96, approvals never | 503 with Retry-After for the shed request | Under overload a read can wait; an approval must not |
+| api-gateway, every route | Breakers, GET retry, timeouts, Redis rate limit | 503 DEGRADED with Retry-After; limits fail open | One service failing must not hold the console’s threads |
+| crew-ops-api, incoming | Prioritised load shedding: reads over 48 running, other writes over 96, approvals never | 429 with Retry-After for the shed request | Under overload a read can wait; an approval must not |
 | crew-ops-api → roster-service | Retry (3, only with the option id as key), breaker, 4 s time limit, bulkhead of 20 | 503 at once while open | A repeat cannot change the roster twice |
-| crew-ops-api → MLflow | Breaker, 30 s open | Reads answer the last known model info; a promotion fails and rolls back | Never promote on stale data |
-| crew-ops-api and roster-service → Kafka | Transactional outbox, relay with FOR UPDATE SKIP LOCKED | Events wait in the table | A Kafka outage never fails an approval or loses an event |
+| crew-ops-api → MLflow | Breaker, 30 s open | Reads answer the last known model info; an approved promotion waits in the outbox until MLflow takes it | The approval is recorded before the alias moves |
+| crew-ops-api and roster-service → Kafka | Transactional outbox, relay with an advisory lock: one sender at a time, in id order | Events wait in the table | A Kafka outage never fails an approval or loses an event |
 | notification-service → crew channel | Breaker and bulkhead of 10 | Message stays PENDING; 6 tries, then UNDELIVERED for the duty officer | A provider outage does not burn the crew’s tries |
 | Java → PostgreSQL | 2 s pool timeout | 503 with Retry-After: 5, readiness DOWN | Fail fast instead of hanging |
-| Python → LLM | Retry 2 with full jitter, breaker (5 failures, 30 s), bulkhead 16, 20 s timeout | NOTAM to the review queue; briefing from the template | Nothing is lost and nothing unchecked is published |
+| Python → LLM | Two rounds of up to 3 tries with full jitter, breaker (5 failures, 30 s), bulkhead 16, 20 s timeout | NOTAM to the review queue; briefing from the template | Nothing is lost and nothing unchecked is published |
 | Python → Redis | Breaker, 1 s timeout | Board stays, marked stale; keys and locks in process memory | The cache is never the only copy |
 | Python → MongoDB | One breaker on connection errors | Fails fast, inside the gateway timeout | Clear errors instead of slow ones |
 | delay-forecaster → model registry | Retry, breaker, load timeout | The propagation baseline answers, marked as such | Forecasts keep coming while MLflow is down |
-| risk-engine, recovery-solver, incoming | Load shedding: risk 32, solver 16 in flight | Reads shed first; a solve is never shed | Solves are the work that matters in a storm |
+| risk-engine, recovery-solver, incoming | Load shedding: risk 32, solver 16 in flight | 429 with Retry-After, reads first; a solve is never shed | Solves are the work that matters in a storm |
 
 - **Retries at one layer only.** The gateway retries GET; crew-ops-api retries the roster apply only with its idempotency key. 409 and 422 are answers, never failures.
 - **Idempotency-Key (IETF draft 09)** on approve (required), reject, solve and NOTAM confirm or correct: the same key and body replay the first answer; another body gives 422. The unique key in ops.decision is the final guard, so a Redis outage only costs the fast path.
@@ -545,14 +549,16 @@ Toxiproxy sits between a service and one dependency, cuts or slows that link, an
 | --- | --- | --- |
 | crew-ops-api (Java) | PostgreSQL cut | 503 with Retry-After in under 5 s, readiness DOWN, liveness UP, back after restore |
 | crew-ops-api (Java) | Kafka cut | A rule-set approval and a scenario still succeed; events wait in ops.outbox\_event and reach Kafka after |
+| crew-ops-api (Java) | PostgreSQL cut for 16 s while plans arrive | The plans are stored once it is back |
 | crew-ops-api (Java) | roster-service + 3 s latency | Each call cut short by the time limit, then the breaker opens and answers 503 at once |
 | roster-service (Java) | PostgreSQL cut | 503 fast, readiness DOWN, recovery |
+| roster-service (Java) | PostgreSQL cut for 16 s while a rule set is approved | The rule set is activated once it is back |
 | notification-service (Java) | Kafka cut | Held messages still go out; new roster changes go PENDING, then SENT once per crew |
 | api-gateway (Java) | Redis cut | Requests pass and are counted; RateLimit headers return with Redis |
 | Python services (5 tests) | Redis, MongoDB and the LLM cut or slowed | Stale board, fast failures, NOTAMs to review; breakers close again after |
 | Whole stack (CI) | PostgreSQL, Kafka, Redis, MongoDB, LLM, one at a time | 503 DEGRADED and an open breaker, approvals through the outbox, NOTAMs to review, a stale board, then recovery |
 
-The 6 Java and 5 Python tests ran for real on the build machine with `shopify/toxiproxy:2.1.4`; the whole-stack run (`tests/chaos/run_chaos.py`, Toxiproxy 2.13.0) runs in CI. The Helm chart also carries Chaos Mesh 2.8 experiments (pod kill, network partition, LLM delay) for test clusters, off by default.
+The 8 Java and 5 Python tests ran for real on the build machine with `shopify/toxiproxy:2.1.4`; the whole-stack run (`tests/chaos/run_chaos.py`, Toxiproxy 2.13.0) runs in CI. The Helm chart also carries Chaos Mesh 2.8 experiments (pod kill, network partition, LLM delay) for test clusters, off by default.
 
 ## Central logs and alerts
 
@@ -561,11 +567,11 @@ Every service writes one JSON object per line with `trace_id`, `span_id` and `co
 | Signal | Path | Kept | Why |
 | --- | --- | --- | --- |
 | Logs | Services → OTel Collector 0.167.0 → Loki 3.7.11 (its `/otlp` endpoint); data stores, Keycloak and nginx from Docker’s log files | 7 days | Promtail reached end of life in March 2026; Loki links each line to its trace |
-| Metrics | `/actuator/prometheus` and `/metrics` → Prometheus | Prometheus default | Breaker states, shed requests, Kafka lag, solver time, forecast coverage |
+| Metrics | `/actuator/prometheus` and `/metrics` → Prometheus | Prometheus default | Breaker states, shed requests, Kafka lag, solver time |
 | Traces | OTLP → collector → Jaeger | In memory locally | One trace per request across Java and Python; GenAI spans for model calls without prompt text |
 | Alerts | Prometheus rules and Loki log rules → Alertmanager 0.35.1 → Mailpit 1.35.1 and a webhook | Repeat every 4 hours while firing | `page` alerts go at once by mail and webhook; `warn` alerts are grouped for 5 minutes |
 
-Alerts: ServiceDown and HighServerErrorRate (page); CircuitBreakerOpen, KafkaConsumerLagHigh, RiskBoardStale, LlmReviewRateHigh, SolverSlow, DeadLettersGrowing, ForecastCoverageOutOfBand, ModelGateFailed, ErrorLogBurst and LogsNotReachingLoki (warn). Mailpit is a local mailbox; real delivery needs your mail server and a Slack, Teams, PagerDuty or Opsgenie webhook. Spring Boot 4.2 does not attach the OpenTelemetry Logback appender, so it was added by hand (2.34.0-alpha). In a cloud the same signals can go to the managed services (CloudWatch, Azure Monitor, Cloud Logging) or to the chart’s own collector, Loki and Alertmanager.
+Alerts: ServiceDown and HighServerErrorRate (page); CircuitBreakerOpen, KafkaConsumerLagHigh, RiskBoardStale, LlmReviewRateHigh, SolverSlow, DeadLettersGrowing, RateLimitFailOpen, ModelGateFailed (the gate runs in Airflow), ErrorLogBurst and LogsNotReachingLoki (warn). Mailpit is a local mailbox; real delivery needs your mail server and a Slack, Teams, PagerDuty or Opsgenie webhook. Spring Boot 4.2 does not attach the OpenTelemetry Logback appender, so it was added by hand (2.34.0-alpha). In a cloud the same signals can go to the managed services (CloudWatch, Azure Monitor, Cloud Logging) or to the chart’s own collector, Loki and Alertmanager.
 
 Checked on the build machine: the logging containers healthy, a log line found in Loki by its `trace_id`, and a test alert delivered to Mailpit.
 
@@ -614,20 +620,20 @@ The graph model clearly beats the propagation baseline and ties gradient boostin
 
 Against propagation the graph model is better by 1.20 minutes (95% interval −1.38 to −1.05). Against gradient boosting the gap is −0.008 minutes (95% interval −0.043 to +0.028): a tie. The promotion gate passed. Only New York departures are in the data, so the graph sees little of each aircraft’s day.
 
-**Risk** on 20 simulated days, Brier score (lower is better): duty breach 0.01516 with Monte Carlo against 0.02218 for the propagation baseline; missed connection 0.00893 against 0.00991. The forecasts in this test are a stand-in from the simulator.
+**Risk** on 20 simulated days, Brier score (lower is better): duty breach 0.01452 with Monte Carlo against 0.02089 for the propagation baseline; missed connection 0.00893 against 0.00991. The forecasts in this test are a stand-in from the simulator.
 
-**Solver** on a simulated ATL thunderstorm with 16 and 22 crews at risk: 3 plans each time, proven optimal, in 0.73 to 0.97 seconds.
+**Solver** on a simulated ATL thunderstorm with 16 and 22 crews at risk: 3 plans each time, proven optimal, in 0.68 to 0.74 seconds.
 
-**NOTAM reading** was measured only with the rule-based stand-in on 300 synthetic NOTAMs (100% of fields right, 9.7% sent to review). That is not a language model; no real model has run anywhere yet.
+**NOTAM reading** was measured only with the rule-based stand-in on 300 synthetic NOTAMs (100% of fields right, 33.3% sent to review, most of them because the NOTAM limits the hours of each day). That is not a language model; no real model has run anywhere yet.
 
 | Part | Tests | Line coverage |
 | --- | --- | --- |
-| Java: Spring Boot 4.2.1, Java 25, Spring Cloud 2026.0.1, Gateway 5.1.1, Resilience4j 2.4.0 | 262, 0 failures | 100% in every module |
-| Python 3.13 | 408 passed, plus the real-LLM test that runs in CI only | 100% in every package (99.95% with branches) |
-| Console | 57 | 99.8%; production build OK |
+| Java: Spring Boot 4.2.1, Java 25, Spring Cloud 2026.0.1, Gateway 5.1.1, Resilience4j 2.4.0 | 311, 0 failures | 100% in every module |
+| Python 3.13 | 580 passed, plus the real-LLM test that runs in CI only | 100% in every package (99.91% with branches) |
+| Console | 62 | 99.8%; production build OK |
 
-- **Run on the build machine:** the tests above; the Toxiproxy failure tests (6 Java, 5 Python) with `shopify/toxiproxy:2.1.4`; Compose config for every profile; the infrastructure and logging containers healthy; a log line found in Loki by `trace_id`; a test alert delivered to Mailpit.
-- **CI only, not run here:** helm lint and the kind install, Terraform validate, k6 load, Grype and Syft scans, gitleaks, full-stack chaos, end to end on the service images, image builds.
+- **Run on the build machine:** the tests above; the Toxiproxy failure tests (8 Java, 5 Python) with `shopify/toxiproxy:2.1.4`; Compose config for every profile; the infrastructure and logging containers healthy; a log line found in Loki by `trace_id`; a test alert delivered to Mailpit.
+- **CI only, not run here:** helm lint and the kind install, Terraform validate, Grype and Syft scans, gitleaks, full-stack chaos, end to end on the service images, image builds.
 - **Run on the build machine, end to end:** the infrastructure in Compose and all eleven services as host processes (`tests/e2e/run_local.sh`), from the replay to an approved roster change.
 - **Not done:** nothing is deployed to any cloud and no GPU was used.
 
@@ -649,7 +655,7 @@ CI runs every layer below on each push, and the build fails below 99% line cover
 | Load | k6 2.4.0 through the gateway: board reads, forecasts, NOTAMs and the recovery flow | Solver timing on a simulated storm (ml/results) | Solve p95 under 60 seconds; console reads stay fast |
 | Security | Spring Security tests; Syft and Grype on the images and Maven dependencies | Grype on pip dependencies; gitleaks for secrets; npm audit for the console | Roles and four-eyes rules hold; no known critical issues |
 | Infra | - | `helm lint`, kubeconform, `terraform validate` for 3 clouds, chart installed in kind, Grype | Manifests and Terraform are valid without spending money |
-| Failure | 6 Toxiproxy tests (\*FailureIT): PostgreSQL, Kafka and Redis cut, roster-service slowed | 5 Toxiproxy tests: Redis, MongoDB and the LLM cut or slowed; full-stack chaos run in CI | Each degraded answer is the planned one, and each service recovers |
+| Failure | 8 Toxiproxy tests (\*FailureIT): PostgreSQL, Kafka and Redis cut, roster-service slowed | 5 Toxiproxy tests: Redis, MongoDB and the LLM cut or slowed; full-stack chaos run in CI | Each degraded answer is the planned one, and each service recovers |
 
 ## What runs without a GPU
 

@@ -166,7 +166,7 @@ class ResilientDeliveryTest {
         when(store.claimDue(any(), any())).thenReturn(Optional.of(fifthTry), Optional.empty());
         Channel open = mock(Channel.class);
         org.mockito.Mockito.doThrow(new ChannelUnavailableException("open", null)).when(open).deliver(any());
-        NotifyProperties props = new NotifyProperties("t", new NotifyProperties.Relay(true, 10, 6,
+        NotifyProperties props = new NotifyProperties("t", true, new NotifyProperties.Relay(true, 10, 6,
                 Duration.ofSeconds(5), Duration.ofMinutes(1), Duration.ofSeconds(60)), Duration.ofMinutes(30),
                 new NotifyProperties.Sandbox(List.of()), null);
         SimpleMeterRegistry meters = new SimpleMeterRegistry();

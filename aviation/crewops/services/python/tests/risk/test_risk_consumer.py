@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import time
 
+import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
 from crewops.common.bus import MemoryBus, envelope
+from crewops.data import network_sim as ns
 from crewops.risk import publisher as pub
 from crewops.risk import service as rs
 
@@ -155,3 +157,83 @@ def test_roster_changes_reach_the_engines_world(engine, fake_redis, risk_world):
     )
     assert consumer.status()["roster"] == {"roster_version": 5, "options_applied": 1}
     assert world.crew_on(ref.pairing_id)[world.crews[reserve].rank] == reserve
+
+
+def _departed(row, delay_min):
+    dep = row.sched_dep
+    return {
+        "leg_id": row.leg_id,
+        "status": "DEPARTED",
+        "sched_dep": dep.isoformat(),
+        "act_dep": (dep + pd.Timedelta(minutes=delay_min)).isoformat(),
+    }
+
+
+def test_the_second_day_is_scored_as_the_second_day(engine, risk_world, fake_redis):
+    """Once a whole day has departed, its legs must not pull the next day's forecast back to it."""
+    net, _ = risk_world
+    first, second = ns.simulate_day(net, 0), ns.simulate_day(net, 1)
+    consumer, bus = _consumer(engine, fake_redis)
+    for row in first.planned.itertuples(index=False):
+        consumer.handle("flight.status.v1", _departed(row, 5))
+    gone = second.planned.iloc[0]
+    consumer.handle("flight.status.v1", _departed(gone, 33))
+    as_of = pd.Timestamp("2026-06-02T13:00:00Z")
+    ahead = set(
+        second.planned.loc[
+            (second.planned["sched_dep"] > as_of) & (second.planned["sched_dep"] <= as_of + pd.Timedelta(hours=6)),
+            "leg_id",
+        ]
+    )
+    rows = second.forecasts[second.forecasts["leg_id"].isin(ahead)]
+    forecast = envelope(ns.forecast_payload(rows, "day-two", as_of=as_of))
+    day_two = set(second.planned["leg_id"])
+    merged = consumer.merged(forecast)
+    assert {f["leg_id"] for f in merged["forecasts"]} == ahead | {gone.leg_id}
+    seen = []
+    consumer.service.publisher.publish = lambda run: seen.append(run)
+    consumer.run("forecast", forecast)
+    assert seen[0].day == engine.day_of(forecast) == second.service_date
+    assert {leg for c in seen[0].crews for leg in c.leg_ids} <= day_two
+
+
+def test_a_leg_an_hour_away_is_scored_with_the_two_hour_forecast(engine, storm_day, fake_redis):
+    leg = storm_day.planned.sort_values("sched_dep").iloc[60]
+    as_of = leg.sched_dep - pd.Timedelta(hours=1)
+    rows = [
+        {"leg_id": leg.leg_id, "horizon_min": h, "p10": p - 1.0, "p50": p, "p90": p + 1.0}
+        for h, p in ((120, 11.0), (240, 22.0), (360, 33.0))
+    ]
+    forecast = envelope({**ns.forecast_payload(storm_day.forecasts.head(0), "near", as_of=as_of), "forecasts": rows})
+    consumer, _ = _consumer(engine, fake_redis)
+    seen = []
+    consumer.service.publisher.publish = lambda run: seen.append(run)
+    consumer.run("forecast", forecast)
+    at = engine.table(storm_day.service_date).index[leg.leg_id]
+    assert seen[0].quantiles[1][at] == 11.0
+
+
+def test_the_solver_finds_the_forecast_as_soon_as_the_risk_items_are_out(engine, forecast, fake_redis):
+    consumer, bus = _consumer(engine, fake_redis)
+    found = []
+    bus.subscribe("risk.items.v1", lambda event: found.append(rs.read_forecast(fake_redis, event["run_id"])))
+    consumer.run("forecast", envelope({**forecast, "run_id": "in-order"}))
+    assert found and found[0]["run_id"] == "in-order" and found[0]["occurred_at"] == forecast["occurred_at"]
+
+
+def test_a_run_on_request_needs_the_time_of_its_forecast(engine, forecast, fake_redis):
+    client = TestClient(rs.create_app(engine, pub.RiskPublisher(MemoryBus(), fake_redis)))
+    body = {k: v for k, v in forecast.items() if k != "occurred_at"}
+    refused = client.post("/runs", json=body)
+    assert refused.status_code == 422 and "occurred_at" in refused.json()["detail"]
+    assert client.post("/runs", json=forecast).status_code == 200
+
+
+def test_forecast_time_reads_naive_times_as_utc():
+    from crewops.risk.engine import forecast_time_s
+
+    assert forecast_time_s({"occurred_at": "2026-06-02T12:00:00"}) == forecast_time_s(
+        {"occurred_at": "2026-06-02T08:00:00-04:00"}
+    )
+    with pytest.raises(ValueError, match="no occurred_at"):
+        forecast_time_s({"run_id": "r"})

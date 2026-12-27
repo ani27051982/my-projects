@@ -11,7 +11,7 @@ import dev.animesh.crewops.common.events.RulesChanged;
 import dev.animesh.crewops.common.events.Topics;
 import dev.animesh.crewops.roster.service.RuleSetProvider;
 
-/** Activates an approved rule-set version and evicts the compiled guard. */
+/** Activates an approved rule-set version. */
 @Component
 public class RulesChangedListener {
 

@@ -67,6 +67,14 @@ class OptionFact(BaseModel):
     changes: list[ChangeFact] = Field(default_factory=list)
 
 
+class PlanFact(BaseModel):
+    """The newest answer of the solver for one scenario."""
+
+    scenario_id: str
+    status: str
+    options: list[OptionFact] = Field(default_factory=list)
+
+
 class NotamFact(BaseModel):
     notam_id: str
     station: str
@@ -97,10 +105,9 @@ class WeatherFact(BaseModel):
 class FactSheet(BaseModel):
     shift_id: str
     generated_at: datetime
-    risk_threshold: float | None = None
-    plan_status: str | None = None
+    risk_threshold: float | None = None  # None: no risk run seen yet
     risks: list[RiskFact] = Field(default_factory=list)
-    options: list[OptionFact] = Field(default_factory=list)
+    plans: list[PlanFact] = Field(default_factory=list)
     notams: list[NotamFact] = Field(default_factory=list)
     weather: list[WeatherFact] = Field(default_factory=list)
 
@@ -113,7 +120,7 @@ class FactSheet(BaseModel):
     def build(
         shift_id: str,
         risk_event: dict[str, Any] | None = None,
-        options_event: dict[str, Any] | None = None,
+        plan_events: Iterable[dict[str, Any]] = (),
         notam_events: Iterable[dict[str, Any]] = (),
         weather_events: Iterable[dict[str, Any]] = (),
         now: datetime | None = None,
@@ -126,13 +133,16 @@ class FactSheet(BaseModel):
             for i in (risk_event or {}).get("items", [])
         ]
         risks.sort(key=lambda r: -r.probability)
-        options = [
-            OptionFact.model_validate(
-                {k: o.get(k) for k in ("option_id", "rank", "cost", "robustness", "crews_changed", "changes")}
-            )
-            for o in (options_event or {}).get("options", [])
-        ]
-        options.sort(key=lambda o: o.rank)
+        plans = []
+        for event in plan_events:
+            options = [
+                OptionFact.model_validate(
+                    {k: o.get(k) for k in ("option_id", "rank", "cost", "robustness", "crews_changed", "changes")}
+                )
+                for o in event["options"]
+            ]
+            options.sort(key=lambda o: o.rank)
+            plans.append(PlanFact(scenario_id=event["scenario_id"], status=event["status"], options=options))
         notams = [
             NotamFact(
                 notam_id=n["notam_id"],
@@ -158,9 +168,8 @@ class FactSheet(BaseModel):
             shift_id=shift_id,
             generated_at=now or datetime.now(UTC),
             risk_threshold=(risk_event or {}).get("threshold"),
-            plan_status=(options_event or {}).get("status"),
             risks=risks,
-            options=options,
+            plans=plans,
             notams=notams,
             weather=weather,
         )
@@ -205,14 +214,18 @@ class FactSheet(BaseModel):
         add_num(self.risk_threshold)
         if self.risk_threshold is not None:
             allowed.add(fmt_pct(self.risk_threshold))
-        for count in (len(self.risks), len(self.options), len(self.notams), len(self.weather)):
+        for count in (len(self.risks), len(self.plans), len(self.notams), len(self.weather)):
             add_num(count)
+        for plan in self.plans:
+            add_text(plan.scenario_id)
+            add_num(len(plan.options))
+        all_options = [o for plan in self.plans for o in plan.options]
         for r in self.risks:
             for value in (r.crew_id, r.pairing_id, *r.leg_ids, *r.flights):
                 add_text(value)
             add_num(r.probability)
             allowed.update({fmt_pct(r.probability), f"{r.probability:.2f}"})
-        for o in self.options:
+        for o in all_options:
             add_text(o.option_id)
             for number in (o.rank, o.cost, o.robustness, o.crews_changed):
                 add_num(number)
@@ -239,7 +252,7 @@ class FactSheet(BaseModel):
         codes = {n.station for n in self.notams} | {w.station for w in self.weather}
         for r in self.risks:
             codes.update(p for leg in r.leg_ids for p in leg.split("-")[1:] if p.isalpha())
-        for o in self.options:
+        for o in (o for plan in self.plans for o in plan.options):
             codes.update(p for c in o.changes if c.leg_id for p in c.leg_id.split("-")[1:] if p.isalpha())
         twins = {twin for code in codes if (twin := airport_twin(code))}
         return codes | twins

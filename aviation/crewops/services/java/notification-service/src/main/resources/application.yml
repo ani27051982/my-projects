@@ -31,7 +31,11 @@ spring:
 
 crewops:
   notify:
-    service-token: ${SERVICE_TOKEN:local-dev-token}
+    service-token: ${SERVICE_TOKEN:}
+    # X-Service-Token is for local Compose only.
+    service-token-enabled: ${SERVICE_TOKEN_ENABLED:false}
+    # How long a MongoDB call waits for a server before it fails (the driver's own default is 30 s).
+    mongo-timeout: ${MONGO_TIMEOUT:2s}
     ack-escalate-after: 30m
     ack-check-ms: 60000
     relay:

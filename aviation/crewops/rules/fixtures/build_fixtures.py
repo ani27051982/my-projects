@@ -61,6 +61,13 @@ case("late_report_flight_time", [], [leg(D, "00:00", "09:00")],
      False, ["FLIGHT_TIME_MAX"], "Report 23:00 the evening before: 8 h flight-time limit, 9 h flown; FDP 10 h equals its limit.")
 case("fdp_exactly_at_limit", [], duty(D, ("08:00", "10:00"), ("13:00", "15:00"), ("18:00", "20:00")),
      True, [], "Report 07:00, 3 segments: FDP 13 h equals the 13 h limit.")
+E = D + timedelta(days=7)
+case("partly_inside_168h",
+     [duty(D, ("16:30", "20:30")) + [leg(D, "21:30", "02:00", D + timedelta(days=1))]]
+     + [duty(D + timedelta(days=i), ("08:00", "12:00"), ("13:00", "17:30")) for i in range(2, 6)],
+     duty(E, ("08:00", "12:00"), ("13:00", "17:30")),
+     False, ["FDP_168H"], "The window starts at 17:30 on day one, 2 h after the first duty began: 8.5 h of its 10.5 h lie "
+     "inside, and with four duties and the proposed one of 10.5 h that is 61 h, over 60.")
 
 # Case 13 reports at 23:00 on the previous day.
 CASES[12]["proposed"] = [{"dep": f"{(D + timedelta(days=1)).isoformat()}T00:00:00{TZ}",

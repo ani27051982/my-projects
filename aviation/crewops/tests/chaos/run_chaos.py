@@ -164,12 +164,7 @@ class Chaos:
 
     def seed_board(self) -> None:
         """Makes sure Redis holds a risk board, so that "fresh" and "stale" can be told apart without a replay."""
-        latest = compose("exec", "-T", "redis", "redis-cli", "GET", "risk:latest", check=False).stdout.strip()
-        run_id = latest.strip('"') if latest else ""
-        has_board = run_id and compose(
-            "exec", "-T", "redis", "redis-cli", "EXISTS", f"risk:board:{run_id}", check=False
-        ).stdout.strip().endswith("1")
-        if has_board:
+        if self.fresh_board():  # none there, or one that has missed its next run, is replaced
             return
         board = {
             "run_id": "chaos-seed",
@@ -288,9 +283,11 @@ class Chaos:
                 continue
             sid = urllib.parse.quote(str(item["scenario_id"]))
             status, detail = self.gateway.call("GET", f"/api/v1/scenarios/{sid}", self.dispatcher)
-            if status == 200 and isinstance(detail, dict) and detail.get("options"):
-                # The detail keeps the id inside "scenario"; the list item has it at the top.
-                return {**detail, "scenario_id": str(item["scenario_id"])}
+            options = (detail or {}).get("options", []) if status == 200 and isinstance(detail, dict) else []
+            # A plan without changes leaves nothing to approve.
+            changing = sorted((o for o in options if o.get("changes")), key=lambda o: o.get("rank", 99))
+            if changing:
+                return {"option_id": changing[0]["option_id"], "scenario_id": str(item["scenario_id"])}
         return None
 
     def scenario_kafka(self) -> None:
@@ -305,13 +302,12 @@ class Chaos:
         try:
             time.sleep(3)  # let the producers notice
             if ready:
-                option = sorted(ready["options"], key=lambda o: o.get("rank", 99))[0]
-                sid = str(ready.get("scenario_id"))
+                sid = ready["scenario_id"]
                 status, body = self.gateway.call(
                     "POST",
                     f"/api/v1/scenarios/{urllib.parse.quote(sid)}/approve",
                     self.dispatcher,
-                    {"option_id": option["option_id"]},
+                    {"option_id": ready["option_id"]},
                     {"Idempotency-Key": f"chaos-{uuid.uuid4()}"},
                 )
                 applied = status == 200 and isinstance(body, dict) and body.get("outcome") == "APPLIED"
@@ -411,7 +407,7 @@ class Chaos:
             )
             self.check(name, "notam-service stays alive", live.returncode == 0, live.stderr[-160:])
             status, _ = self.gateway.call("GET", "/notams?limit=5", self.dispatcher)
-            self.check(name, "a NOTAM read fails cleanly (no hang past the gateway timeout)", status != 0, f"{status}")
+            self.check(name, "a NOTAM read is answered with 503 while MongoDB is away", status == 503, f"{status}")
         finally:
             self.toxi.set_enabled("mongo", True)
 

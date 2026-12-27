@@ -103,17 +103,65 @@ class LegalityGuardTest {
         assertThat(guard.checkAffected(List.of(a, b), Set.of()).legal()).isTrue();
     }
 
+    /** A day of 10.5 h flight duty and 8.5 h flight time. */
+    private static DutyPeriod heavy(String id, String day) {
+        return duty(id, day + "T08:00", day + "T12:00", day + "T13:00", day + "T17:30");
+    }
+
     @Test
-    void laterDutiesAreOutsideTheCumulativeWindow() {
-        // Five heavy duties after the checked one do not count toward its 168 h window.
+    void anAddedDutyCountsInTheWindowsOfTheDutiesAfterIt() {
+        // Five days of 10.5 h are legal; a sixth duty before them puts the last day over 60 h in 168 h.
+        List<DutyPeriod> later = List.of(heavy("D0", "2026-03-04"), heavy("D1", "2026-03-05"),
+                heavy("D2", "2026-03-06"), heavy("D3", "2026-03-07"), heavy("D4", "2026-03-08"));
+        assertThat(guard.checkAffected(later, Set.of("D0", "D1", "D2", "D3", "D4")).legal()).isTrue();
+
+        List<DutyPeriod> duties = new java.util.ArrayList<>(later);
+        duties.add(heavy("ADDED", "2026-03-03"));
+        Verdict verdict = guard.checkAffected(duties, Set.of("ADDED"));
+        assertThat(verdict.codes()).containsExactly("FDP_168H");
+        assertThat(verdict.violations()).singleElement()
+                .satisfies(v -> assertThat(v.dutyId()).isEqualTo("D4"))
+                .satisfies(v -> assertThat(v.detail()).contains("63.00 h in 168.00 h"));
+    }
+
+    @Test
+    void anOldBreachThatTheChangeHasNoPartInDoesNotBlockIt() {
+        // Six heavy days are over 60 h on the last one, but the changed duty lies outside every window of theirs.
         List<DutyPeriod> duties = new java.util.ArrayList<>();
-        duties.add(duty("FIRST", "2026-03-02T08:00", "2026-03-02T12:00"));
         for (int i = 0; i < 6; i++) {
-            String day = "2026-03-0" + (3 + i);
-            duties.add(duty("D" + i, day + "T08:00", day + "T12:00", day + "T13:00", day + "T17:30"));
+            duties.add(heavy("OLD" + i, "2026-03-1" + i));
         }
-        assertThat(guard.checkAffected(duties, Set.of("FIRST")).legal()).isTrue();
-        assertThat(guard.checkAffected(duties, Set.of("D5")).codes()).containsExactly("FDP_168H");
+        assertThat(guard.checkAffected(duties, Set.of("OLD5")).codes()).containsExactly("FDP_168H");
+        duties.add(duty("CHANGED", "2026-03-02T08:00", "2026-03-02T10:00"));
+        assertThat(guard.checkAffected(duties, Set.of("CHANGED")).legal()).isTrue();
+    }
+
+    @Test
+    void onlyThePartOfADutyInsideTheWindowCounts() {
+        // Four days of 10.5 h and a proposed one leave 7.5 h; the window opens at 17:30 on 2 March.
+        List<DutyPeriod> four = List.of(heavy("a", "2026-03-04"), heavy("b", "2026-03-05"),
+                heavy("c", "2026-03-06"), heavy("d", "2026-03-07"));
+        DutyPeriod proposed = heavy("p", "2026-03-09");
+        List<DutyPeriod> history = new java.util.ArrayList<>(four);
+        history.add(duty("exactly", "2026-03-02T15:00", "2026-03-02T19:00", "2026-03-02T20:00", "2026-03-03T01:00"));
+        assertThat(guard.check(history, proposed).legal()).as("7.5 h inside of 11 h: exactly 60 h").isTrue();
+
+        history.set(4, duty("over", "2026-03-02T15:00", "2026-03-02T19:00", "2026-03-02T20:00", "2026-03-03T01:01"));
+        assertThat(guard.check(history, proposed).codes()).containsExactly("FDP_168H");
+    }
+
+    @Test
+    void flightTimeInTheWindowIsCountedLegByLeg() {
+        // Eleven days of 8.5 h are 93.5 h. The window opens at 17:30 on 2 March, inside the first duty's second leg.
+        DutyPeriod proposed = heavy("p", "2026-03-30");
+        List<DutyPeriod> history = new java.util.ArrayList<>();
+        for (int day = 5; day <= 23; day += 2) {
+            history.add(heavy("d" + day, "2026-03-%02d".formatted(day)));
+        }
+        history.add(duty("partly", "2026-03-02T12:00", "2026-03-02T15:00", "2026-03-02T16:00", "2026-03-03T00:00"));
+        assertThat(guard.check(history, proposed).legal()).as("6.5 h of the 11 h inside: exactly 100 h").isTrue();
+        history.set(10, duty("partly", "2026-03-02T12:00", "2026-03-02T15:00", "2026-03-02T16:00", "2026-03-03T00:01"));
+        assertThat(guard.check(history, proposed).codes()).containsExactly("FLIGHT_TIME_672H");
     }
 
     @Test

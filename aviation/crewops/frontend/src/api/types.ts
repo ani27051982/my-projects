@@ -24,7 +24,7 @@ export interface RiskBoard {
   stale: boolean;
 }
 
-export type ScenarioStatus = 'REQUESTED' | 'OPTIONS_READY' | 'NO_LEGAL_PLAN' | 'APPLIED' | 'REJECTED';
+export type ScenarioStatus = 'REQUESTED' | 'OPTIONS_READY' | 'APPLYING' | 'NO_LEGAL_PLAN' | 'EXPIRED' | 'APPLIED' | 'REJECTED';
 
 export interface Scenario {
   scenario_id: string;
@@ -43,7 +43,9 @@ export type ChangeType = 'SWAP' | 'RESERVE' | 'DEADHEAD' | 'CANCEL';
 export interface Change {
   type: ChangeType;
   pairing_id: string | null;
+  /** In a RESERVE change: the crew who leaves the pairing. */
   crew_id: string | null;
+  /** In a RESERVE change: the reserve who takes it. */
   other_crew_id: string | null;
   other_pairing_id: string | null;
   leg_id: string | null;
@@ -65,7 +67,7 @@ export interface ScenarioDetail {
   options: RecoveryOption[];
 }
 
-export type DecisionOutcome = 'APPLIED' | 'REJECTED_VERSION' | 'REJECTED_GUARD';
+export type DecisionOutcome = 'APPLIED' | 'REJECTED_VERSION' | 'REJECTED_GUARD' | 'INVALID_PLAN';
 
 export interface RosterViolation {
   crew_id: string;
@@ -81,6 +83,8 @@ export interface ApprovalResult {
   roster_version?: number;
   current_version?: number;
   violations?: RosterViolation[];
+  /** With INVALID_PLAN: what no longer fits. */
+  reason?: string;
   resolve_required: boolean;
   replayed: boolean;
 }

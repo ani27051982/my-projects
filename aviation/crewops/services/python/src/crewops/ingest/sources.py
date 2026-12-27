@@ -19,7 +19,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from crewops.common.bus import Bus
+from crewops.common.bus import Bus, DeliveryError
 from crewops.common.resilience import (
     Bulkhead,
     CircuitBreaker,
@@ -226,14 +226,11 @@ class SourcePoller:
     def breakers(self) -> list[CircuitBreaker]:
         return breakers_of(self.weather, self.notams)
 
-    def _new(self, key: str) -> bool:
-        if key in self._seen_set:
-            return False
+    def _remember(self, key: str) -> None:
         if len(self._seen) == self._seen.maxlen:
             self._seen_set.discard(self._seen[0])
         self._seen.append(key)
         self._seen_set.add(key)
-        return True
 
     def _run(self, kind: str, source: Any, topic: str, key_of: Callable[[dict[str, Any]], str]) -> dict[str, Any]:
         if source is None:
@@ -247,9 +244,15 @@ class SourcePoller:
         published = 0
         for item in items:
             key = key_of(item)
-            if not self._new(key):
+            if key in self._seen_set:
                 continue
-            self.bus.publish(topic, item.get("station", key), {"event_id": key, **item})
+            try:
+                self.bus.publish(topic, item.get("station", key), {"event_id": key, **item})
+            except DeliveryError as exc:  # not remembered, so the next cycle sends it again
+                self.metrics.count(topic, "undelivered")
+                log.warning("%s: %s", kind, exc)
+                return {"status": "undelivered", "published": published, "error": str(exc)}
+            self._remember(key)
             published += 1
         self.metrics.count(topic, "polled")
         return {"status": "ok", "published": published, "fetched": len(items)}

@@ -14,11 +14,11 @@ def test_board_reads_shed_before_runs(engine, fake_redis):
     client = TestClient(create_app(engine, RiskPublisher(MemoryBus(), fake_redis), shedder=shedder))
     shedder.in_flight = 2
     board = client.get("/board/latest")
-    assert board.status_code == 503 and board.headers["retry-after"] == "1" and board.json()["priority"] == "LOW"
+    assert board.status_code == 429 and board.headers["retry-after"] == "1" and board.json()["priority"] == "LOW"
     run = client.post("/runs", json={"run_id": "x"})
     assert run.status_code == 422, "a run is NORMAL: it gets in (and fails validation) below the limit"
     shedder.in_flight = 4
-    assert client.post("/runs", json={"run_id": "x"}).status_code == 503
+    assert client.post("/runs", json={"run_id": "x"}).status_code == 429
     assert client.get("/health/live").status_code == 200
     shedder.in_flight = 0
     assert client.get("/board/latest").status_code == 404

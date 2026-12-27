@@ -21,11 +21,11 @@ class DomainTest {
     }
 
     @Test
-    void onlyRequestedAndReadyScenariosAreOpen() {
-        assertThat(ScenarioStatus.REQUESTED.open()).isTrue();
-        assertThat(ScenarioStatus.OPTIONS_READY.open()).isTrue();
-        assertThat(ScenarioStatus.REJECTED.open()).isFalse();
-        assertThat(ScenarioStatus.APPLIED.open()).isFalse();
+    void onlyRequestedAndReadyScenariosTakeAnAnswer() {
+        assertThat(ScenarioStatus.REQUESTED.awaitsPlans()).isTrue();
+        assertThat(ScenarioStatus.OPTIONS_READY.awaitsPlans()).isTrue();
+        assertThat(ScenarioStatus.REJECTED.awaitsPlans()).isFalse();
+        assertThat(ScenarioStatus.APPLIED.awaitsPlans()).isFalse();
     }
 
     @Test

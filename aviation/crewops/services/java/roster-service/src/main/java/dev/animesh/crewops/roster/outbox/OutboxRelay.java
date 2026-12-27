@@ -22,9 +22,9 @@ import dev.animesh.crewops.roster.repo.RosterRepository;
 import dev.animesh.crewops.roster.repo.RosterRepository.OutboxRow;
 
 /**
- * Publishes unsent outbox rows to Kafka in id order. Rows are locked with FOR UPDATE SKIP LOCKED so
- * several replicas can poll safely; a failed send stops the batch and the row is retried on the
- * next poll (at-least-once delivery).
+ * Publishes unsent outbox rows to Kafka in id order. Several replicas can poll, but an advisory lock
+ * lets only one send at a time, so a later roster change never overtakes an earlier one; a failed send
+ * stops the batch and the row is retried on the next poll (at-least-once delivery).
  */
 @Component
 public class OutboxRelay {
@@ -63,8 +63,11 @@ public class OutboxRelay {
     /** Sends one batch; returns how many rows were marked sent. */
     public int relay() {
         Integer count = tx.execute(status -> {
+            if (!repo.lockRelay()) {
+                return 0;
+            }
             int done = 0;
-            for (OutboxRow row : repo.lockUnsent(props.outbox().batchSize())) {
+            for (OutboxRow row : repo.unsent(props.outbox().batchSize())) {
                 if (!send(row)) {
                     break;
                 }

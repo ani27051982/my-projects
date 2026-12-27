@@ -4,7 +4,7 @@
 //   forecast    delay forecasts for a small rotation (delay-forecaster)
 //   notam       NOTAM parsing (notam-service and its LLM, or the stand-in)
 //   recovery    a scheduler opens a recovery request for a cluster on the board, waits for the solver's plans,
-//               and a dispatcher approves the best one (four eyes, Idempotency-Key)
+//               and a dispatcher approves the best one that changes something (four eyes, Idempotency-Key)
 //
 //   k6 run tests/load/crewops.js                         # smoke: one minute, light (what CI runs)
 //   k6 run -e PROFILE=normal tests/load/crewops.js       # a normal shift, 5 minutes
@@ -28,7 +28,7 @@ const PROFILE = __ENV.PROFILE || 'smoke';
 const timeToOptions = new Trend('recovery_time_to_options_ms', true);
 const approvalsApplied = new Counter('recovery_approvals_applied');
 const approvalsConflict = new Counter('recovery_approvals_roster_moved');
-const recoverySkipped = new Counter('recovery_skipped_no_board');
+const plansToApprove = new Counter('recovery_plans_with_changes');
 const recoveryOk = new Rate('recovery_completed');
 const notamReview = new Rate('notam_routed_to_review');
 const degraded = new Counter('gateway_degraded_503');
@@ -95,6 +95,9 @@ export const options = {
     'http_req_duration{name:approve}': ['p(95)<2000'],
     recovery_time_to_options_ms: ['p(95)<60000'],
     recovery_completed: ['rate>0.9'],
+    // A limit on a metric without samples passes, so a run that never recovered anything must fail here.
+    recovery_plans_with_changes: ['count>0'],
+    recovery_approvals_applied: ['count>0'],
   },
   summaryTrendStats: ['avg', 'med', 'p(90)', 'p(95)', 'p(99)', 'max'],
 };
@@ -133,6 +136,7 @@ export function setup() {
     crew_ids: [...new Set(c.crew_ids)],
     risk_ids: c.risk_ids,
   }));
+  if (!list.length) throw new Error('the risk board is empty: replay a day first, or nothing of the recovery flow is tested');
   console.log(`profile ${PROFILE}; risk board run ${board.status === 200 ? board.json('run_id') : '-'}, ${list.length} clusters`);
   return { clusters: list, sessions };
 }
@@ -198,47 +202,59 @@ export function notam(data) {
   if (ok) notamReview.add(res.json('status') === 'REVIEW');
 }
 
+const ACCEPT_409 = { responseCallback: http.expectedStatuses({ min: 200, max: 299 }, 409) };
+
+// crew-ops-api opens a scenario for every cluster on the board by itself, and a cluster has one open scenario at a
+// time. So the one that is there is rejected first; the flow then measures a request of its own from the start.
+function openScenario(cluster) {
+  let opened = null;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    opened = post('/api/v1/scenarios', 'scheduler-1', 'open scenario', cluster, ACCEPT_409);
+    if (opened.status !== 409) return opened;
+    const list = get('/api/v1/scenarios?limit=500', 'scheduler-1', 'scenario list');
+    const existing = (list.status === 200 ? list.json() : []).find(
+      (s) => s.cluster_id === cluster.cluster_id && ['REQUESTED', 'OPTIONS_READY'].includes(s.status),
+    );
+    if (existing) {
+      const path = `/api/v1/scenarios/${encodeURIComponent(existing.scenario_id)}/reject`;
+      post(path, 'dispatcher-1', 'reject scenario', { reason: 'load test: opens its own request' }, ACCEPT_409);
+    }
+  }
+  return opened;
+}
+
 export function recovery(data) {
   adopt(data.sessions);
-  if (!data.clusters.length) {
-    recoverySkipped.add(1);
-    sleep(1);
-    return;
-  }
   const cluster = data.clusters[(exec.vu.idInTest * 7 + exec.vu.iterationInScenario) % data.clusters.length];
-  const opened = post('/api/v1/scenarios', 'scheduler-1', 'open scenario', cluster, {
-    responseCallback: http.expectedStatuses({ min: 200, max: 299 }, 409),
-  });
-  if (!check(opened, { 'recovery request accepted': (r) => r.status === 201 || r.status === 200 || r.status === 409 })) {
+  const opened = openScenario(cluster);
+  if (!check(opened, { 'recovery request accepted': (r) => r.status === 201 })) {
     recoveryOk.add(false);
-    return;
-  }
-  if (opened.status === 409) {
-    recoveryOk.add(true); // a scenario for this cluster is already open: the system refused a duplicate, as it should
     return;
   }
   const id = encodeURIComponent(opened.json('scenario_id'));
   const started = Date.now();
   let detail = null;
-  while (Date.now() - started < 90 * 1000) {
-    sleep(2);
+  while (!detail && Date.now() - started < 90 * 1000) {
+    sleep(1);
     const res = get(`/api/v1/scenarios/${id}`, 'scheduler-1', 'scenario detail');
-    if (res.status === 200 && res.json('status') === 'OPTIONS_READY' && (res.json('options') || []).length) {
-      detail = res.json();
-      break;
-    }
-    if (res.status === 200 && ['FAILED', 'INFEASIBLE', 'EXPIRED'].includes(res.json('status'))) break;
+    if (res.status === 200 && res.json('scenario.status') !== 'REQUESTED') detail = res.json();
   }
-  if (!detail) {
-    check(null, { 'recovery plans within 90 s': () => false });
+  if (!check(detail, { 'the solver answers within 90 s': (d) => d !== null })) {
     recoveryOk.add(false);
     return;
   }
   timeToOptions.add(Date.now() - started);
-  const best = detail.options.slice().sort((a, b) => (a.rank || 99) - (b.rank || 99))[0];
+  // A plan without changes ("every crew stays legal") is a valid answer, but there is nothing to approve in it.
+  const best = (detail.options || []).filter((o) => (o.changes || []).length)
+    .sort((a, b) => (a.rank || 99) - (b.rank || 99))[0];
+  if (!best) {
+    recoveryOk.add(true);
+    return;
+  }
+  plansToApprove.add(1);
   const approved = post(`/api/v1/scenarios/${id}/approve`, 'dispatcher-1', 'approve', { option_id: best.option_id }, {
     headers: { 'Idempotency-Key': `load-${exec.vu.idInTest}-${exec.vu.iterationInScenario}-${Date.now()}` },
-    responseCallback: http.expectedStatuses({ min: 200, max: 299 }, 409),
+    ...ACCEPT_409,
   });
   const applied = approved.status === 200 && approved.json('outcome') === 'APPLIED';
   if (applied) approvalsApplied.add(1);

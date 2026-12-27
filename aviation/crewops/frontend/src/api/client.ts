@@ -13,8 +13,8 @@ export interface CrewOpsApi {
   reject(scenarioId: string, reason: string): Promise<Scenario>;
   resolve(scenarioId: string): Promise<Scenario>;
   notamQueue(): Promise<NotamReviewItem[]>;
-  confirmNotam(notamId: string, reviewer: string): Promise<unknown>;
-  correctNotam(notamId: string, reviewer: string, fields: NotamProposal): Promise<unknown>;
+  confirmNotam(notamId: string): Promise<unknown>;
+  correctNotam(notamId: string, fields: NotamProposal): Promise<unknown>;
   briefings(shiftId: string): Promise<Briefing[]>;
   createBriefing(shiftId: string, audience: string): Promise<Briefing>;
 }

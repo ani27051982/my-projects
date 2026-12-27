@@ -56,3 +56,4 @@ class Settings:
     breaker_failures: int = field(default_factory=lambda: int(_env("BREAKER_FAILURES", "5")))
     breaker_reset_s: float = field(default_factory=lambda: float(_env("BREAKER_RESET_S", "30")))
     model_load_timeout_s: float = field(default_factory=lambda: float(_env("MODEL_LOAD_TIMEOUT_S", "120")))
+    model_check_s: float = field(default_factory=lambda: float(_env("MODEL_CHECK_S", "300")))

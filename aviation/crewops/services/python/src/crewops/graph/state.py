@@ -11,6 +11,11 @@ from crewops.data.schema import LEG_COLUMNS, WEATHER_COLUMNS
 from crewops.graph.features import normalise_legs, normalise_weather
 
 
+def as_utc(value: Any) -> pd.Timestamp:
+    stamp = pd.Timestamp(value)
+    return stamp.tz_localize("UTC") if stamp.tzinfo is None else stamp.tz_convert("UTC")
+
+
 class LegState:
     """Keeps the newest record per leg; `known_at` hides every actual time that had not happened yet."""
 
@@ -34,6 +39,13 @@ class LegState:
     def load(self, legs: pd.DataFrame) -> None:
         for record in legs.to_dict("records"):
             self.upsert(record)
+
+    def prune(self, before: pd.Timestamp) -> None:
+        """Forget legs that were due to depart, and weather observed, before this time."""
+        self._legs = {
+            k: v for k, v in self._legs.items() if pd.isna(v["sched_dep"]) or as_utc(v["sched_dep"]) >= before
+        }
+        self._weather = {k: v for k, v in self._weather.items() if as_utc(k[1]) >= before}
 
     def add_weather(self, obs: dict[str, Any]) -> None:
         key = (str(obs["station"]), str(pd.Timestamp(obs["observed_at"])))
@@ -59,8 +71,7 @@ class LegState:
 
 def mask_after(legs: pd.DataFrame, as_of: pd.Timestamp | str) -> pd.DataFrame:
     """Blank every actual time (and its delay) later than as_of, as a live system would not have it yet."""
-    cut = pd.Timestamp(as_of)
-    cut = cut.tz_localize("UTC") if cut.tzinfo is None else cut.tz_convert("UTC")
+    cut = as_utc(as_of)
     df = normalise_legs(legs)
     late_dep = ~(df["act_dep"] <= cut)
     late_arr = ~(df["act_arr"] <= cut)
@@ -70,7 +81,6 @@ def mask_after(legs: pd.DataFrame, as_of: pd.Timestamp | str) -> pd.DataFrame:
 
 
 def weather_until(weather: pd.DataFrame, as_of: pd.Timestamp | str) -> pd.DataFrame:
-    cut = pd.Timestamp(as_of)
-    cut = cut.tz_localize("UTC") if cut.tzinfo is None else cut.tz_convert("UTC")
+    cut = as_utc(as_of)
     w = normalise_weather(weather)
     return w[w["observed_at"] <= cut].reset_index(drop=True)

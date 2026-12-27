@@ -81,7 +81,10 @@ spec:
               set -e
               for t in {{ join " " .Values.devInfra.topics }}; do
                 for name in "$t" "$t.dlq"; do
-                  rpk topic create "$name" --brokers kafka:9092 -p 3 -r 1 -c retention.ms=604800000 || rpk topic describe "$name" --brokers kafka:9092 >/dev/null
+                  # Seven days, but every roster change: the roster copies in Python are built from all of them.
+                  keep=604800000
+                  if [ "$name" = roster.changed.v1 ]; then keep=-1; fi
+                  rpk topic create "$name" --brokers kafka:9092 -p 3 -r 1 -c "retention.ms=$keep" || rpk topic describe "$name" --brokers kafka:9092 >/dev/null
                 done
               done
 {{- end }}

@@ -133,4 +133,53 @@ describe('server-sent events fallback', () => {
     expect(states).toContain('live');
     connection.close();
   });
+
+  it('goes back to the socket as soon as it opens again, and asks for a reload until then', async () => {
+    vi.useFakeTimers();
+    FakeSocket.made = [];
+    const signals: AbortSignal[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      signals.push(init.signal!);
+      return new Response(new ReadableStream({ start: (c) => init.signal!.addEventListener('abort', () => c.error(new Error('aborted'))) }));
+    }));
+    const events: unknown[] = [];
+    const states: LiveState[] = [];
+    let signedOut = false;
+    const connection = connectLive({
+      url: 'ws://gw/ws/notifications', sseUrl: '/api/v1/stream', onEvent: (e) => events.push(e), onState: (s) => states.push(s),
+      token: async () => { if (signedOut) throw new Error('signed out'); return 't'; },
+      createSocket: (url) => new FakeSocket(url) as unknown as WebSocket, maxDelayMs: 1000, retrySocketMs: 60_000,
+    });
+    for (let i = 0; i < 2; i += 1) {
+      await vi.advanceTimersByTimeAsync(0);
+      FakeSocket.made[i]!.onclose?.();
+      await vi.advanceTimersByTimeAsync(1500);
+    }
+    expect(signals).toHaveLength(1);
+    expect(states.at(-1)).toBe('live');
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeSocket.made).toHaveLength(3);
+    expect(events).toContainEqual({ type: 'refresh', data: null });
+    FakeSocket.made[2]!.onclose?.();
+    expect(signals[0]!.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeSocket.made).toHaveLength(4);
+    FakeSocket.made[3]!.onopen?.();
+    expect(signals[0]!.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(signals).toHaveLength(1);
+    expect(FakeSocket.made).toHaveLength(4);
+    expect(states.at(-1)).toBe('live');
+
+    // The stream that was given up must not keep a later reconnect from trying again.
+    signedOut = true;
+    FakeSocket.made[3]!.onclose?.();
+    await vi.advanceTimersByTimeAsync(5000);
+    signedOut = false;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(FakeSocket.made).toHaveLength(5);
+    connection.close();
+  });
 });

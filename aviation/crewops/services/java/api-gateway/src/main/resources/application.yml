@@ -42,6 +42,27 @@ spring:
                     key-resolver: "#{@principalOrIpKeyResolver}"
                     redis-rate-limiter.replenishRate: ${RATE_STREAM_REPLENISH:1}
                     redis-rate-limiter.burstCapacity: ${RATE_STREAM_BURST:5}
+            # Decisions have a breaker of their own, so reads that fail can never lock a controller out. An approval
+            # may take as long as crew-ops-api tries roster-service (3 x 4 s and the waits between).
+            - id: crew-ops-api-decisions
+              order: -1
+              uri: ${CREW_OPS_API_URI:http://crew-ops-api:8081}
+              predicates:
+                - Method=POST
+                - Path=/api/v1/scenarios/*/approve,/api/v1/scenarios/*/reject,/api/v1/scenarios/*/resolve,/api/v1/change-requests/*/approve
+              metadata:
+                response-timeout: ${DECISION_RESPONSE_TIMEOUT_MS:15000}
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@principalOrIpKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${RATE_API_REPLENISH:20}
+                    redis-rate-limiter.burstCapacity: ${RATE_API_BURST:40}
+                - name: CircuitBreaker
+                  args:
+                    name: crew-ops-api-decisions
+                    fallbackUri: forward:/fallback/crew-ops-api
+                    statusCodes: [ "503", "504" ]
             - id: crew-ops-api
               uri: ${CREW_OPS_API_URI:http://crew-ops-api:8081}
               predicates:
@@ -97,8 +118,10 @@ spring:
             - id: risk-engine
               uri: ${RISK_ENGINE_URI:http://risk-engine:8092}
               predicates:
-                - Path=/risk/**
+                # risk-engine serves /board/latest and /runs; its other paths are internal.
+                - Path=/risk/board/latest,/risk/runs,/risk/runs/**
               filters:
+                - StripPrefix=1
                 - name: RequestRateLimiter
                   args:
                     key-resolver: "#{@principalOrIpKeyResolver}"
@@ -120,6 +143,26 @@ spring:
                       maxBackoff: 1s
                       factor: 2
                       basedOnPreviousValue: false
+            # Reading one NOTAM waits for the language model, like a briefing, so it has a limit and a breaker of its own.
+            - id: notam-service-parse
+              order: -1
+              uri: ${NOTAM_SERVICE_URI:http://notam-service:8094}
+              predicates:
+                - Method=POST
+                - Path=/notams/parse
+              metadata:
+                response-timeout: ${NOTAM_PARSE_RESPONSE_TIMEOUT_MS:55000}
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@principalOrIpKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${RATE_NOTAMS_REPLENISH:10}
+                    redis-rate-limiter.burstCapacity: ${RATE_NOTAMS_BURST:20}
+                - name: CircuitBreaker
+                  args:
+                    name: notam-service-parse
+                    fallbackUri: forward:/fallback/notam-service
+                    statusCodes: [ "503", "504" ]
             - id: notam-service
               uri: ${NOTAM_SERVICE_URI:http://notam-service:8094}
               predicates:
@@ -150,6 +193,9 @@ spring:
               uri: ${BRIEFING_SERVICE_URI:http://briefing-service:8095}
               predicates:
                 - Path=/briefings/**
+              # A briefing takes two drafts by the language model. It stays under the 60 s of the console's nginx.
+              metadata:
+                response-timeout: ${BRIEFINGS_RESPONSE_TIMEOUT_MS:55000}
               filters:
                 - name: RequestRateLimiter
                   args:
@@ -160,6 +206,33 @@ spring:
                   args:
                     name: briefing-service
                     fallbackUri: forward:/fallback/briefing-service
+                    statusCodes: [ "503", "504" ]
+                - name: Retry
+                  args:
+                    retries: ${RETRY_ATTEMPTS:2}
+                    methods: GET
+                    series: SERVER_ERROR
+                    exceptions: java.io.IOException, java.util.concurrent.TimeoutException
+                    backoff:
+                      firstBackoff: 100ms
+                      maxBackoff: 1s
+                      factor: 2
+                      basedOnPreviousValue: false
+            # What a crew member was told, and the acknowledgement (notification-service checks whose message it is).
+            - id: notification-service
+              uri: ${NOTIFICATION_SERVICE_URI:http://notification-service:8083}
+              predicates:
+                - Path=/messages,/acks/**
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@principalOrIpKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${RATE_MESSAGES_REPLENISH:5}
+                    redis-rate-limiter.burstCapacity: ${RATE_MESSAGES_BURST:10}
+                - name: CircuitBreaker
+                  args:
+                    name: notification-service
+                    fallbackUri: forward:/fallback/notification-service
                     statusCodes: [ "503", "504" ]
                 - name: Retry
                   args:
@@ -191,7 +264,8 @@ crewops:
       jwk-set-uri: ${OIDC_JWK_SET_URI:}
     query-token-paths: /ws/
 
-# Shared by every route's CircuitBreaker filter (Spring Cloud CircuitBreaker reads the registry defaults).
+# Shared by every route's CircuitBreaker filter (Spring Cloud CircuitBreaker reads the registry defaults). The
+# three slow routes have their own limits, each a second above the response timeout of their route.
 resilience4j:
   circuitbreaker:
     configs:
@@ -205,11 +279,31 @@ resilience4j:
         wait-duration-in-open-state: ${BREAKER_WAIT_OPEN:10s}
         permitted-number-of-calls-in-half-open-state: 3
         automatic-transition-from-open-to-half-open-enabled: true
+    instances:
+      crew-ops-api-decisions:
+        base-config: default
+        slow-call-duration-threshold: ${BREAKER_TIMEOUT_DECISIONS:16s}
+      briefing-service:
+        base-config: default
+        slow-call-duration-threshold: ${BREAKER_TIMEOUT_BRIEFINGS:56s}
+      notam-service-parse:
+        base-config: default
+        slow-call-duration-threshold: ${BREAKER_TIMEOUT_NOTAM_PARSE:56s}
   timelimiter:
     configs:
       default:
         timeout-duration: ${BREAKER_TIMEOUT:8s}
         cancel-running-future: true
+    instances:
+      crew-ops-api-decisions:
+        base-config: default
+        timeout-duration: ${BREAKER_TIMEOUT_DECISIONS:16s}
+      briefing-service:
+        base-config: default
+        timeout-duration: ${BREAKER_TIMEOUT_BRIEFINGS:56s}
+      notam-service-parse:
+        base-config: default
+        timeout-duration: ${BREAKER_TIMEOUT_NOTAM_PARSE:56s}
 
 management:
   endpoints:

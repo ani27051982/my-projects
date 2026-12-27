@@ -28,7 +28,7 @@ import dev.animesh.crewops.notify.config.NotifyProperties;
 class LiveHubTest {
 
     private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
-    private final NotifyProperties props = new NotifyProperties("t", null, Duration.ofMinutes(30), null,
+    private final NotifyProperties props = new NotifyProperties("t", true, null, Duration.ofMinutes(30), null,
             new NotifyProperties.Live(true, Duration.ofSeconds(15), List.of("*"), Duration.ofSeconds(1), 1024,
                     List.of("controller")));
     private final LiveHub hub = new LiveHub(Clock.fixed(Instant.parse("2026-12-23T10:00:00Z"), ZoneOffset.UTC),

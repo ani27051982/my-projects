@@ -24,7 +24,7 @@ import dev.animesh.crewops.notify.store.MessageStore;
 class OutboxRelayTest {
 
     private static NotifyProperties props(boolean enabled) {
-        return new NotifyProperties("t", new NotifyProperties.Relay(enabled, 10, 6, Duration.ofSeconds(5),
+        return new NotifyProperties("t", true, new NotifyProperties.Relay(enabled, 10, 6, Duration.ofSeconds(5),
                 Duration.ofMinutes(1), Duration.ofSeconds(60)), Duration.ofMinutes(30),
                 new NotifyProperties.Sandbox(List.of()), null);
     }

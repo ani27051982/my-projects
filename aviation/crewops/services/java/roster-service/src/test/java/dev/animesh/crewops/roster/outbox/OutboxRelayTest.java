@@ -36,6 +36,7 @@ class OutboxRelayTest {
     private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
 
     private OutboxRelay relay(boolean enabled) {
+        when(repo.lockRelay()).thenReturn(true);
         PlatformTransactionManager ptm = mock(PlatformTransactionManager.class);
         when(ptm.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
         var props = new RosterProperties("t", false, Duration.ofHours(24), null,
@@ -45,7 +46,7 @@ class OutboxRelayTest {
 
     @Test
     void aFailedSendStopsTheBatchAndLeavesTheRowUnsent() {
-        when(repo.lockUnsent(anyInt())).thenReturn(List.of(new OutboxRow(1, "t", "k", "{}"), new OutboxRow(2, "t", "k", "{}")));
+        when(repo.unsent(anyInt())).thenReturn(List.of(new OutboxRow(1, "t", "k", "{}"), new OutboxRow(2, "t", "k", "{}")));
         when(kafka.send("t", "k", "{}")).thenReturn(CompletableFuture.failedFuture(new IllegalStateException("down")));
 
         assertThat(relay(true).relay()).isZero();
@@ -56,7 +57,7 @@ class OutboxRelayTest {
 
     @Test
     void aSendThatNeverCompletesTimesOut() {
-        when(repo.lockUnsent(anyInt())).thenReturn(List.of(new OutboxRow(1, "t", "k", "{}")));
+        when(repo.unsent(anyInt())).thenReturn(List.of(new OutboxRow(1, "t", "k", "{}")));
         when(kafka.send("t", "k", "{}")).thenReturn(new CompletableFuture<SendResult<String, String>>());
 
         assertThat(relay(true).relay()).isZero();
@@ -65,7 +66,7 @@ class OutboxRelayTest {
 
     @Test
     void anInterruptedSendRestoresTheFlag() {
-        when(repo.lockUnsent(anyInt())).thenReturn(List.of(new OutboxRow(1, "t", "k", "{}")));
+        when(repo.unsent(anyInt())).thenReturn(List.of(new OutboxRow(1, "t", "k", "{}")));
         when(kafka.send("t", "k", "{}")).thenReturn(new CompletableFuture<SendResult<String, String>>());
         Thread.currentThread().interrupt();
         try {
@@ -78,11 +79,11 @@ class OutboxRelayTest {
 
     @Test
     void successfulSendsAreMarkedAndPollHonoursTheSwitch() {
-        when(repo.lockUnsent(anyInt())).thenReturn(List.of(new OutboxRow(5, "t", "k", "{}")));
+        when(repo.unsent(anyInt())).thenReturn(List.of(new OutboxRow(5, "t", "k", "{}")));
         when(kafka.send("t", "k", "{}")).thenReturn(CompletableFuture.completedFuture(null));
 
         relay(false).poll();
-        verify(repo, never()).lockUnsent(anyInt());
+        verify(repo, never()).unsent(anyInt());
 
         relay(true).poll();
         verify(repo).markSent(5);
@@ -91,7 +92,7 @@ class OutboxRelayTest {
 
     @Test
     void pollSurvivesADatabaseOutageAndSendsOnceItIsBack() {
-        when(repo.lockUnsent(anyInt()))
+        when(repo.unsent(anyInt()))
                 .thenThrow(new DataAccessResourceFailureException("connection refused"))
                 .thenReturn(List.of(new OutboxRow(7, "t", "k", "{}")));
         when(kafka.send("t", "k", "{}")).thenReturn(CompletableFuture.completedFuture(null));
@@ -116,7 +117,7 @@ class OutboxRelayTest {
 
         relay.poll();
 
-        verify(repo, never()).lockUnsent(anyInt());
+        verify(repo, never()).unsent(anyInt());
         assertThat(meters.counter("crewops.outbox.sent").count()).isZero();
         assertThat(meters.counter("crewops.outbox.failed").count()).isZero();
     }

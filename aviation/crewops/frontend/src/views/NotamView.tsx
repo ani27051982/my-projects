@@ -104,7 +104,7 @@ export function NotamView({ api, identity }: NotamViewProps) {
           {reviewer && editing !== item.notam_id && (
             <div className="actions">
               <button type="button" disabled={busy || !item.proposal}
-                onClick={() => void act(`${item.notam_id} confirmed.`, () => api.confirmNotam(item.notam_id, identity.userId))}>
+                onClick={() => void act(`${item.notam_id} confirmed.`, () => api.confirmNotam(item.notam_id))}>
                 Confirm reading
               </button>
               <button type="button" className="secondary" onClick={() => setEditing(item.notam_id)}>Correct</button>
@@ -112,7 +112,7 @@ export function NotamView({ api, identity }: NotamViewProps) {
           )}
           {reviewer && editing === item.notam_id && (
             <CorrectForm item={item} busy={busy} onCancel={() => setEditing(undefined)}
-              onSubmit={(fields) => void act(`${item.notam_id} corrected.`, () => api.correctNotam(item.notam_id, identity.userId, fields))} />
+              onSubmit={(fields) => void act(`${item.notam_id} corrected.`, () => api.correctNotam(item.notam_id, fields))} />
           )}
         </article>
       ))}

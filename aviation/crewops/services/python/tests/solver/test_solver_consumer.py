@@ -63,11 +63,12 @@ def test_consumer_publishes_options_skips_repeats_and_retries_a_locked_cluster(s
     )
     worker.provider = ss.StoredForecastProvider(scenario.engine, worker.redis)
     consumer = ss.SolveConsumer(worker)
-    out = consumer.handle("recovery.requested.v1", _request(scenario))
+    request = _request(scenario)
+    out = consumer.handle("recovery.requested.v1", request)
     contracts.validate("recovery.options.v1", out)
     assert out["status"] in ("OPTIMAL", "FEASIBLE") and out["options"]
     assert consumer.last == {"scenario_id": "sc-bus", "status": out["status"], "options": len(out["options"])}
-    assert consumer.handle("recovery.requested.v1", _request(scenario)) is None  # same scenario and version
+    assert consumer.handle("recovery.requested.v1", request) is None  # the same event again
     fake_redis.set(lock_key("CL-bus"), "another-solver")
     with pytest.raises(ClusterLocked):
         consumer.handle("recovery.requested.v1", _request(scenario, "sc-next"))

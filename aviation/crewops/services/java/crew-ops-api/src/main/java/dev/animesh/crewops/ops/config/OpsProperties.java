@@ -14,6 +14,11 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  *                           SERVICE_TOKEN only, for local Compose)
  * @param mlflowBaseUrl      MLflow tracking server base URL
  * @param scenarioDeadline   how long the solver gets for a scenario
+ * @param solveGrace         how long after that deadline an unanswered scenario waits before it is EXPIRED
+ * @param applyGrace         how long an approval may be under way before the scenario is opened again
+ * @param quietPeriod        a cluster that was rejected or has no legal plan is not opened again by a risk run
+ *                           for this long, unless the roster or the crews at risk changed
+ * @param riskStaleAfter     a risk board older than this is stale: one 15-minute cycle and the run's budget
  * @param idempotencyTtl     base TTL of idem:{key}; up to 10% jitter is added
  * @param sseTimeout         how long one server-sent-events connection stays open
  * @param rosterAuth         how crew-ops-api proves who it is to roster-service
@@ -24,6 +29,10 @@ public record OpsProperties(@DefaultValue("http://localhost:8082") String roster
                             String rosterServiceToken,
                             @DefaultValue("http://localhost:5000") String mlflowBaseUrl,
                             @DefaultValue("60s") Duration scenarioDeadline,
+                            @DefaultValue("2m") Duration solveGrace,
+                            @DefaultValue("2m") Duration applyGrace,
+                            @DefaultValue("30m") Duration quietPeriod,
+                            @DefaultValue("20m") Duration riskStaleAfter,
                             @DefaultValue("24h") Duration idempotencyTtl,
                             @DefaultValue("30m") Duration sseTimeout,
                             @DefaultValue RosterAuth rosterAuth,

@@ -2,7 +2,7 @@
 from fastapi.testclient import TestClient
 from notam_fakes import ILS_EST, RWY
 
-from crewops.common.bus import MemoryBus
+from crewops.common.bus import DeliveryError, MemoryBus
 from crewops.notam.app import create_app
 from crewops.notam.llm import StandInLlm
 from crewops.notam.service import NotamService
@@ -65,3 +65,42 @@ def test_raw_notams_from_kafka_and_readiness(fake_db):
     assert set(options["retry_on"]) == {CircuitOpenError, ConnectionFailure}
     assert bus.messages["notam.parsed.v1"][0]["notam_id"] == "A1234/26"
     assert TestClient(create_app(svc, consumers=runners)).get("/health/ready").status_code == 503  # not started
+
+
+def test_review_by_a_notam_id_in_the_body(fake_db):
+    """The gateway refuses the id's encoded slash in a path, so the console sends the id in the body."""
+    c = client(fake_db)
+    parse = {"notam_id": "B2001/26", "station": "SFO", "text": ILS_EST}
+    c.post("/notams/parse", json=parse)
+    ok = c.post("/notams/review/confirm", json={"notam_id": "B2001/26", "reviewer": "ops"})
+    assert ok.status_code == 200 and ok.json()["status"] == "CONFIRMED"
+    c.post("/notams/parse", json=parse | {"notam_id": "B2002/26", "text": ILS_EST.replace("B2001", "B2002")})
+    body = {"notam_id": "B2002/26", "reviewer": "ops", "fields": {"end_estimated": False}}
+    fixed = c.post("/notams/review/correct", json=body)
+    assert fixed.status_code == 200 and fixed.json()["status"] == "CORRECTED"
+    assert c.post("/notams/review/confirm", json={"notam_id": "Z0000/26", "reviewer": "ops"}).status_code == 404
+    assert c.post("/notams/review/confirm", json={"reviewer": "ops"}).status_code == 422, "no id"
+    assert c.post("/notams/review/confirm", json={"notam_id": "B2001/26"}).status_code == 422, "no reviewer"
+
+
+def test_the_same_key_covers_both_addresses_of_one_action(fake_db):
+    c = client(fake_db)
+    c.post("/notams/parse", json={"notam_id": "B2001/26", "station": "SFO", "text": ILS_EST})
+    key = {"Idempotency-Key": "k-1"}
+    first = c.post("/notams/review/confirm", json={"notam_id": "B2001/26", "reviewer": "ops"}, headers=key)
+    again = c.post("/notams/B2001/26/confirm", json={"reviewer": "ops"}, headers=key)
+    assert first.status_code == 200 and again.json() == first.json() and again.headers["idempotent-replayed"]
+
+
+def test_an_undelivered_decision_is_a_503(fake_db):
+    c = client(fake_db)
+    c.post("/notams/parse", json={"notam_id": "B2001/26", "station": "SFO", "text": ILS_EST})
+
+    class Down:
+        def publish(self, *args):
+            raise DeliveryError("broker away")
+
+    c.app.state.service.bus = Down()
+    r = c.post("/notams/review/confirm", json={"notam_id": "B2001/26", "reviewer": "ops"})
+    assert r.status_code == 503 and r.headers["retry-after"] == "5"
+    assert len(c.get("/notams/review").json()) == 1

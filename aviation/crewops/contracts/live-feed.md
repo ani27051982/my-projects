@@ -23,11 +23,15 @@ Every message is one JSON text frame:
 | `heartbeat` | `{"at": "2026-12-23T10:00:00Z"}` | every `LIVE_HEARTBEAT` (15 s) |
 
 - `data` is the event exactly as published, so its schema is the topic's file in [`events/`](events).
-- Each replica reads the topics from the latest offset with its own consumer group; there is no replay. After
-  a reconnect the console reloads the board over HTTP.
+- Each replica reads the topics from the latest offset with its own consumer group; there is no replay. Whenever
+  the connection is back the console reloads the board, the scenarios and the briefings over HTTP.
 - When the token expires the server closes the socket with code `4401` ("access token expired"); the console
   reconnects with a fresh token. A socket that cannot keep up (5 s per message, 512 KiB buffered) is closed
-  with 1011 and reconnects.
+  with 4500 and reconnects.
 - Messages sent by the console are ignored.
 - When the socket fails to open twice, the console falls back to crew-ops-api's server-sent events at
-  `GET /api/v1/stream`.
+  `GET /api/v1/stream`: `risk` (`{"run_id", "items"}`, a count), `scenario` (the scenario, with its plans when they
+  changed) and `briefing` (the `briefing.ready.v1` event). Each crew-ops-api replica sends only what it did or
+  consumed itself, so the console also reloads everything once a minute, and tries the socket again then.
+- The query of `/ws/**` holds a token, so the gateway, the console's nginx and the traces record these requests
+  without it.

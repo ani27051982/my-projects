@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import itertools
+from types import SimpleNamespace
 from typing import Any
 
 from pymongo.errors import DuplicateKeyError
@@ -42,7 +43,12 @@ class FakeCollection:
         return name
 
     def _match(self, doc: dict[str, Any], query: dict[str, Any]) -> bool:
-        return all(doc.get(k) == v for k, v in query.items())
+        def hit(value: Any, wanted: Any) -> bool:
+            if isinstance(wanted, dict) and "$not" in wanted:  # only {"$not": {"$gt": x}}
+                return value is None or not value > wanted["$not"]["$gt"]
+            return value == wanted
+
+        return all(hit(doc.get(k), v) for k, v in query.items())
 
     def _check_unique(self, doc: dict[str, Any], skip: dict[str, Any] | None = None) -> None:
         for index in self.indexes.values():
@@ -57,14 +63,15 @@ class FakeCollection:
         doc.setdefault("_id", next(_ids))
         self.docs.append(copy.deepcopy(doc))
 
-    def update_one(self, query: dict[str, Any], update: dict[str, Any], upsert: bool = False) -> None:
+    def update_one(self, query: dict[str, Any], update: dict[str, Any], upsert: bool = False) -> SimpleNamespace:
         for doc in self.docs:
             if self._match(doc, query):
                 doc.update(copy.deepcopy(update.get("$set", {})))
-                return
+                return SimpleNamespace(matched_count=1)
         if upsert:
             new = {**query, **update.get("$setOnInsert", {}), **update.get("$set", {})}
             self.insert_one(new)
+        return SimpleNamespace(matched_count=0)
 
     def find_one(
         self, query: dict[str, Any], projection: dict[str, int] | None = None, sort: list[tuple[str, int]] | None = None

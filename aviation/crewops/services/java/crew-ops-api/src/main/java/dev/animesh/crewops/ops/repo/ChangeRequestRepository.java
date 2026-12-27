@@ -50,6 +50,11 @@ public class ChangeRequestRepository {
                 .params(approver, requestId).update() == 1;
     }
 
+    /** APPROVED -> FAILED: MLflow refused the promotion. */
+    public void failed(String requestId) {
+        jdbc.sql("UPDATE ops.change_request SET status = 'FAILED' WHERE request_id = ?").param(requestId).update();
+    }
+
     private static ChangeRequest row(ResultSet rs, int n) throws SQLException {
         return new ChangeRequest(rs.getString("request_id"), ChangeRequestKind.valueOf(rs.getString("kind")),
                 rs.getString("subject"), rs.getString("requested_by"), rs.getString("approved_by"),

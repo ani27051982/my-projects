@@ -15,7 +15,8 @@ COPY api-gateway/pom.xml api-gateway/
 RUN mvn -B -q -pl notification-service -am dependency:go-offline -Djacoco.skip=true || true
 COPY crewops-common/src crewops-common/src
 COPY notification-service/src notification-service/src
-RUN mvn -B -q -pl notification-service -am package -DskipTests -Djacoco.skip=true \
+# Maven Central sometimes answers "too many requests". What was fetched so far is kept between the tries.
+RUN for wait in 15 45 0; do mvn -B -q -pl notification-service -am package -DskipTests -Djacoco.skip=true && break; sleep $wait; done \
  && cp notification-service/target/notification-service-*.jar /src/app.jar \
  && java -Djarmode=tools -jar /src/app.jar extract --layers --launcher --destination /layers
 

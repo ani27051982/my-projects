@@ -69,7 +69,7 @@ class ScenarioFlowIT extends IntegrationTestBase {
                     List.of(Change.reserve("P-0412", "C-041", "R-007")), "plan " + optionIds[i]));
         }
         String json = EventJson.write(new RecoveryOptions("e-" + scenarioId + status,
-                Instant.now(), scenarioId, status, true, 1.2, List.of(), options));
+                Instant.now(), scenarioId, 118L, status, true, 1.2, List.of(), options));
         assertThat(ContractFiles.validateEvent(Topics.RECOVERY_OPTIONS, json)).isEmpty();
         publish(Topics.RECOVERY_OPTIONS, scenarioId, json);
     }

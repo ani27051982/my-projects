@@ -72,7 +72,7 @@ class RosterApplyIT extends IntegrationTestBase {
             assertThat(relay.relay()).isEqualTo(1);
             assertThat(relay.relay()).isZero();
             ConsumerRecord<String, String> record = poll(consumer, "opt-1");
-            assertThat(record.key()).isEqualTo("C1");
+            assertThat(record.key()).as("one key, so one partition and one order").isEqualTo("roster");
             RosterChanged event = EventJson.read(record.value(), RosterChanged.class);
             assertThat(event.rosterVersion()).isEqualTo(101);
             assertThat(event.crewIds()).containsExactly("C1", "R1");
@@ -118,6 +118,26 @@ class RosterApplyIT extends IntegrationTestBase {
     }
 
     @Test
+    void guardRejectsACallOutThatPutsALaterDutyOverTheWeeklyLimit() throws Exception {
+        // R1 flies 11.5 h of duty on each of 3 to 7 March: 57.5 h. P1 (5 h on 2 March) makes that 62.5 h on the 7th.
+        for (int day = 3; day <= 7; day++) {
+            String date = "2026-03-0" + day;
+            fixture.leg("A" + day, "JFK", "BOS", date + "T08:00", date + "T12:00");
+            fixture.leg("B" + day, "BOS", "JFK", date + "T14:30", date + "T18:30");
+            fixture.pairing("H" + day, date, "A" + day, "B" + day);
+            fixture.assign("R1", "H" + day);
+        }
+
+        mvc.perform(apply(body("opt-10", 100, reserve("P1", "C1", "R1"))))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.violations.length()").value(1))
+                .andExpect(jsonPath("$.violations[0].crew_id").value("R1"))
+                .andExpect(jsonPath("$.violations[0].code").value("FDP_168H"))
+                .andExpect(jsonPath("$.violations[0].detail", containsString("pairing H7")));
+        assertThat(fixture.version()).isEqualTo(100);
+    }
+
+    @Test
     void swapExchangesPairings() throws Exception {
         String changes = """
                 [{"type": "SWAP", "crew_id": "C1", "pairing_id": "P1", "other_crew_id": "C2", "other_pairing_id": "P2"}]""";
@@ -155,17 +175,19 @@ class RosterApplyIT extends IntegrationTestBase {
         assertThat(fixture.count("SELECT count(*) FROM roster.pairing_leg WHERE leg_id = 'L2' AND cancelled")).isOne();
         String payload = fixture.jdbc().sql("SELECT payload::text FROM roster.outbox_event").query(String.class).single();
         assertThat(EventJson.read(payload, RosterChanged.class).crewIds()).containsExactly("C1");
+        assertThat(EventJson.read(payload, RosterChanged.class).pairingCrews()).isEqualTo(Map.of("P1", List.of("C1")));
+        assertThat(ContractFiles.validateEvent(Topics.ROSTER_CHANGED, payload)).isEmpty();
         String key = fixture.jdbc().sql("SELECT msg_key FROM roster.outbox_event").query(String.class).single();
-        assertThat(key).isEqualTo("C1");
+        assertThat(key).isEqualTo("roster");
     }
 
     @Test
-    void cancellingEveryLegOfAnUnheldPairingIsKeyedByOption() throws Exception {
+    void cancellingALegOfAnUnheldPairingHasTheSameKey() throws Exception {
         fixture.pairing("P9", "2026-03-02", "L5");
         mvc.perform(apply(body("opt-9", 100, """
                 [{"type": "CANCEL", "leg_id": "L5", "pairing_id": "P9"}]"""))).andExpect(status().isOk());
         String key = fixture.jdbc().sql("SELECT msg_key FROM roster.outbox_event").query(String.class).single();
-        assertThat(key).isEqualTo("opt-9");
+        assertThat(key).isEqualTo("roster");
     }
 
     @Test

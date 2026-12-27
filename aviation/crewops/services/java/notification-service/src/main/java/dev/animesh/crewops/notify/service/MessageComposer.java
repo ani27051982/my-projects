@@ -3,7 +3,7 @@ package dev.animesh.crewops.notify.service;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
+import java.util.Map;
 import java.util.Optional;
 
 import org.springframework.stereotype.Component;
@@ -18,7 +18,7 @@ public class MessageComposer {
     public String compose(RosterChanged event, String crewId, Optional<String> briefingId) {
         List<String> lines = new ArrayList<>();
         for (Change c : event.changes()) {
-            line(c, crewId).ifPresent(lines::add);
+            line(c, crewId, holds(event, c.pairingId(), crewId)).ifPresent(lines::add);
         }
         StringBuilder text = new StringBuilder("Roster v").append(event.rosterVersion()).append(": ");
         if (lines.isEmpty()) {
@@ -30,7 +30,14 @@ public class MessageComposer {
         return text.append(" Please acknowledge.").toString();
     }
 
-    private static Optional<String> line(Change c, String crew) {
+    /** A cancelled or added leg names no crew: it concerns those who hold its pairing. */
+    private static boolean holds(RosterChanged event, String pairingId, String crew) {
+        Map<String, List<String>> crews = event.pairingCrews();
+        // Events written before the field existed say nothing about it; then every affected crew is told.
+        return crews == null || crews.getOrDefault(pairingId, List.of()).contains(crew);
+    }
+
+    private static Optional<String> line(Change c, String crew, boolean holdsPairing) {
         return switch (c.type()) {
             case SWAP -> {
                 if (crew.equals(c.crewId())) {
@@ -54,10 +61,12 @@ public class MessageComposer {
                 }
                 yield Optional.empty();
             }
-            case DEADHEAD -> c.crewId() == null || Objects.equals(crew, c.crewId())
+            case DEADHEAD -> (c.crewId() == null ? holdsPairing : crew.equals(c.crewId()))
                     ? Optional.of("You deadhead on leg %s as part of pairing %s.".formatted(c.legId(), c.pairingId()))
                     : Optional.empty();
-            case CANCEL -> Optional.of("Leg %s of pairing %s is cancelled.".formatted(c.legId(), c.pairingId()));
+            case CANCEL -> holdsPairing
+                    ? Optional.of("Leg %s of pairing %s is cancelled.".formatted(c.legId(), c.pairingId()))
+                    : Optional.empty();
         };
     }
 }

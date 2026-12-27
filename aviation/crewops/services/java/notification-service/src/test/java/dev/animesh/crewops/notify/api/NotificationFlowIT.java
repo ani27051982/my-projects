@@ -18,6 +18,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import io.micrometer.core.instrument.MeterRegistry;
 
@@ -58,7 +60,7 @@ class NotificationFlowIT extends IntegrationTestBase {
 
     private void publishChange(String optionId, List<String> crews, Change... changes) throws Exception {
         String json = EventJson.write(new RosterChanged("ev-" + optionId, Instant.now(), optionId, "sc-1", 119, crews,
-                List.of(changes), "ops-anna"));
+                List.of(changes), null, "ops-anna"));
         assertThat(ContractFiles.validateEvent(Topics.ROSTER_CHANGED, json)).isEmpty();
         kafka.send(Topics.ROSTER_CHANGED, crews.getFirst(), json).get();
     }
@@ -66,6 +68,14 @@ class NotificationFlowIT extends IntegrationTestBase {
     private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder withToken(
             org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder b) {
         return b.header(ServiceTokenFilter.HEADER, "test-token");
+    }
+
+    private static RequestPostProcessor crew(String crewId) {
+        return jwt().jwt(j -> j.claim("crew_id", crewId)).authorities(new SimpleGrantedAuthority("ROLE_crew"));
+    }
+
+    private static RequestPostProcessor opsRole(String role) {
+        return jwt().authorities(new SimpleGrantedAuthority("ROLE_" + role));
     }
 
     @Test
@@ -95,9 +105,15 @@ class NotificationFlowIT extends IntegrationTestBase {
                 .andExpect(jsonPath("$[0].id").doesNotExist())
                 .andReturn().getResponse().getContentAsString();
         assertThat(body).contains("called from reserve to fly pairing P-0412").contains("brief-42");
+        // Only the crew it is for, or an ops role, may read or acknowledge it.
+        mvc.perform(get("/messages").param("crewId", "R-007").with(crew("C-041"))).andExpect(status().isForbidden());
+        mvc.perform(get("/messages").param("crewId", "R-007").with(crew("R-007"))).andExpect(status().isOk());
         String messageId = EventJson.mapper().readTree(body).get(0).get("message_id").asString();
 
-        mvc.perform(post("/acks/{id}", messageId).with(jwt()))
+        for (var stranger : List.of(crew("C-041"), jwt(), opsRole("viewer"))) {
+            mvc.perform(post("/acks/{id}", messageId).with(stranger)).andExpect(status().isForbidden());
+        }
+        mvc.perform(post("/acks/{id}", messageId).with(crew("R-007")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("ACKED"))
                 .andExpect(jsonPath("$.acked_at").exists());
@@ -157,6 +173,13 @@ class NotificationFlowIT extends IntegrationTestBase {
     }
 
     @Test
+    void anUnreadableEventGoesToTheDeadLetterTopic() throws Exception {
+        kafka.send(Topics.ROSTER_CHANGED, "roster", "not json").get();
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(meters.find("crewops.events")
+                .tags("topic", Topics.ROSTER_CHANGED, "outcome", "dlq").counter()).isNotNull());
+    }
+
+    @Test
     void aMessageWithoutAnAttemptTimeIsNotPickedUp() {
         mongo.insert(CrewMessage.pending("m-x", "C-9", "opt-x", 1, "t", clock.instant()));
         mongo.updateFirst(new Query(Criteria.where("message_id").is("m-x")), new Update().unset("next_attempt_at"),
@@ -169,7 +192,8 @@ class NotificationFlowIT extends IntegrationTestBase {
         mvc.perform(get("/messages").param("crewId", "C-1")).andExpect(status().isUnauthorized());
         mvc.perform(get("/messages").param("crewId", "C-1").header(ServiceTokenFilter.HEADER, "bad"))
                 .andExpect(status().isUnauthorized());
-        mvc.perform(get("/messages").param("crewId", "C-1").with(jwt())).andExpect(status().isOk())
+        mvc.perform(get("/messages").param("crewId", "C-1").with(jwt())).andExpect(status().isForbidden());
+        mvc.perform(get("/messages").param("crewId", "C-1").with(opsRole("viewer"))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(0));
         mvc.perform(get("/actuator/health")).andExpect(status().isOk());
         mvc.perform(get("/actuator/prometheus")).andExpect(status().isOk());

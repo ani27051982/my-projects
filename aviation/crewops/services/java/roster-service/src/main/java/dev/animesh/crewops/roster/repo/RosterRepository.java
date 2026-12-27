@@ -30,6 +30,10 @@ public class RosterRepository {
                                 OffsetDateTime dep, OffsetDateTime arr) {
     }
 
+    /** One stored version of a rule set. */
+    public record RuleSetKey(String ruleSetId, int version) {
+    }
+
     public record OutboxRow(long id, String topic, String key, String payload) {
     }
 
@@ -180,11 +184,16 @@ public class RosterRepository {
 
     // --- rule sets -------------------------------------------------------------------------
 
-    public Optional<String> activeRuleSetBody() {
+    public Optional<RuleSetKey> activeRuleSet() {
         return jdbc.sql("""
-                        SELECT body::text FROM roster.duty_rule_set WHERE active
+                        SELECT rule_set_id, version FROM roster.duty_rule_set WHERE active
                         ORDER BY version DESC LIMIT 1""")
-                .query(String.class).optional();
+                .query((rs, n) -> new RuleSetKey(rs.getString(1), rs.getInt(2))).optional();
+    }
+
+    public String ruleSetBody(RuleSetKey key) {
+        return jdbc.sql("SELECT body::text FROM roster.duty_rule_set WHERE rule_set_id = ? AND version = ?")
+                .params(key.ruleSetId(), key.version()).query(String.class).single();
     }
 
     /** Makes the given version the only active one; false when that version is not stored. */
@@ -206,10 +215,16 @@ public class RosterRepository {
                 .params(topic, key, payload).update();
     }
 
-    public List<OutboxRow> lockUnsent(int limit) {
+    /** One relay at a time, until the transaction ends; false while another replica is sending. */
+    public boolean lockRelay() {
+        return jdbc.sql("SELECT pg_try_advisory_xact_lock(hashtext('roster.outbox_event'))")
+                .query(Boolean.class).single();
+    }
+
+    public List<OutboxRow> unsent(int limit) {
         return jdbc.sql("""
                         SELECT id, topic, msg_key, payload::text FROM roster.outbox_event
-                        WHERE sent_at IS NULL ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED""")
+                        WHERE sent_at IS NULL ORDER BY id LIMIT ?""")
                 .param(limit)
                 .query((rs, n) -> new OutboxRow(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4)))
                 .list();

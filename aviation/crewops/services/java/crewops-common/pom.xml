@@ -39,6 +39,17 @@
       <artifactId>jakarta.servlet-api</artifactId>
       <scope>provided</scope>
     </dependency>
+    <!-- Optional: only services with Kafka listeners use the consumer error handler. -->
+    <dependency>
+      <groupId>org.springframework.kafka</groupId>
+      <artifactId>spring-kafka</artifactId>
+      <optional>true</optional>
+    </dependency>
+    <dependency>
+      <groupId>io.micrometer</groupId>
+      <artifactId>micrometer-core</artifactId>
+      <optional>true</optional>
+    </dependency>
     <!-- Optional: correlation ids in the MDC and the OpenTelemetry Logback appender (log export). -->
     <dependency>
       <groupId>org.slf4j</groupId>

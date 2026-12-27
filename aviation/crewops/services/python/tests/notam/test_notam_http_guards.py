@@ -100,8 +100,8 @@ def test_confirm_and_correct_are_never_shed(fake_db, monkeypatch):
     client = TestClient(app)
     client.post("/notams/parse", json={"notam_id": "B2001/26", "station": "KSFO", "text": ILS_EST})
     shedder.in_flight = 2
-    assert client.get("/notams/review").status_code == 503
-    assert client.post("/notams/parse", json={"notam_id": "C1/26", "station": "KSFO", "text": RWY}).status_code == 503
+    assert client.get("/notams/review").status_code == 429
+    assert client.post("/notams/parse", json={"notam_id": "C1/26", "station": "KSFO", "text": RWY}).status_code == 429
     assert client.post("/notams/B2001/26/confirm", json={"reviewer": "ops"}).status_code == 200
     assert SHED_RULES.classify("POST", "/notams/B2001/26/correct").name == "CRITICAL"
     monkeypatch.delenv("SHED_MAX_CONCURRENCY")

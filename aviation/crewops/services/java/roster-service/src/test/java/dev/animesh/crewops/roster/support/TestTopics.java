@@ -23,8 +23,12 @@ public class TestTopics {
     }
 
     @Bean
-    RosterFixture rosterFixture(org.springframework.jdbc.core.simple.JdbcClient jdbc,
-                                dev.animesh.crewops.roster.service.RuleSetProvider rules) {
-        return new RosterFixture(jdbc, rules);
+    NewTopic rulesChangedDeadLetters() {
+        return TopicBuilder.name(Topics.RULES_CHANGED + ".dlq").partitions(1).replicas(1).build();
+    }
+
+    @Bean
+    RosterFixture rosterFixture(org.springframework.jdbc.core.simple.JdbcClient jdbc) {
+        return new RosterFixture(jdbc);
     }
 }

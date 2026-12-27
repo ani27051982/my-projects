@@ -1,6 +1,7 @@
 # Author: Animesh Kumar Dubey
 crewops:
   ops:
+    sweep-ms: 1000
     roster-service-token: test-token
     scenario-deadline: 60s
     outbox:

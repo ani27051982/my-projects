@@ -36,7 +36,7 @@ class OpsOutboxRelayTest {
 
     @Test
     void aFailedSendStopsTheBatchSoOrderIsKept() {
-        when(repo.lockUnsent(anyInt())).thenReturn(List.of(new OutboxRow(1, "t", "k", "{\"n\":1}"),
+        when(repo.unsentEvents(anyInt())).thenReturn(List.of(new OutboxRow(1, "t", "k", "{\"n\":1}"),
                 new OutboxRow(2, "t", "k", "{\"n\":2}"), new OutboxRow(3, "t", "k", "{\"n\":3}")));
         List<String> sent = new ArrayList<>();
         EventSink kafka = (topic, key, payload) -> {
@@ -45,6 +45,7 @@ class OpsOutboxRelayTest {
             }
             sent.add(payload);
         };
+        when(repo.lockRelay("kafka")).thenReturn(true);
         OpsOutboxRelay relay = new OpsOutboxRelay(repo, kafka, tx, new OutboxProperties(true, 10, Duration.ofSeconds(1)),
                 new SimpleMeterRegistry());
         assertThat(relay.relay()).isEqualTo(1);
@@ -55,15 +56,18 @@ class OpsOutboxRelayTest {
     }
 
     @Test
-    void pollHonoursTheSwitch() {
+    void pollHonoursTheSwitchAndLeavesTheTableToTheReplicaThatIsSending() {
         OpsOutboxRelay off = new OpsOutboxRelay(repo, (t, k, p) -> { }, tx,
                 new OutboxProperties(false, 10, Duration.ofSeconds(1)), new SimpleMeterRegistry());
         off.poll();
-        verify(repo, never()).lockUnsent(anyInt());
+        verify(repo, never()).unsentEvents(anyInt());
         OpsOutboxRelay on = new OpsOutboxRelay(repo, (t, k, p) -> { }, tx,
                 new OutboxProperties(true, 10, Duration.ofSeconds(1)), new SimpleMeterRegistry());
         on.poll();
-        verify(repo).lockUnsent(10);
+        verify(repo, never()).unsentEvents(anyInt());
+        when(repo.lockRelay("kafka")).thenReturn(true);
+        on.poll();
+        verify(repo).unsentEvents(10);
         verify(repo, never()).markSent(anyLong());
     }
 }

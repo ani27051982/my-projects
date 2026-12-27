@@ -80,6 +80,7 @@ class TinyRun:
     threshold: float = 0.3
     elapsed_s: float = 0.1
     items: list[dict[str, Any]] = field(default_factory=list)
+    run_time_s: float | None = None
 
     def board(self) -> dict[str, Any]:
         return {
@@ -200,7 +201,7 @@ def services(backend: LlmClient) -> tuple[NotamService, BriefingService, FactShe
     db = FakeDatabase()
     notams = NotamService(backend, NotamRepository(db), ReviewQueue(db), bus=MemoryBus(), settings=settings)
     briefings = BriefingService(BriefingWriter(backend), BriefingStore(db), bus=MemoryBus())
-    return notams, briefings, FactSheet.build("S-20261223-AM", RISK, OPTIONS, NOTAMS, WEATHER, now=NOW)
+    return notams, briefings, FactSheet.build("S-20261223-AM", RISK, [OPTIONS], NOTAMS, WEATHER, now=NOW)
 
 
 @pytest.mark.parametrize("fault", ["latency", "cut"])

@@ -94,4 +94,5 @@ def test_seed_rows_leave_out_pairings_without_days(world):
     rows = rsd.seed_rows(patched)
     assert "P-EMPTY" not in {p[0] for p in rows.pairings}
     assert all(a[1] != "P-EMPTY" for a in rows.assignments)
-    assert len(rows.assignments) == sum(len(v) for v in world.rosters.values())
+    planned = [a for a in rows.assignments if not a[1].startswith("H-")]  # the rest is flown history
+    assert len(planned) == sum(len(v) for v in world.rosters.values())

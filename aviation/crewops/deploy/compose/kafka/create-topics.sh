@@ -1,7 +1,8 @@
 #!/bin/sh
 # Author: Animesh Kumar Dubey
 # One topic per JSON Schema in contracts/events (topic name = file name), each with a .dlq twin.
-# Seven days' retention, as in the design. Topics that exist are left alone.
+# Seven days' retention, as in the design; roster.changed.v1 is kept for good, because risk-engine and recovery-solver
+# build their copy of the roster from all of it at every start. Topics that exist are left alone.
 set -eu
 BROKERS="${BROKERS:-redpanda:9092}"
 PARTITIONS="${PARTITIONS:-3}"
@@ -16,7 +17,9 @@ for schema in /contracts/events/*.json; do
       echo "exists: $name"
       continue
     fi
-    rpk topic create "$name" --brokers "$BROKERS" -p "$PARTITIONS" -r "$REPLICAS" -c "retention.ms=$RETENTION_MS"
+    keep="$RETENTION_MS"
+    if [ "$name" = roster.changed.v1 ]; then keep=-1; fi
+    rpk topic create "$name" --brokers "$BROKERS" -p "$PARTITIONS" -r "$REPLICAS" -c "retention.ms=$keep"
   done
 done
 rpk topic list --brokers "$BROKERS"

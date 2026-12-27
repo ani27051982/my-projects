@@ -1,13 +1,17 @@
 """Shared FastAPI pieces: health probes, circuit-breaker state, the Prometheus endpoint, and the middleware every
-service gets (correlation id and trace context for the logs; caller rate limit and load shedding when asked)."""
+service gets (correlation id and trace context for the logs, the caller's token; caller rate limit and load
+shedding when asked)."""
 
 # Author: Animesh Kumar Dubey
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
+from crewops.common.auth import AuthMiddleware, verifier_from_env
+from crewops.common.bus import DeliveryError
 from crewops.common.http_guards import (
     LoadShedder,
     LoadSheddingMiddleware,
@@ -43,15 +47,24 @@ def base_app(
     every request. An open breaker never fails readiness: each one has a fallback, so the service answers.
 
     Middleware, outermost first: request context (X-Correlation-Id, trace ids), the caller rate limit
-    (`rate_limiter`, else RATE_LIMIT_RPS from the environment), then load shedding (`shedder` with `shed_rules`)."""
+    (`rate_limiter`, else RATE_LIMIT_RPS from the environment), the token check (crewops.common.auth; on unless
+    AUTH_ENABLED=false), then load shedding (`shedder` with `shed_rules`)."""
     app = FastAPI(title=title, lifespan=lifespan)
     rate_limiter = rate_limiter if rate_limiter is not None else limiter_from_env(title, metrics)
     if shedder is not None:
         app.add_middleware(LoadSheddingMiddleware, shedder=shedder, rules=shed_rules or PriorityRules())
+    verifier = verifier_from_env()
+    if verifier is not None:
+        app.add_middleware(AuthMiddleware, verifier=verifier)
     if rate_limiter is not None:
         app.add_middleware(RateLimitMiddleware, limiter=rate_limiter)
     app.add_middleware(RequestContextMiddleware)
     app.state.rate_limiter, app.state.shedder = rate_limiter, shedder
+
+    @app.exception_handler(DeliveryError)
+    async def not_delivered(request: Request, exc: DeliveryError) -> JSONResponse:
+        """The result is not on the bus, so the caller must not take the request as done."""
+        return JSONResponse({"detail": f"not delivered: {exc}"}, status_code=503, headers={"Retry-After": "5"})
 
     def current() -> list[CircuitBreaker]:
         source = breakers() if callable(breakers) and not isinstance(breakers, CircuitBreaker) else breakers

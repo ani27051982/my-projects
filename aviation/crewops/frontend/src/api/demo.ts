@@ -38,8 +38,9 @@ const option = (scenario: string, rank: number, cost: number, robustness: number
 
 const swap = (crew: string, pairing: string, other: string, otherPairing: string) =>
   ({ type: 'SWAP' as const, crew_id: crew, pairing_id: pairing, other_crew_id: other, other_pairing_id: otherPairing, leg_id: null });
-const reserve = (crew: string, pairing: string) =>
-  ({ type: 'RESERVE' as const, crew_id: crew, pairing_id: pairing, other_crew_id: null, other_pairing_id: null, leg_id: null });
+/** The reserve takes over the pairing of the crew who leaves it. */
+const reserve = (reserveCrew: string, crew: string, pairing: string) =>
+  ({ type: 'RESERVE' as const, crew_id: crew, pairing_id: pairing, other_crew_id: reserveCrew, other_pairing_id: null, leg_id: null });
 
 /** The CrewOpsApi on sample data, for demo mode and tests. Changes last until the page reloads. */
 export class DemoApi implements CrewOpsApi {
@@ -72,8 +73,8 @@ export class DemoApi implements CrewOpsApi {
       },
       options: [
         option(id, 1, 3200, 0.91, 'Swap C-1042 with reserve-qualified C-1180, who is rested and based at ORD.', [swap('C-1042', 'P-042', 'C-1180', 'P-180')]),
-        option(id, 2, 4100, 0.86, 'Call out reserve C-9001 for C-1043 and swap C-2210 onto a later BOS pairing.', [reserve('C-9001', 'P-043'), swap('C-2210', 'P-210', 'C-2215', 'P-215')]),
-        option(id, 3, 5800, 0.8, 'Call out two reserves; costs more, changes the fewest pairings.', [reserve('C-9001', 'P-042'), reserve('C-9002', 'P-043')]),
+        option(id, 2, 4100, 0.86, 'Call out reserve C-9001 for C-1043 and swap C-2210 onto a later BOS pairing.', [reserve('C-9001', 'C-1043', 'P-043'), swap('C-2210', 'P-210', 'C-2215', 'P-215')]),
+        option(id, 3, 5800, 0.8, 'Call out two reserves; costs more, changes the fewest pairings.', [reserve('C-9001', 'C-1042', 'P-042'), reserve('C-9002', 'C-1043', 'P-043')]),
       ],
     });
   }
@@ -131,7 +132,7 @@ export class DemoApi implements CrewOpsApi {
     return this.close(notamId);
   }
 
-  correctNotam(notamId: string, _reviewer: string, fields: NotamProposal): Promise<unknown> {
+  correctNotam(notamId: string, fields: NotamProposal): Promise<unknown> {
     const item = this.queue.find((entry) => entry.notam_id === notamId);
     if (item) item.proposal = { ...item.proposal, ...fields };
     return this.close(notamId);

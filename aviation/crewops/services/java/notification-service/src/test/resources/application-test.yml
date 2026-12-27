@@ -2,6 +2,7 @@
 crewops:
   notify:
     service-token: test-token
+    service-token-enabled: true
     relay:
       enabled: false
     sandbox:

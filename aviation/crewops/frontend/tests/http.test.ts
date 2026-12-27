@@ -31,8 +31,8 @@ describe('HTTP client', () => {
     await api.reject('s1', 'weather is clearing');
     await api.resolve('s1');
     await api.notamQueue();
-    await api.confirmNotam('A0412/26', 'dispatcher-1');
-    await api.correctNotam('A0412/26', 'dispatcher-1', { runway: '10L/28R' });
+    await api.confirmNotam('A0412/26');
+    await api.correctNotam('A0412/26', { runway: '10L/28R' });
     await api.briefings('ORD PM');
     await api.createBriefing('ORD PM', 'crew');
     expect(calls.map((c) => `${c.init.method} ${c.url}`)).toEqual([
@@ -44,19 +44,25 @@ describe('HTTP client', () => {
       'POST /api/v1/scenarios/s1/reject',
       'POST /api/v1/scenarios/s1/resolve',
       'GET /notams/review?status=OPEN&limit=100',
-      'POST /notams/A0412%2F26/confirm',
-      'POST /notams/A0412%2F26/correct',
+      'POST /notams/review/confirm',
+      'POST /notams/review/correct',
       'GET /briefings?shift_id=ORD%20PM',
       'POST /briefings',
     ]);
     expect(JSON.parse(calls[3]!.init.body as string)).toEqual({ cluster_id: 'ORD-1', crew_ids: ['C1'], risk_ids: ['r1', 'r2'] });
     expect(calls[4]!.init.headers).toMatchObject({ 'Idempotency-Key': 'key-1', Authorization: 'Bearer old', 'Content-Type': 'application/json' });
+    // The id has a slash, which the gateway refuses in a path. The reviewer comes from the token.
+    expect(JSON.parse(calls[8]!.init.body as string)).toEqual({ notam_id: 'A0412/26' });
+    expect(JSON.parse(calls[9]!.init.body as string)).toEqual({ notam_id: 'A0412/26', fields: { runway: '10L/28R' } });
     expect(calls[0]!.init.headers).not.toHaveProperty('Content-Type');
   });
 
   it('treats 409 and 422 from an approval as answers', async () => {
     const { api } = setup([json({ outcome: 'REJECTED_VERSION', resolve_required: true }, 409)]);
     await expect(api.approve('s1', 'o1', 'k')).resolves.toMatchObject({ outcome: 'REJECTED_VERSION' });
+    // A refusal without a decision, such as a scenario someone else is approving right now, is an error.
+    const busy = setup([json({ status: 409, detail: 'a plan of scenario s1 is being applied right now' }, 409)]);
+    await expect(busy.api.approve('s1', 'o1', 'k')).rejects.toThrow('a plan of scenario s1 is being applied right now');
   });
 
   it('renews the token once on 401 and gives up on a second', async () => {
@@ -76,6 +82,16 @@ describe('HTTP client', () => {
     const error = await api.scenarios().catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).message).toBe('The gateway answered 500.');
+  });
+
+  it('says why the gateway or a service behind it did not answer', async () => {
+    const degraded = (reason: string) => json({ status: 'DEGRADED', route: 'crew-ops-api', reason, message: 'This part of CrewOps is not answering right now. Try again shortly.' }, 503);
+    const { api } = setup([degraded('TIMEOUT'), degraded('CIRCUIT_OPEN'), json({ detail: 'roster-service unavailable' }, 502),
+      new Response('<html>502</html>', { status: 502 })]);
+    await expect(api.approve('s1', 'o1', 'k')).rejects.toThrow('crew-ops-api took too long to answer. The work may still finish, so look again before you repeat it.');
+    await expect(api.riskBoard()).rejects.toThrow('This part of CrewOps is not answering right now. Try again shortly. (crew-ops-api, CIRCUIT_OPEN)');
+    await expect(api.resolve('s1')).rejects.toThrow('roster-service unavailable');
+    await expect(api.riskBoard()).rejects.toBeInstanceOf(NetworkError);
   });
 
   it('reads problem details and FastAPI errors', () => {

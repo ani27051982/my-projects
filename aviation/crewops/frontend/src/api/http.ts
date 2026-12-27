@@ -26,10 +26,15 @@ export class NetworkError extends Error {
 
 const enc = encodeURIComponent;
 
-/** Reads a problem+json or FastAPI error body into one sentence. */
+/** Reads the gateway's fallback, a problem+json or a FastAPI error body into one sentence. */
 export function describeError(status: number, body: unknown): string {
   if (body && typeof body === 'object') {
     const record = body as Record<string, unknown>;
+    if (record.status === 'DEGRADED') {
+      return record.reason === 'TIMEOUT'
+        ? `${String(record.route)} took too long to answer. The work may still finish, so look again before you repeat it.`
+        : `${String(record.message)} (${String(record.route)}, ${String(record.reason)})`;
+    }
     const detail = record.detail ?? record.title ?? record.message ?? record.error;
     if (typeof detail === 'string' && detail) return detail;
     if (detail && typeof detail === 'object' && typeof (detail as Record<string, unknown>).error === 'string') {
@@ -38,8 +43,12 @@ export function describeError(status: number, body: unknown): string {
   }
   if (status === 403) return 'Your role does not allow this.';
   if (status === 404) return 'Not found.';
-  return `The gateway answered ${status}.`;
+  return noReason(status);
 }
+
+const isDecision = (body: unknown) => typeof (body as Partial<ApprovalResult> | undefined)?.outcome === 'string';
+
+const noReason = (status: number) => `The gateway answered ${status}.`;
 
 export class HttpApi implements CrewOpsApi {
   constructor(private readonly auth: AuthSource, private readonly base = '') {}
@@ -64,10 +73,10 @@ export class HttpApi implements CrewOpsApi {
     });
   }
 
-  /** 409 and 422 carry a decision too, so they are answers, not errors. */
+  /** 409 and 422 with a decision in the body are answers, not errors. */
   approve(scenarioId: string, optionId: string, idempotencyKey: string): Promise<ApprovalResult> {
     return this.request<ApprovalResult>('POST', `${PATHS.scenarios}/${enc(scenarioId)}/approve`,
-      { option_id: optionId }, { 'Idempotency-Key': idempotencyKey }, [409, 422]);
+      { option_id: optionId }, { 'Idempotency-Key': idempotencyKey }, isDecision);
   }
 
   reject(scenarioId: string, reason: string): Promise<Scenario> {
@@ -82,12 +91,13 @@ export class HttpApi implements CrewOpsApi {
     return this.request<NotamReviewItem[]>('GET', `${PATHS.notams}/review?status=OPEN&limit=100`);
   }
 
-  confirmNotam(notamId: string, reviewer: string): Promise<unknown> {
-    return this.request('POST', `${PATHS.notams}/${enc(notamId)}/confirm`, { reviewer });
+  /** The id goes in the body: it has a slash (A0412/26), and the gateway refuses an encoded one in a path. */
+  confirmNotam(notamId: string): Promise<unknown> {
+    return this.request('POST', `${PATHS.notams}/review/confirm`, { notam_id: notamId });
   }
 
-  correctNotam(notamId: string, reviewer: string, fields: NotamProposal): Promise<unknown> {
-    return this.request('POST', `${PATHS.notams}/${enc(notamId)}/correct`, { reviewer, fields });
+  correctNotam(notamId: string, fields: NotamProposal): Promise<unknown> {
+    return this.request('POST', `${PATHS.notams}/review/correct`, { notam_id: notamId, fields });
   }
 
   briefings(shiftId: string): Promise<Briefing[]> {
@@ -99,7 +109,7 @@ export class HttpApi implements CrewOpsApi {
   }
 
   private async request<T>(method: string, path: string, body?: unknown, extra: Record<string, string> = {},
-    answers: number[] = [], renew = false): Promise<T> {
+    isAnswer: (body: unknown) => boolean = () => false, renew = false): Promise<T> {
     const headers: Record<string, string> = { Accept: 'application/json', ...extra, ...(await this.auth.headers(renew)) };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     let response: Response;
@@ -110,14 +120,16 @@ export class HttpApi implements CrewOpsApi {
     } catch {
       throw new NetworkError();
     }
-    if (response.status === 401 && !renew) return this.request<T>(method, path, body, extra, answers, true);
+    if (response.status === 401 && !renew) return this.request<T>(method, path, body, extra, isAnswer, true);
     if (response.status === 401) {
       this.auth.onRejected();
       throw new ApiError(401, 'SIGNED_OUT', 'Your sign-in has ended.');
     }
     const parsed: unknown = await response.json().catch(() => undefined);
-    if (response.ok || answers.includes(response.status)) return parsed as T;
-    if (response.status >= 502 && response.status <= 504) throw new NetworkError();
-    throw new ApiError(response.status, `HTTP_${response.status}`, describeError(response.status, parsed), parsed);
+    if (response.ok || isAnswer(parsed)) return parsed as T;
+    const message = describeError(response.status, parsed);
+    // Without a reason in the body it was not the gateway or a service that answered, but a proxy in front of them.
+    if (response.status >= 502 && response.status <= 504 && message === noReason(response.status)) throw new NetworkError();
+    throw new ApiError(response.status, `HTTP_${response.status}`, message, parsed);
   }
 }

@@ -2,20 +2,27 @@
 package dev.animesh.crewops.ops.config;
 
 import java.time.Clock;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import org.springframework.boot.restclient.RestClientCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.listener.CommonErrorHandler;
 import org.springframework.scheduling.annotation.EnableScheduling;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.web.client.RestClient;
 
+import dev.animesh.crewops.common.events.Topics;
+import dev.animesh.crewops.common.messaging.ConsumerErrors;
 import dev.animesh.crewops.common.web.CorrelationIdFilter;
 import io.github.resilience4j.bulkhead.BulkheadRegistry;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.github.resilience4j.retry.RetryRegistry;
 import io.github.resilience4j.timelimiter.TimeLimiterRegistry;
+import io.micrometer.core.instrument.MeterRegistry;
 
 import dev.animesh.crewops.ops.client.HttpRosterGateway;
 import dev.animesh.crewops.ops.client.MlflowClient;
@@ -23,6 +30,7 @@ import dev.animesh.crewops.ops.client.ResilientRosterGateway;
 import dev.animesh.crewops.ops.client.RestMlflowClient;
 import dev.animesh.crewops.ops.client.RosterCredentials;
 import dev.animesh.crewops.ops.client.RosterGateway;
+import dev.animesh.crewops.ops.domain.UpstreamException;
 import dev.animesh.crewops.ops.service.ModelRegistry;
 
 /**
@@ -40,6 +48,25 @@ public class AppConfig {
     @Bean
     Clock clock() {
         return Clock.systemUTC();
+    }
+
+    /**
+     * A thread for each timer. The usual single one would stand still while the outbox waits for a Kafka or an
+     * MLflow that is away, and unanswered scenarios have to expire in time.
+     */
+    @Bean
+    ThreadPoolTaskScheduler taskScheduler() {
+        ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setPoolSize(3);
+        scheduler.setThreadNamePrefix("timer-");
+        return scheduler;
+    }
+
+    /** Outages (roster-service included) are waited out, unreadable events go to {@code <topic>.dlq}. */
+    @Bean
+    CommonErrorHandler consumerErrors(KafkaTemplate<String, String> kafka, MeterRegistry meters) {
+        return ConsumerErrors.handler(kafka, meters, "crew-ops-api", List.of(UpstreamException.class),
+                Topics.RISK_ITEMS, Topics.RECOVERY_OPTIONS, Topics.BRIEFING_READY);
     }
 
     /** Runs roster-service calls under the time limiter; one virtual thread per call. */

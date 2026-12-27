@@ -15,8 +15,10 @@ Redis keys from [`../../contracts/redis-keys.md`](../../contracts/redis-keys.md)
 | `notification-service` | 8083 | Messages each affected crew, retries with back-off, tracks acknowledgements; the console's live WebSocket feed | MongoDB `crew_messages` |
 | `api-gateway` | 8080 | The one public entry point: Keycloak token check, Redis rate limits, circuit breakers, retries, correlation ids | Redis (rate-limit buckets) |
 
-The guard runs the 14 shared fixtures in [`../../rules/fixtures`](../../rules/fixtures); the Python rule
-checker runs the same files, so both languages must agree on every verdict.
+The guard runs the 15 shared fixtures in [`../../rules/fixtures`](../../rules/fixtures); the Python rule
+checker runs the same files, so both languages must agree on every verdict. In the 168 h and 672 h windows the
+part of a duty that lies inside the window counts, not the whole duty or nothing. A change is also checked against
+the duties after it: a duty added today counts in the totals of the whole week, and of four weeks, that follow.
 
 ## Events
 
@@ -41,6 +43,27 @@ A multi-day pairing becomes one duty period per stretch of legs between rest bre
 `ROSTER_DUTY_BREAK`, default 8h, between two legs); each duty keeps the pairing id, so the guard checks every
 duty of the pairing and the rest between them.
 
+**When an event cannot be handled** (`ConsumerErrors` in `crewops-common`, the same in all three services): while
+PostgreSQL, MongoDB or roster-service is away the event is tried again, after a second at first and later every ten,
+for as long as it takes; the partition waits and nothing is skipped. An event that cannot be read goes to
+`<topic>.dlq` at once, any other failure after three more tries. A dead letter is
+`{"error", "topic", "value"}`, as from the Python services, and is counted in
+`crewops_events_total{outcome="dlq"}`, which starts at 0 for every topic a service listens to, so the alert sees the
+first one too.
+
+**An answer without a plan.** `NO_LEGAL_PLAN` closes the scenario as "No legal plan". `TIMEOUT_NO_PLAN` (no time, no
+forecast, or a roster copy that is behind) says nothing about the rules: the scenario becomes `EXPIRED`, the audit entry
+keeps the solver's `binding_rules`, and the next risk run may open the cluster again.
+
+**Order.** `roster.changed.v1` has one key for all changes, so they share a partition, and only one replica at a
+time sends from an outbox table (advisory lock). Consumers get roster changes in version order.
+
+**Rule sets.** `rules.changed.v1` is followed by roster-service: it reads the active version from
+`roster.duty_rule_set` for every check, so all its replicas switch at once. Two limits, stated plainly: there is no
+upload for rule sets, a new one has to be inserted into that table with SQL (`rule_set_id`, `version`, `body` as in
+`rules/part117.json`), and the solver does not follow the event, it plans with `rules/part117.json`. After a switch
+the guard is therefore the only check with the new rules, and it refuses plans that break them (422).
+
 ## API gateway (`api-gateway`, port 8080)
 
 Spring Cloud Gateway 5.1 (WebFlux, Spring Cloud 2026.0.1) in front of every public API. roster-service
@@ -49,15 +72,19 @@ Spring Cloud Gateway 5.1 (WebFlux, Spring Cloud 2026.0.1) in front of every publ
 | Path | Goes to (env variable, default) | Breaker / retry | Rate limit (replenish/s, burst) |
 |---|---|---|---|
 | `/api/v1/stream` (SSE) | crew-ops-api (`CREW_OPS_API_URI`, `http://crew-ops-api:8081`) | none; no response timeout | `RATE_STREAM_*` 1, 5 |
-| `/api/v1/**` | crew-ops-api (`CREW_OPS_API_URI`) | `crew-ops-api`; GET retried | `RATE_API_*` 20, 40 |
+| POST approve, reject and resolve of a scenario, approve of a change request | crew-ops-api (`CREW_OPS_API_URI`) | `crew-ops-api-decisions`; never retried | `RATE_API_*` 20, 40 |
+| `/api/v1/**`, everything else | crew-ops-api (`CREW_OPS_API_URI`) | `crew-ops-api`; GET retried | `RATE_API_*` 20, 40 |
 | `/forecast/**` | delay-forecaster (`DELAY_FORECASTER_URI`, `http://delay-forecaster:8091`) | `delay-forecaster`; GET retried | `RATE_FORECAST_*` 10, 20 |
-| `/risk/**` | risk-engine (`RISK_ENGINE_URI`, `http://risk-engine:8092`) | `risk-engine`; GET retried | `RATE_RISK_*` 10, 20 |
-| `/notams/**` | notam-service (`NOTAM_SERVICE_URI`, `http://notam-service:8094`) | `notam-service`; GET retried | `RATE_NOTAMS_*` 10, 20 |
+| `/risk/board/latest`, `/risk/runs/**` (sent on without `/risk`) | risk-engine (`RISK_ENGINE_URI`, `http://risk-engine:8092`) | `risk-engine`; GET retried | `RATE_RISK_*` 10, 20 |
+| `POST /notams/parse` | notam-service (`NOTAM_SERVICE_URI`) | `notam-service-parse`; never retried | `RATE_NOTAMS_*` 10, 20 |
+| `/notams/**`, everything else | notam-service (`NOTAM_SERVICE_URI`, `http://notam-service:8094`) | `notam-service`; GET retried | `RATE_NOTAMS_*` 10, 20 |
 | `/briefings/**` | briefing-service (`BRIEFING_SERVICE_URI`, `http://briefing-service:8095`) | `briefing-service`; GET retried | `RATE_BRIEFINGS_*` 5, 10 |
+| `/messages`, `/acks/**` | notification-service (`NOTIFICATION_SERVICE_URI`, `http://notification-service:8083`) | `notification-service`; GET retried | `RATE_MESSAGES_*` 5, 10 |
 | `/ws/**` (WebSocket) | notification-service (`NOTIFICATION_SERVICE_URI`, `http://notification-service:8083`) | none (long-lived) | `RATE_WS_*` 1, 5 |
 
-Each rate is two variables, for example `RATE_API_REPLENISH` and `RATE_API_BURST`. Paths are passed on
-unchanged.
+Each rate is two variables, for example `RATE_API_REPLENISH` and `RATE_API_BURST`. Apart from `/risk`, paths are
+passed on unchanged. An encoded slash (`%2F`) in a path is refused with 400, so a NOTAM review sends its id
+(`A0412/26`) in the body: `POST /notams/review/confirm` and `/notams/review/correct`.
 
 - **Token check at the edge.** Every request needs a valid Keycloak JWT (signature, expiry, issuer), or the
   gateway answers 401 and the request never reaches a service. Only `/actuator/health/**` and
@@ -65,9 +92,9 @@ unchanged.
   gateway reaches Keycloak by another host name than the issuer's (inside Compose or Kubernetes). On `/ws/**`
   the token may come as `?access_token=` because browsers cannot set headers on a WebSocket. Roles are still
   checked by each service, which also validates the token again. `X-Service-Token` is stripped from every
-  incoming request.
-- **Rate limits.** `RequestRateLimiter` with Redis (`REDIS_HOST`, `REDIS_PORT`), one bucket per JWT subject
-  (client IP when there is no token); over the limit the answer is 429 with `Retry-After`. Every limited answer
+  incoming request. The query, and with it that token, is left out of the access log and of the traces.
+- **Rate limits.** `RequestRateLimiter` with Redis (`REDIS_HOST`, `REDIS_PORT`), one bucket per JWT subject.
+  A request without a valid token never gets that far: it is a 401 first, and those are not limited. Over the limit the answer is 429 with `Retry-After`. Every limited answer
   carries the IETF headers (draft 12) `RateLimit-Policy: "crew-ops-api";q=40;w=2` (quota = burst, window =
   seconds to refill it) and `RateLimit: "crew-ops-api";r=37;t=1` (tokens left, seconds until full); the older
   `X-RateLimit-*` headers are still sent.
@@ -76,12 +103,17 @@ unchanged.
   a cache outage into a full console outage, while every service still checks the token and its roles and
   crew-ops-api sheds its own load; a short window without per-user limits is the smaller risk. Redis calls
   time out after `REDIS_TIMEOUT` (500ms), so a dead Redis adds at most that to a request.
-- **Circuit breakers, retries, timeouts.** Each routed service has its own Resilience4j breaker. A
+- **Circuit breakers, retries, timeouts.** Each routed service has its own Resilience4j breaker. Decisions in
+  crew-ops-api have one apart from its reads, so failing reads never lock a controller out, and so has the reading
+  of a NOTAM, which waits for the language model. A
   failure, a timeout or a 503/504 answer goes to `/fallback/{route}`, which answers
   `503 {"status":"DEGRADED","route":"risk-engine","reason":"UPSTREAM_ERROR|TIMEOUT|CIRCUIT_OPEN",...}` with
   `Retry-After: 10`. Only GET requests are retried (`RETRY_ATTEMPTS`, default 2, back-off 100 ms to 1 s).
   `GATEWAY_CONNECT_TIMEOUT_MS` (2000) and `GATEWAY_RESPONSE_TIMEOUT` (5s) bound each try; `BREAKER_TIMEOUT`
-  (8s) bounds the whole call including retries. Breaker settings: `BREAKER_WINDOW` (20 calls),
+  (8s) bounds the whole call including retries. Three routes may take longer, because their services do: decisions
+  (`DECISION_RESPONSE_TIMEOUT_MS` 15000, `BREAKER_TIMEOUT_DECISIONS` 16s), briefings
+  (`BRIEFINGS_RESPONSE_TIMEOUT_MS` 55000, `BREAKER_TIMEOUT_BRIEFINGS` 56s) and `POST /notams/parse`
+  (`NOTAM_PARSE_RESPONSE_TIMEOUT_MS` 55000, `BREAKER_TIMEOUT_NOTAM_PARSE` 56s). Breaker settings: `BREAKER_WINDOW` (20 calls),
   `BREAKER_MIN_CALLS` (10), `BREAKER_FAILURE_RATE` (50 %), `BREAKER_SLOW_CALL` (4s), `BREAKER_WAIT_OPEN` (10s).
 - **Correlation ids and request log.** `X-Correlation-Id` is kept when the caller sends a short, plain one
   and created otherwise; it is sent to the service and returned on every answer, a 401 or a fallback
@@ -90,15 +122,15 @@ unchanged.
   on every line of the request and pass it on (crew-ops-api to roster-service).
 - **Idempotency-Key** (draft 09) passes through unchanged; only GET is ever retried, so a POST with a key is
   sent once.
-- Behind a load balancer that sets `X-Forwarded-For`, set `FORWARD_HEADERS_STRATEGY=native` so the IP
-  fallback key is the client's.
+- Behind a load balancer that sets `X-Forwarded-For`, set `FORWARD_HEADERS_STRATEGY=native` so the services see
+  the client's address.
 
 ## Resilience patterns
 
 | Where | Pattern | Settings (env, default) |
 |---|---|---|
 | crew-ops-api → roster-service | Retry ( CircuitBreaker ( TimeLimiter ( Bulkhead ( call ) ) ) ), instance `roster-service` | `ROSTER_BULKHEAD_MAX` 20, `ROSTER_BULKHEAD_WAIT` 100ms, `ROSTER_TIMEOUT` 4s, `ROSTER_RETRY_ATTEMPTS` 3, `BREAKER_*` |
-| crew-ops-api → MLflow | CircuitBreaker `mlflow`; reads fall back to the last known model info | `MLFLOW_BREAKER_WAIT_OPEN` 30s |
+| crew-ops-api → MLflow | CircuitBreaker `mlflow`; reads fall back to the last known model info, promotions wait in the outbox | `MLFLOW_BREAKER_WAIT_OPEN` 30s |
 | crew-ops-api → Kafka | Transactional outbox (`ops.outbox_event`) and `OpsOutboxRelay` | `OUTBOX_POLL_MS` 1000 |
 | notification-service → channel | CircuitBreaker ( Bulkhead ( deliver ) ), instance `crew-channel` | `CHANNEL_BULKHEAD_MAX` 10, `CHANNEL_BULKHEAD_WAIT` 50ms, `CHANNEL_BREAKER_*` |
 | api-gateway → every routed service | CircuitBreaker + fallback, GET retry, timeouts, rate limit | see above |
@@ -109,14 +141,16 @@ unchanged.
 - **Retries only where a repeat is harmless.** `GET /rosters/version` is retried. `POST /rosters/apply` is
   retried only when it carries its idempotency key, the option id: roster-service returns the first result
   for a repeated option id, so a retry after a lost answer cannot change the roster twice. crew-ops-api does
-  not call `POST /rosters/check` today; if it does, it can be retried the same way. 409 and 422 answers are
+  not call `POST /rosters/check` today; if it does, it can be retried the same way. 400, 409 and 422 answers are
   normal results and never count as failures.
 - **Open breaker or full bulkhead in crew-ops-api** answers 503 with `Retry-After: 10` (other upstream
   failures stay 502). A full bulkhead does not count against the breaker.
 - **MLflow.** `GET /api/v1/models/{name}/champion` answers from MLflow (`"source": "LIVE"`) or, while MLflow
   fails or its breaker is open, from the last info this replica saw (`"source": "LAST_KNOWN"`, with
-  `as_of`). The last known info is kept in memory per replica. Promotions never fall back: they fail and the
-  approval rolls back.
+  `as_of`). The last known info is kept in memory per replica. An approved promotion is committed first and then
+  carried out by `ModelPromotionRelay` from the outbox, so the champion alias never moves without a recorded
+  approval. While MLflow is away the promotion waits; when MLflow refuses the version, the change request becomes
+  `FAILED`. The audit chain gets `MODEL_PROMOTED` or `MODEL_PROMOTION_FAILED`.
 - **notification-service.** A `DeliveryException` means one crew member could not be reached and does not
   count against the breaker; any other exception (the provider is down) does. While the breaker is open or
   the bulkhead is full the message stays `PENDING`, keeps its number of tries and comes round again after the
@@ -125,9 +159,9 @@ unchanged.
   one message at a time per replica today, so the bulkhead is the cap for when sends run in parallel.
 - **Outbox in crew-ops-api: built.** crew-ops-api used to send `recovery.requested.v1` and
   `rules.changed.v1` to Kafka inside its database transaction. A send that succeeded followed by a failed
-  commit would announce a rule set that roster-service and the solver adopt with no recorded four-eyes
+  commit would announce a rule set that roster-service adopts with no recorded four-eyes
   approval. Both events are now written to `ops.outbox_event` in the same transaction as the scenario or
-  approval and published by `OpsOutboxRelay` (at-least-once, in id order, `FOR UPDATE SKIP LOCKED`), the same
+  approval and published by `OpsOutboxRelay` (at-least-once, in id order, one replica at a time), the same
   pattern as roster-service. A Kafka outage no longer fails an approval; the events wait in the table.
 - **Saga: not built, on purpose.** Applying a recovery option is one local transaction in roster-service
   (version check, legality guard, assignment writes, version bump, outbox row), so there is no multi-service
@@ -151,6 +185,25 @@ curl -s localhost:8080/actuator/prometheus | grep 'resilience4j_circuitbreaker_s
 
 ## Console API additions (crew-ops-api)
 
+- **Life of a scenario.** `REQUESTED` (the solver was asked), `OPTIONS_READY`, `APPLYING` (an approved plan is on its
+  way to roster-service; reject, resolve and a second approval get 409), `APPLIED`, `REJECTED`, `NO_LEGAL_PLAN` and
+  `EXPIRED`: the solver gave no answer by `SOLVE_GRACE` (2m) after the deadline. When roster-service gives no answer
+  to an approval the scenario is `OPTIONS_READY` again; approve the same plan once more to learn how it ended.
+- **Plans belong to one roster version.** `recovery.options.v1` says for which version it was solved; an answer for
+  another version than the scenario's is ignored. New plans replace the old ones; an old plan that a decision names
+  is kept in the table but no longer shown or approved.
+- `POST /api/v1/scenarios/{id}/resolve` asks for new plans in every state but `APPLYING` and `APPLIED`; the console
+  shows **Ask for new plans** unless the solver is already at it.
+- **When a cluster comes back.** A risk run does not open a scenario again for a cluster that was rejected or has no
+  legal plan while the roster version is the same and no other crew is at risk, for `QUIET_PERIOD` (30m). A
+  controller can ask for plans from the risk board at any time.
+- An approval that roster-service cannot read as a change (400: a crew no longer holds the pairing, an unknown crew)
+  answers 422 with outcome `INVALID_PLAN`, the `reason` and `resolve_required`. The console offers no approval for a
+  plan without changes.
+- `GET /api/v1/risks` marks a board as `stale` when it is older than `RISK_STALE_AFTER` (20m: one 15-minute cycle and
+  the run's budget) and still returns its items.
+- A `RULE_SET` change request is refused with 422, when it is made and again when it is approved, if that version is
+  not in `roster.duty_rule_set`.
 - `POST /api/v1/scenarios/{id}/reject` with `{"reason": "..."}` (role `controller`, reason 1 to 500
   characters). In one transaction it records a decision with outcome `REJECTED`, no option and the reason,
   moves the scenario to `REJECTED` and appends `SCENARIO_REJECTED` (decision id, reason) to the audit hash
@@ -177,10 +230,21 @@ Heartbeats go out every `LIVE_HEARTBEAT` (15s); a socket whose token has expired
 and the console reconnects with a fresh token; a socket that cannot keep up is dropped (`crewops.notify.live.*`
 metrics). `LIVE_ALLOWED_ORIGINS` (default `*`) limits the Origin.
 
+The console falls back to `GET /api/v1/stream` (server-sent events from crew-ops-api: `risk`, `scenario`,
+`briefing`) when the socket does not open, tries the socket again every minute, and reloads everything on each of
+those tries, because the stream carries only what its own replica saw. It also reloads whenever a connection is back.
+
+**Crew messages.** `GET /messages?crewId=` and `POST /acks/{messageId}` are for the crew member whose token has that
+crew in its `crew_id` claim. `controller`, `scheduler` and `viewer` may read every crew's messages, `controller` and
+`scheduler` may acknowledge for a crew. `X-Service-Token` is accepted only with `SERVICE_TOKEN_ENABLED=true` and has
+no default value. A crew reads only about its own pairings: `roster.changed.v1` names the crews of each pairing with
+a cancelled or added leg (`pairing_crews`).
+
 ## Prioritised load shedding (crew-ops-api)
 
-A servlet filter counts the API requests running and refuses the least important first, with 503,
-`Retry-After` and a problem body naming the priority:
+A servlet filter counts the API requests running and refuses the least important first, with 429,
+`Retry-After` and a problem body naming the priority. It is 429 and not 503 because the gateway takes a 503 for a
+failing service: it would send a refused read again and count it against the breaker.
 
 | Priority | Requests | Shed when running requests exceed |
 |---|---|---|
@@ -212,8 +276,8 @@ Compose only, behind flags on both sides.
 | crew-ops-api | `ROSTER_CLIENT_SECRET` | empty | used when no assertion file is set |
 | crew-ops-api | `ROSTER_CLIENT_SCOPE` | empty | optional scope |
 | crew-ops-api | `SERVICE_TOKEN` | empty | only with `ROSTER_AUTH_MODE=SERVICE_TOKEN` |
-| roster-service | `SERVICE_TOKEN_ENABLED` | `false` | accept `X-Service-Token` (Compose only) |
-| roster-service | `SERVICE_TOKEN` | empty | the shared token when enabled |
+| roster-service, notification-service | `SERVICE_TOKEN_ENABLED` | `false` | accept `X-Service-Token` (Compose only) |
+| roster-service, notification-service | `SERVICE_TOKEN` | empty | the shared token when enabled |
 
 A failed token request counts as a roster-service failure for the breaker (502/503 to the console).
 
@@ -240,7 +304,9 @@ records carry the trace context, so Loki or any OTLP backend can link logs to tr
 | `CrewOpsApiFailureIT` | PostgreSQL cut | 503 + `Retry-After` in under 5 s (not a hang), readiness DOWN, liveness UP, back after restore |
 | `CrewOpsApiFailureIT` | Kafka cut | a four-eyes rule-set approval and a scenario open still succeed; both events wait in `ops.outbox_event` and reach Kafka after it returns |
 | `CrewOpsApiFailureIT` | roster-service + 3 s latency | each call cut short by the time limiter (502 in under 2.5 s); then the breaker opens and answers 503 at once without calling |
+| `CrewOpsApiFailureIT` | PostgreSQL cut for 16 s while plans arrive | the plans are stored once it is back |
 | `RosterServiceFailureIT` | PostgreSQL cut | 503 fast, readiness DOWN, recovery |
+| `RosterServiceFailureIT` | PostgreSQL cut for 16 s while a rule set is approved | the rule set is activated once it is back |
 | `NotificationFailureIT` | Kafka cut | held messages keep being delivered; roster changes published meanwhile become PENDING then SENT after the link returns, one per crew |
 | `RateLimiterFailureIT` (gateway) | Redis cut | requests let through and counted (fail-open), RateLimit headers back once Redis returns |
 

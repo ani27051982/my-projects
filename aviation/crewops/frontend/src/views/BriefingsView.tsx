@@ -1,17 +1,19 @@
 // Author: Animesh Kumar Dubey
 import { useState } from 'react';
 import type { CrewOpsApi } from '../api/client';
+import { canWriteBriefings, type Identity } from '../auth/identity';
 import { Message } from '../components/Message';
 import { messageOf, useAsync } from '../components/useAsync';
 
 export interface BriefingsViewProps {
   api: CrewOpsApi;
+  identity: Identity;
   /** Changes when the live feed reports a new briefing. */
   liveTick: number;
   defaultShift?: string;
 }
 
-export function BriefingsView({ api, liveTick, defaultShift = 'ORD-2026-01-15-PM' }: BriefingsViewProps) {
+export function BriefingsView({ api, identity, liveTick, defaultShift = 'ORD-2026-01-15-PM' }: BriefingsViewProps) {
   const [shift, setShift] = useState(defaultShift);
   const [query, setQuery] = useState(defaultShift);
   const [audience, setAudience] = useState('dispatcher');
@@ -39,13 +41,17 @@ export function BriefingsView({ api, liveTick, defaultShift = 'ORD-2026-01-15-PM
       <form className="toolbar" onSubmit={(event) => { event.preventDefault(); setQuery(shift.trim()); }}>
         <label>Shift<input value={shift} onChange={(e) => setShift(e.target.value)} required /></label>
         <button type="submit" className="secondary">Show</button>
-        <label>For
-          <select value={audience} onChange={(e) => setAudience(e.target.value)}>
-            <option value="dispatcher">Dispatchers</option>
-            <option value="crew">Crews</option>
-          </select>
-        </label>
-        <button type="button" disabled={busy || !query} onClick={() => void generate()}>{busy ? 'Writing…' : 'Write a briefing'}</button>
+        {canWriteBriefings(identity) && (
+          <>
+            <label>For
+              <select value={audience} onChange={(e) => setAudience(e.target.value)}>
+                <option value="dispatcher">Dispatchers</option>
+                <option value="crew">Crews</option>
+              </select>
+            </label>
+            <button type="button" disabled={busy || !query} onClick={() => void generate()}>{busy ? 'Writing…' : 'Write a briefing'}</button>
+          </>
+        )}
       </form>
       <p className="meta">Every number and flight in a briefing is checked against its fact sheet. A draft that fails twice is replaced by a plain template.</p>
       {notice && <Message tone={notice.tone}>{notice.text}</Message>}

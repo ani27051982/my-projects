@@ -17,7 +17,8 @@ RUN mvn -B -q -pl api-gateway -am dependency:go-offline -Djacoco.skip=true || tr
 # from its sources too; -DskipTests still compiles the tests, it only does not run them.
 COPY crewops-common/src crewops-common/src
 COPY api-gateway/src api-gateway/src
-RUN mvn -B -q -pl api-gateway -am package -DskipTests -Djacoco.skip=true \
+# Maven Central sometimes answers "too many requests". What was fetched so far is kept between the tries.
+RUN for wait in 15 45 0; do mvn -B -q -pl api-gateway -am package -DskipTests -Djacoco.skip=true && break; sleep $wait; done \
  && cp api-gateway/target/api-gateway-*.jar /src/app.jar \
  && java -Djarmode=tools -jar /src/app.jar extract --layers --launcher --destination /layers
 

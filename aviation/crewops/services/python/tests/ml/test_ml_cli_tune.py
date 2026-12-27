@@ -2,6 +2,7 @@
 
 # Author: Animesh Kumar Dubey
 import json
+import logging
 from dataclasses import replace
 
 import numpy as np
@@ -165,3 +166,27 @@ def test_train_without_tuning_keeps_the_given_config(tmp_path, small_data, monke
     assert "tune best" not in out.output and "saved" in out.output
     meta = json.loads((bundle / "bundle.json").read_text())["meta"]
     assert "tune" not in meta and meta["config"]["hidden"] == 8 and meta["mlflow_run_id"]
+
+
+def test_a_failed_gate_reaches_the_log_store(tmp_path, monkeypatch):
+    """The alert ModelGateFailed reads the line in Loki; standard output alone never gets there."""
+    from types import SimpleNamespace
+
+    sent, closed = [], []
+
+    class Handler(logging.Handler):
+        def emit(self, record):
+            sent.append(record.getMessage())
+
+    def configure(service, set_global):
+        assert (service, set_global) == ("ml-pipeline", False)
+        handler = Handler()
+        logging.getLogger().addHandler(handler)
+        return SimpleNamespace(shutdown=lambda: (closed.append(1), logging.getLogger().removeHandler(handler)))
+
+    monkeypatch.setattr(cli.logs, "configure_otlp", configure)
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps({"models": {}}))
+    out = runner.invoke(cli.app, ["gate", "--results", str(bad)])
+    assert out.exit_code == 1 and "gate failed" in out.output
+    assert sent == ["gate failed"] and closed == [1]

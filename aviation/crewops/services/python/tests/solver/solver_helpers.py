@@ -3,6 +3,8 @@
 # Author: Animesh Kumar Dubey
 from dataclasses import dataclass
 
+import pandas as pd
+
 from crewops.common.rules import Duty
 from crewops.data import crews as cr
 from crewops.data import network_sim as ns
@@ -27,7 +29,8 @@ def make_scenario(
     world = cr.build_world(net)
     sim = ns.simulate_day(net, 1, [ns.Storm(hub, 15, 4, peak)])
     engine = RiskEngine(world, paths=paths)
-    forecast = ns.forecast_payload(sim.forecasts, f"sc-{seed}")
+    before = sim.planned["sched_dep"].min() - pd.Timedelta(hours=3)
+    forecast = ns.forecast_payload(sim.forecasts, f"sc-{seed}", as_of=before)
     run = engine.run(forecast)
     at_risk = sorted({c for crews in run.clusters.values() for c in crews if world.crews[c].base == hub})
     return Scenario(net, world, sim, engine, forecast, at_risk)
@@ -62,8 +65,8 @@ def independent_check(sc: Scenario, compiled, changes: list[dict]) -> list[tuple
         assert seats[p][rank] == ch["crew_id"] and seats[q][rank] == ch["other_crew_id"]
         seats[p][rank], seats[q][rank] = ch["other_crew_id"], ch["crew_id"]
     for ch in changes:
-        if ch["type"] == "DEADHEAD":
-            deadhead[ch["crew_id"]] = ch["leg_id"]
+        if ch["type"] == "DEADHEAD":  # stored with the pairing, so its other pilot gets the leg too
+            deadhead[ch["pairing_id"]] = ch["leg_id"]
     flying = {c: pid for pid, s in seats.items() if today[pid] for c in s.values()}
     failures = []
     for crew in compiled.crews:
@@ -76,7 +79,7 @@ def independent_check(sc: Scenario, compiled, changes: list[dict]) -> list[tuple
                 after.append((ref.leg_ids, frozenset(), False))
         if crew in flying:
             pid = flying[crew]
-            dh = deadhead.get(crew)
+            dh = deadhead.get(pid)
             legs = ((dh,) if dh else ()) + tuple(today[pid])
             after.append((legs, frozenset({dh}) if dh else frozenset(), True))
             after.extend((d, frozenset(), False) for d in future[pid])

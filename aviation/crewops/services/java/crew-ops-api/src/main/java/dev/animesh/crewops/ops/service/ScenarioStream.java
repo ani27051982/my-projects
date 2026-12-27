@@ -13,7 +13,11 @@ import io.micrometer.core.instrument.MeterRegistry;
 
 import dev.animesh.crewops.ops.config.OpsProperties;
 
-/** Fans scenario and briefing updates out to the consoles over server-sent events. */
+/**
+ * Sends risk, scenario and briefing updates to the consoles over server-sent events: the fallback for the live
+ * WebSocket. It lives in memory, so a console sees what its own replica did or consumed; the console therefore
+ * also reloads every minute while it uses this stream.
+ */
 @Component
 public class ScenarioStream {
 

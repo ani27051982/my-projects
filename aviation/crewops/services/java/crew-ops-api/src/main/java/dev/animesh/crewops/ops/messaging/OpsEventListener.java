@@ -32,7 +32,9 @@ public class OpsEventListener {
 
     @KafkaListener(topics = Topics.RISK_ITEMS, groupId = "${spring.application.name}")
     public void onRiskItems(String payload) {
-        scenarios.onRiskItems(EventJson.read(payload, RiskItemsEvent.class));
+        RiskItemsEvent event = EventJson.read(payload, RiskItemsEvent.class);
+        scenarios.onRiskItems(event);
+        stream.publish("risk", Map.of("run_id", event.runId(), "items", event.items().size()));
     }
 
     @KafkaListener(topics = Topics.RECOVERY_OPTIONS, groupId = "${spring.application.name}")

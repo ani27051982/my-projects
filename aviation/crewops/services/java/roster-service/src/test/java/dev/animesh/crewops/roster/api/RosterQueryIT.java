@@ -9,6 +9,7 @@ import static dev.animesh.crewops.roster.support.Requests.viewer;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -79,6 +80,19 @@ class RosterQueryIT extends IntegrationTestBase {
                 .andExpect(jsonPath("$.last_release").isEmpty());
     }
 
+    /** 168 h before the as-of (18:00 New York on 2 March) is 18:00 on 23 February. */
+    @Test
+    void dutyTotalsCountOnlyThePartInsideTheWindow() throws Exception {
+        fixture.leg("W1", "JFK", "BOS", "2026-02-23T17:00", "2026-02-23T19:30");
+        fixture.leg("W2", "BOS", "JFK", "2026-02-23T20:00", "2026-02-23T22:00");
+        fixture.pairing("PW", "2026-02-23", "W1", "W2");
+        fixture.assign("C2", "PW");
+        redis.delete("crew:duty:C2");
+        mvc.perform(get("/crews/C2/duty").with(scheduler()))
+                .andExpect(jsonPath("$.fdp_hours_168h").value(9.0))
+                .andExpect(jsonPath("$.flight_hours_672h").value(7.5));
+    }
+
     @Test
     void unknownCrewIsNotFound() throws Exception {
         mvc.perform(get("/crews/NOBODY/duty").with(scheduler())).andExpect(status().isNotFound());
@@ -96,7 +110,9 @@ class RosterQueryIT extends IntegrationTestBase {
                         .header(ServiceTokenFilter.HEADER, "test-token"))
                 .andExpect(status().isOk());
         mvc.perform(get("/actuator/health")).andExpect(status().isOk());
-        mvc.perform(get("/actuator/prometheus")).andExpect(status().isOk());
+        mvc.perform(get("/actuator/prometheus")).andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.containsString(
+                        "outcome=\"dlq\",service=\"roster-service\",topic=\"rules.changed.v1\"")));
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk());
     }
 }

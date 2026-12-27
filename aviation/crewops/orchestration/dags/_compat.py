@@ -99,7 +99,8 @@ if not AIRFLOW:
 
 
 def alert(context: dict[str, Any]) -> None:
-    """Failure callback: logs loudly; Alertmanager picks it up from the Airflow task-failure metric."""
+    """Failure callback: one error line in the task's log. Airflow is not scraped and has no alert rule, so a failed
+    task shows only there and on Airflow's own page."""
     task = context.get("task_instance")
     log.error("CrewOps task failed: %s", getattr(task, "task_id", "unknown"))
 

@@ -7,6 +7,7 @@ import org.springframework.http.MediaType;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import tools.jackson.databind.PropertyNamingStrategies;
 import tools.jackson.databind.annotation.JsonNaming;
@@ -40,6 +41,10 @@ public class HttpRosterGateway implements RosterGateway {
 
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     record ViolationBody(String crewId, String code, String detail) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record ProblemBody(String detail) {
     }
 
     static final String IDEMPOTENCY_KEY = "Idempotency-Key";
@@ -82,6 +87,7 @@ public class HttpRosterGateway implements RosterGateway {
                         int status = response.getStatusCode().value();
                         return switch (status) {
                             case 200 -> new ApplyResponse.Applied(result(response.bodyTo(ResultBody.class)).rosterVersion());
+                            case 400 -> new ApplyResponse.InvalidPlan(problem(response.bodyTo(ProblemBody.class)));
                             case 409 -> new ApplyResponse.VersionMoved(result(response.bodyTo(ResultBody.class)).currentVersion());
                             case 422 -> new ApplyResponse.GuardFailed(result(response.bodyTo(ResultBody.class))
                                     .violations().stream()
@@ -96,6 +102,10 @@ public class HttpRosterGateway implements RosterGateway {
         } catch (RuntimeException e) {
             throw new UpstreamException("roster-service call not made: " + e.getMessage(), e);
         }
+    }
+
+    private static String problem(ProblemBody body) {
+        return body == null || body.detail() == null ? "roster-service cannot apply this plan" : body.detail();
     }
 
     private static ResultBody result(ResultBody body) {

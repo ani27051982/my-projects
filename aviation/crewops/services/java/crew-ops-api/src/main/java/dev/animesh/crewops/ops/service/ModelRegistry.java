@@ -20,7 +20,7 @@ import dev.animesh.crewops.ops.domain.UpstreamException;
 /**
  * MLflow behind a circuit breaker. Reading the champion falls back to the last model info this
  * replica saw (marked LAST_KNOWN) when MLflow fails or the breaker is open. Promotions are writes,
- * so they never fall back: they fail (503 when the breaker is open) and the approval rolls back.
+ * so they never fall back: they fail, and ModelPromotionRelay tries them again.
  * The last known info lives in memory and is refreshed by every successful read or promotion.
  */
 public class ModelRegistry {

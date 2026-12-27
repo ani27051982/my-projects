@@ -1,9 +1,12 @@
 # Author: Animesh Kumar Dubey
+from datetime import UTC, datetime
+
 import pytest
 from briefing_samples import NOTAMS, NOW, OPTIONS, RISK, WEATHER
 from fastapi.testclient import TestClient
 
 from crewops.briefing.app import create_app
+from crewops.briefing.facts import FactSheet
 from crewops.briefing.service import BriefingService, FactCollector
 from crewops.briefing.store import BriefingStore, briefing_id
 from crewops.briefing.writer import BriefingWriter
@@ -71,7 +74,7 @@ def test_writer_checks_audience_and_prompt(facts):
 
 
 def test_collector_keeps_latest_inputs():
-    bus, collector = MemoryBus(), FactCollector(max_notams=1)
+    bus, collector = MemoryBus(), FactCollector(max_notams=1, clock=lambda: NOW)
     collector.subscribe(bus)
     bus.publish("risk.items.v1", "r1", RISK)
     bus.publish("recovery.options.v1", "s1", OPTIONS)
@@ -80,8 +83,8 @@ def test_collector_keeps_latest_inputs():
     for w in WEATHER:
         bus.publish("wx.observation.v1", w["station"], w)
     collector.handle("something.else", {})
-    sheet = collector.facts("S1", now=NOW)
-    assert [n.notam_id for n in sheet.notams] == ["C3001/26"]  # only the newest kept
+    sheet = collector.facts("S1")
+    assert [n.notam_id for n in sheet.notams] == ["C3001/26"]  # only the one that ends last is kept
     assert len(sheet.risks) == 2 and len(sheet.weather) == 2
 
 
@@ -141,3 +144,43 @@ def test_store_reads_documents_written_without_a_timestamp_or_with_a_naive_one(f
     old = store.get("S9:crew", 1)
     assert old == {"briefing_id": "S9:crew", "shift_id": "S9", "version": 1, "text": "old"}
     assert store.get("S9:crew")["created_at"] == "2026-12-23T06:00:00+00:00"
+
+
+def test_facts_follow_the_event_time_and_drop_what_is_over():
+    wall = {"now": datetime(2026, 12, 27, 9, 0, tzinfo=UTC)}
+    collector = FactCollector(clock=lambda: wall["now"])
+    assert collector.now() == wall["now"], "nothing seen yet: the wall clock"
+    collector.handle("wx.observation.v1", WEATHER[0])
+    assert collector.now() == datetime(2026, 12, 23, 13, 51, tzinfo=UTC)
+    collector.handle("risk.items.v1", RISK | {"occurred_at": "2026-12-23T21:00:00+00:00"})
+    collector.handle("risk.items.v1", RISK | {"occurred_at": "2026-12-23T18:00:00+00:00", "items": []})  # late
+    collector.handle("wx.observation.v1", WEATHER[0] | {"observed_at": "2026-12-23T09:51:00Z", "wind_kt": 1})  # late
+    for n in NOTAMS:
+        collector.handle("notam.parsed.v1", n)
+    sheet = collector.facts("S1")
+    assert sheet.generated_at == datetime(2026, 12, 23, 21, 0, tzinfo=UTC) and len(sheet.risks) == 2
+    assert [n.notam_id for n in sheet.notams] == ["C3001/26"], "A1234/26 ended at 20:00Z"
+    assert sheet.weather[0].wind_kt == 22
+
+
+def test_plans_stay_for_a_shift_and_a_new_answer_replaces_the_old_one():
+    wall = {"now": datetime(2026, 12, 27, 9, 0, tzinfo=UTC)}
+    collector = FactCollector(clock=lambda: wall["now"])
+    collector.handle("recovery.options.v1", OPTIONS | {"scenario_id": "old", "occurred_at": "2026-12-27T00:30:00Z"})
+    collector.handle("recovery.options.v1", OPTIONS | {"occurred_at": "2026-12-27T08:00:00Z"})
+    collector.handle("recovery.options.v1", OPTIONS | {"occurred_at": "2026-12-27T08:30:00Z", "options": []})
+    assert [(p.scenario_id, p.options) for p in collector.facts("S1").plans] == [("s1", [])]
+    wall["now"] = datetime(2026, 12, 27, 17, 0, tzinfo=UTC)
+    assert collector.facts("S1").plans == []
+
+
+def test_the_model_is_not_asked_before_the_first_risk_run(fake_db):
+    class Claims:
+        model_id = "claims"
+
+        def complete(self, messages, json_schema=None):
+            return "No crew is at risk."
+
+    svc, _ = make(fake_db, Claims())
+    saved = svc.create(FactSheet.build("S1"))
+    assert "No risk run seen yet" in saved["text"] and saved["template_fallback"]

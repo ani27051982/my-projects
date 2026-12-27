@@ -141,6 +141,14 @@ class ResilientRosterGatewayTest {
         assertThat(breaker.getMetrics().getNumberOfFailedCalls()).isZero();
     }
 
+    @Test
+    void aPlanTheRosterCannotReadIsAnAnswerToo() {
+        roster.on("/rosters/apply", n -> new Reply(400, "{\"status\": 400, \"detail\": \"C-041 does not hold pairing P-0412\"}", 0));
+        assertThat(gateway().apply(COMMAND)).isEqualTo(new ApplyResponse.InvalidPlan("C-041 does not hold pairing P-0412"));
+        assertThat(roster.hits("/rosters/apply")).isEqualTo(1);
+        assertThat(breaker.getMetrics().getNumberOfFailedCalls()).isZero();
+    }
+
     // --- time limit -----------------------------------------------------------------------------
 
     @Test

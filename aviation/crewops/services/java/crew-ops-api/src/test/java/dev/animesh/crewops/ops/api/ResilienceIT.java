@@ -57,7 +57,13 @@ class ResilienceIT extends IntegrationTestBase {
                 .andExpect(content().string(org.hamcrest.Matchers.containsString(
                         "resilience4j_circuitbreaker_state")))
                 .andExpect(content().string(org.hamcrest.Matchers.containsString("name=\"roster-service\"")))
-                .andExpect(content().string(org.hamcrest.Matchers.containsString("resilience4j_bulkhead")));
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("resilience4j_bulkhead")))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString(
+                        "outcome=\"dlq\",service=\"crew-ops-api\",topic=\"risk.items.v1\"")))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString(
+                        "outcome=\"dlq\",service=\"crew-ops-api\",topic=\"recovery.options.v1\"")))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString(
+                        "outcome=\"dlq\",service=\"crew-ops-api\",topic=\"briefing.ready.v1\"")));
         mvc.perform(get("/actuator/circuitbreakers"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.circuit_breakers['roster-service'].state").value("CLOSED"))

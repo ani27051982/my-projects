@@ -311,7 +311,8 @@ resource "google_managed_kafka_topic" "topics" {
   replication_factor = 3
 
   configs = {
-    "retention.ms" = "604800000"
+    # Seven days, but every roster change: risk-engine and recovery-solver build their roster copy from all of them.
+    "retention.ms" = each.value == "roster.changed.v1" ? "-1" : "604800000"
   }
 }
 

@@ -2,10 +2,14 @@
 
 - Kafka (KAFKA_BOOTSTRAP set): consumes network.snapshot.v1 in group `delay-forecaster`, reads the snapshot's
   features (<lake_path>/legs.parquet, and graph.pt for the graph model) and publishes delay.forecast.v1 for its
-  legs under the snapshot's run_id. A snapshot that cannot be read goes to network.snapshot.v1.dlq.
+  legs under the snapshot's run_id. A snapshot that cannot be read goes to network.snapshot.v1.dlq. The event's
+  occurred_at is the time the forecast was made for (the snapshot's as_of), which risk-engine and recovery-solver
+  read as "now".
 - HTTP: POST /forecast takes legs (with whatever actual times are known) and returns a delay.forecast.v1 payload.
 
-The model bundle comes from MODEL_URI; SHADOW_MODEL_URI scores a candidate beside it. Without a model the
+The model bundle comes from MODEL_URI; SHADOW_MODEL_URI scores a candidate beside it on POST /forecast (not for
+snapshots). Both may name an MLflow alias (models:/delay-gnn@champion): every MODEL_CHECK_S (300) the version behind
+it is looked up, and a new one is loaded, so a promotion or a rollback needs no restart. Without a model the
 propagation baseline answers, marked as such; the service is not ready only when a configured model failed to
 load (or its consumer is down).
 
@@ -18,11 +22,12 @@ back, and never hammers MLflow while it is down."""
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 import uuid
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 import numpy as np
@@ -47,7 +52,7 @@ from crewops.common.web import base_app
 from crewops.forecaster.baselines import PropagationBaseline
 from crewops.forecaster.bundle import ModelBundle, load_bundle
 from crewops.graph.features import HORIZONS, FeatureEncoder
-from crewops.graph.state import mask_after, weather_until
+from crewops.graph.state import as_utc, mask_after, weather_until
 
 log = logging.getLogger(__name__)
 TOPIC = "delay.forecast.v1"
@@ -65,14 +70,15 @@ def read_snapshot(lake_path: str) -> tuple[pd.DataFrame, str]:
 
 
 def predict_from_graph(bundle: ModelBundle, frame: pd.DataFrame, graph_path: str) -> np.ndarray:
-    """Score the snapshot's graph with the bundle's graph model. Leg features are re-encoded with the bundle's own
-    encoder (the graph-builder may have fitted its own when it ran without ENCODER_PATH); edges and airport-hour
-    sequences are taken as built. Rows come back in the frame's order, which is the graph's leg order."""
+    """Score the snapshot's graph with the bundle's graph model. Leg features are re-encoded and the raw airport-hour
+    sequences scaled with the bundle's own statistics; edges are taken as built. Rows come back in the frame's
+    order, which is the graph's leg order."""
     import torch
 
     assert bundle.gnn is not None
     graph = torch.load(graph_path, weights_only=False)
     graph["leg"].x = torch.tensor(bundle.encoder.matrix(frame.reset_index(drop=True)), dtype=torch.float32)
+    graph["airport_hour"].x_seq = torch.tensor(bundle.encoder.airport_matrix(graph["airport_hour"].x_seq.numpy()))
     bundle.gnn.eval()
     with torch.no_grad():
         pred = bundle.gnn(graph).numpy()
@@ -113,6 +119,16 @@ class ForecastRequest(BaseModel):
     run_id: str | None = None
 
 
+def registry_version(uri: str) -> str | None:
+    """The model version an MLflow alias (models:/name@alias) names now; None for any other address."""
+    found = re.fullmatch(r"models:/([^/@]+)@([^/@]+)", uri)
+    if found is None:
+        return None
+    from mlflow import MlflowClient
+
+    return str(MlflowClient().get_model_version_by_alias(*found.groups()).version)
+
+
 def transient_load_error(exc: BaseException) -> bool:
     """Connection problems and timeouts are worth a second try; a missing or broken bundle is not."""
     name = type(exc).__name__
@@ -131,6 +147,9 @@ class Forecaster:
         load_timeout_s: float = 120.0,
         breaker: CircuitBreaker | None = None,
         retry: Retry | None = None,
+        version_of: Callable[[str], str | None] = registry_version,
+        check_every_s: float = 300.0,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.metrics = metrics or Metrics("delay-forecaster")
         self.model_uri, self.shadow_uri = model_uri, shadow_uri
@@ -152,9 +171,12 @@ class Forecaster:
         self.bundle: ModelBundle | None = None
         self.fallback = PropagationBaseline()
         self.fallback_conformal = None
+        self.version_of, self.check_every_s, self.clock = version_of, check_every_s, clock
+        self._versions: dict[str, str | None] = {}  # the registry version each address was loaded at
+        self._next_check = clock() + check_every_s
+        self.shadow: ModelBundle | None = None
         self._adopt(self._try_load(model_uri))
-        shadow = self._try_load(shadow_uri)
-        self.shadow: ModelBundle | None = shadow if shadow is not None and shadow.gnn is not None else None
+        self._adopt_shadow(self._try_load(shadow_uri))
 
     @property
     def breakers(self) -> list[CircuitBreaker]:
@@ -170,6 +192,19 @@ class Forecaster:
         self.fallback = loaded.propagation
         self.fallback_conformal = loaded.conformal.get("propagation")
 
+    def _adopt_shadow(self, loaded: ModelBundle | None) -> None:
+        if loaded is not None:
+            self.shadow = loaded if loaded.gnn is not None else None
+
+    def _registry_version(self, uri: str) -> str | None:
+        """The version behind an alias, or None when it is no alias or the registry does not answer."""
+        try:
+            return self.registry_breaker.call(self.load_timeout.call, self.version_of, uri)
+        except Exception as exc:  # noqa: BLE001 - the loaded model goes on answering
+            log.warning("cannot look up the version of %s: %s", uri, exc)
+            self.metrics.count("model.load", "version_check_failed")
+            return None
+
     def _try_load(self, uri: str) -> ModelBundle | None:
         if not uri:
             return None
@@ -183,24 +218,44 @@ class Forecaster:
             log.warning("cannot load model from %s: %s", uri, exc)
             self.metrics.count("model.load", "error")
             return None
+        self._versions[uri] = self._registry_version(uri)
         if bundle.gnn is None:
             log.warning("bundle at %s has no graph model; the propagation baseline answers", uri)
             self.metrics.count("model.load", "no_graph_model")
         return bundle
 
     def maybe_reload(self) -> bool:
-        """After a failed load, try again when the registry breaker allows it; True if the model is now in."""
-        if not self.load_failed or self.registry_breaker.state is BreakerState.OPEN:
+        """After a failed load, try again when the registry breaker allows it; otherwise look every check_every_s
+        whether an alias names another version, and load that. True if a model came in."""
+        due = self.clock() >= self._next_check
+        if not (self.load_failed or due) or self.registry_breaker.state is BreakerState.OPEN:
             return False
         if not self._reload_lock.acquire(blocking=False):
             return False  # another request is already loading
         try:
+            if not self.load_failed:
+                return self._load_new_versions()
             self._adopt(self._try_load(self.model_uri))
         finally:
             self._reload_lock.release()
         if self.bundle is not None:
             self.metrics.count("model.load", "reloaded")
         return self.bundle is not None
+
+    def _load_new_versions(self) -> bool:
+        self._next_check = self.clock() + self.check_every_s
+        changed = False
+        for uri, adopt in ((self.model_uri, self._adopt), (self.shadow_uri, self._adopt_shadow)):
+            version = self._registry_version(uri) if uri else None
+            if version is None or version == self._versions.get(uri):
+                continue
+            loaded = self._try_load(uri)
+            if loaded is not None:  # a version that does not load leaves the current model in place
+                adopt(loaded)
+                self.metrics.count("model.load", "new_version")
+                log.info("%s now names version %s; loaded %s", uri, version, loaded.version)
+                changed = True
+        return changed
 
     def ready(self) -> bool:
         """A loaded model, or no model configured at all (the baseline is then the intended answer)."""
@@ -220,8 +275,7 @@ class Forecaster:
             raise ValueError(f"unsupported horizons {bad}; use {list(HORIZONS)}")
         legs = mask_after(pd.DataFrame([leg.model_dump() for leg in req.legs]), req.as_of)
         weather = weather_until(pd.DataFrame([w.model_dump() for w in req.weather]) if req.weather else None, req.as_of)
-        cut = pd.Timestamp(req.as_of)
-        cut = cut.tz_localize("UTC") if cut.tzinfo is None else cut.tz_convert("UTC")
+        cut = as_utc(req.as_of)
         targets = req.targets if req.targets is not None else legs.loc[legs["sched_dep"] > cut, "leg_id"].tolist()
         return legs, weather, targets
 
@@ -234,7 +288,7 @@ class Forecaster:
         targets: list[str],
     ) -> dict[str, Any]:
         encoder = bundle.encoder if bundle is not None else FeatureEncoder()
-        frame = encoder.leg_features(legs, weather, tuple(req.horizons), targets)
+        frame = encoder.leg_features(legs, weather, tuple(req.horizons), targets, req.as_of)
         if bundle is not None and len(frame):
             start = float(frame["t_min"].min()) - 60 * (bundle.seq_len + 1)
             table = encoder.airport_hours(legs, weather, start, float(frame["t_min"].max()))
@@ -243,7 +297,8 @@ class Forecaster:
         else:
             pred = self._baseline(frame)
             version, baseline = "propagation-baseline", True
-        return self._payload(frame, pred, req.run_id or f"run-{uuid.uuid4().hex[:12]}", version, baseline)
+        run_id = req.run_id or f"run-{uuid.uuid4().hex[:12]}"
+        return self._payload(frame, pred, run_id, version, baseline, req.as_of)
 
     def forecast_snapshot(self, event: dict[str, Any]) -> dict[str, Any]:
         """delay.forecast.v1 for a network.snapshot.v1 event: the snapshot's feature rows scored as they are (the
@@ -259,7 +314,7 @@ class Forecaster:
         else:
             pred = self._baseline(frame)
             version, baseline = "propagation-baseline", True
-        payload = self._payload(frame, pred, str(event["run_id"]), version, baseline)
+        payload = self._payload(frame, pred, str(event["run_id"]), version, baseline, event["as_of"])
         self.metrics.observe("forecast", time.perf_counter() - started)
         self.metrics.count(TOPIC, "baseline" if baseline else "ok")
         return payload
@@ -271,7 +326,9 @@ class Forecaster:
         return pred
 
     @staticmethod
-    def _payload(frame: pd.DataFrame, pred: np.ndarray, run_id: str, version: str, baseline: bool) -> dict[str, Any]:
+    def _payload(
+        frame: pd.DataFrame, pred: np.ndarray, run_id: str, version: str, baseline: bool, as_of: datetime | str
+    ) -> dict[str, Any]:
         forecasts = [
             {
                 "leg_id": str(leg),
@@ -284,7 +341,7 @@ class Forecaster:
         ]
         payload = {
             "event_id": str(uuid.uuid4()),
-            "occurred_at": datetime.now(UTC).isoformat(),
+            "occurred_at": as_utc(as_of).isoformat(),
             "run_id": run_id,
             "model_version": version,
             "baseline": baseline,
@@ -306,6 +363,15 @@ class Forecaster:
         self.metrics.observe("forecast", time.perf_counter() - started)
         self.metrics.count(TOPIC, "baseline" if primary["baseline"] else "ok")
         return {"forecast": primary, "shadow": shadow}
+
+
+def make_forecaster(settings: Settings) -> Forecaster:
+    return Forecaster(
+        settings.model_uri,
+        settings.shadow_model_uri,
+        load_timeout_s=settings.model_load_timeout_s,
+        check_every_s=settings.model_check_s,
+    )
 
 
 class SnapshotConsumer:
@@ -335,9 +401,7 @@ def create_app(
     consumers: list[ConsumerRunner] | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
-    service = forecaster or Forecaster(
-        settings.model_uri, settings.shadow_model_uri, load_timeout_s=settings.model_load_timeout_s
-    )
+    service = forecaster or make_forecaster(settings)
     runners = consumers or []
     app = base_app(
         "delay-forecaster",
@@ -386,5 +450,5 @@ def build_default() -> FastAPI:
     from crewops.common.bus import bus_from_env
 
     settings, bus = Settings(), bus_from_env()
-    service = Forecaster(settings.model_uri, settings.shadow_model_uri, load_timeout_s=settings.model_load_timeout_s)
+    service = make_forecaster(settings)
     return create_app(settings, bus, service, build_consumers(service, bus))

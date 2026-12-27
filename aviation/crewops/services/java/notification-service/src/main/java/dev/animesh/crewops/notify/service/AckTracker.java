@@ -40,10 +40,14 @@ public class AckTracker {
         meters.gauge("crewops.notify.escalated", escalated);
     }
 
+    public CrewMessage message(String messageId) {
+        return store.find(messageId).orElseThrow(() -> new MessageNotFoundException(messageId));
+    }
+
     /** SENT -> ACKED; acknowledging twice returns the acknowledged message again. */
     public CrewMessage ack(String messageId) {
         return store.ackIfSent(messageId, clock.instant()).orElseGet(() -> {
-            CrewMessage current = store.find(messageId).orElseThrow(() -> new MessageNotFoundException(messageId));
+            CrewMessage current = message(messageId);
             if (current.status() == MessageStatus.ACKED) {
                 return current;
             }

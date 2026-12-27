@@ -35,10 +35,11 @@ def _request(scenario, scenario_id):
 def test_redis_down_solves_with_a_local_lock(scenario):
     provider = InMemoryProvider(scenario.engine, scenario.forecast, scenario.sim.service_date, "down")
     worker = SolveWorker(provider, MemoryBus(), DownRedis(), paths=200)
-    out = worker.handle(_request(scenario, "sc-down-1"))
+    request = _request(scenario, "sc-down-1")
+    out = worker.handle(request)
     assert out is not None and out["status"] in ("OPTIMAL", "FEASIBLE")
     assert worker._local_locks == set()  # released after the solve
-    assert worker.handle(_request(scenario, "sc-down-1")) is None  # duplicate caught in memory
+    assert worker.handle(request) is None  # duplicate caught in memory
     assert worker.redis.breaker.state is BreakerState.OPEN
     worker._local_locks.add("CL-down")  # another solve of the cluster runs in this process
     assert worker.handle(_request(scenario, "sc-down-2")) is None

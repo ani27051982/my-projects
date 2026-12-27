@@ -52,11 +52,19 @@ export function Console({ api, identity, live, onSignOut, signOutLabel = 'Sign o
 
   useEffect(() => {
     if (!live) return undefined;
+    const reloadAll = () => setTicks((current) => ({ risk: current.risk + 1, scenario: current.scenario + 1, briefing: current.briefing + 1 }));
+    let last: LiveState = 'offline';
     const connection = live((event) => {
+      if (event.type === 'refresh') return reloadAll();
       const kind = event.type.startsWith('risk') ? 'risk' : event.type.startsWith('briefing') ? 'briefing'
         : event.type.startsWith('scenario') || event.type.startsWith('roster') || event.type.startsWith('recovery') ? 'scenario' : undefined;
       if (kind) setTicks((current) => ({ ...current, [kind]: current[kind] + 1 }));
-    }, setLiveState);
+    }, (state) => {
+      // The feed has no replay: whatever happened while it was away only shows after a reload.
+      if (state === 'live' && last !== 'live') reloadAll();
+      last = state;
+      setLiveState(state);
+    });
     return () => connection.close();
   }, [live]);
 
@@ -97,7 +105,7 @@ export function Console({ api, identity, live, onSignOut, signOutLabel = 'Sign o
           <RecoveryView api={api} identity={identity} liveTick={ticks.scenario} selected={scenario} onSelect={setScenario} />
         )}
         {tab === 'notams' && <NotamView api={api} identity={identity} />}
-        {tab === 'briefings' && <BriefingsView api={api} liveTick={ticks.briefing} />}
+        {tab === 'briefings' && <BriefingsView api={api} identity={identity} liveTick={ticks.briefing} />}
       </main>
     </div>
   );

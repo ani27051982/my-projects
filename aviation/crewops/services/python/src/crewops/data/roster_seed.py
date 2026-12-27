@@ -6,6 +6,8 @@ assignments that the risk engine and the solver plan with (both build the world 
 
 Rows written: network.airport and network.flight_leg (the legs roster-service reads for duty times), and
 roster.crew_member, roster.pairing, roster.pairing_leg and roster.assignment at roster version `version`.
+Each crew's 28 days of past duties go in too, one pairing per duty (H-<crew>-<nn>, legs from the base to the base),
+because roster-service checks the 168 h and 672 h limits on what it finds in these tables.
 Without --reset an already seeded roster is left alone, so the command is safe to run again.
 """
 
@@ -13,11 +15,14 @@ Without --reset an already seeded roster is left alone, so the command is safe t
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import UTC
 from typing import Any
 
 from crewops.data import airports
 from crewops.data.crews import CrewWorld
 from crewops.data.network_sim import HUBS, min_turn
+
+HISTORY = "HISTORY"  # tail and flight number of the legs of past duties; the simulator gives them times only
 
 TABLES_IN_DELETE_ORDER = (
     "roster.assignment",
@@ -89,7 +94,21 @@ def seed_rows(world: CrewWorld, version: int = 1) -> SeedRows:
         for pid in world.rosters[crew_id]:
             if pid in seeded:
                 rows.assignments.append((crew_id, pid, version))
+    _add_history(rows, world, version)
     return rows
+
+
+def _add_history(rows: SeedRows, world: CrewWorld, version: int) -> None:
+    for crew_id in sorted(world.history):
+        base = world.crews[crew_id].base
+        for n, duty in enumerate(world.history[crew_id], start=1):
+            pid, day = f"H-{crew_id}-{n:02d}", duty.legs[0].dep.date()
+            rows.pairings.append((pid, day, base))
+            for seq, leg in enumerate(duty.legs, start=1):
+                dep, arr = leg.dep.astimezone(UTC), leg.arr.astimezone(UTC)
+                rows.legs.append((leg.leg_id, HISTORY, HISTORY, base, base, dep, arr, day))
+                rows.pairing_legs.append((pid, seq, leg.leg_id, leg.deadhead))
+            rows.assignments.append((crew_id, pid, version))
 
 
 def write(conn: Any, rows: SeedRows, version: int = 1, reset: bool = False) -> dict[str, Any]:

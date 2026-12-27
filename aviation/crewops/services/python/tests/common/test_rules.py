@@ -106,3 +106,59 @@ def test_legs_from_json_reads_deadheads_and_ids():
     )
     assert legs[0].deadhead and legs[0].leg_id == "DL1-ATL" and legs[0].block_hours == 2.0
     assert not legs[1].deadhead and legs[1].leg_id == "" and legs[1].block_hours == 1.5
+
+
+def test_rest_is_real_time_on_a_clock_change_night(rules):
+    """8 March 2026: 02:00 becomes 03:00 in New York, so ten hours on the wall clock are nine real hours."""
+    evening = rules.duty([Leg(datetime(2026, 3, 7, 16, tzinfo=NY), datetime(2026, 3, 7, 20, tzinfo=NY))])
+    morning = rules.duty([Leg(datetime(2026, 3, 8, 7, 30, tzinfo=NY), datetime(2026, 3, 8, 9, 30, tzinfo=NY))])
+    verdict = rules.check([evening], morning)
+    assert verdict.codes == ["MIN_REST"] and "rest 9.00 h under 10 h" in verdict.violations[0].detail
+
+
+def test_flight_time_and_duty_times_are_real_time_across_a_clock_change(rules):
+    """A leg from 01:00 to 05:00 on that night lasts three hours; report and release move by real minutes."""
+    night = rules.duty([Leg(datetime(2026, 3, 8, 1, tzinfo=NY), datetime(2026, 3, 8, 5, tzinfo=NY))])
+    assert night.legs[0].block_hours == 3.0 and night.flight_hours == 3.0 and night.fdp_hours == 4.0
+    after = rules.duty([Leg(datetime(2026, 3, 8, 3, 30, tzinfo=NY), datetime(2026, 3, 8, 5, tzinfo=NY))])
+    assert (after.report.hour, after.report.minute) == (1, 30)  # one real hour before 03:30
+
+
+def _two_legs(rules, day, *hours):
+    a, b, c, d = (datetime(2026, 6, day, h, tzinfo=NY) for h in hours)
+    return rules.duty([Leg(a, b, False, f"W{day}a"), Leg(c, d, False, f"W{day}b")])
+
+
+def test_a_duty_partly_inside_the_168_hour_window_counts_with_the_part_inside(rules):
+    """Five duties of 12 h (reports 09:00) and a proposed one ending at 15:00 a week after the first day: the window
+    opens at 15:00 on day 1, inside its duty, so six of its twelve hours count."""
+    history = [_two_legs(rules, day, 10, 12, 19, 21) for day in range(1, 6)]
+    proposed = _two_legs(rules, 8, 6, 9, 12, 15)
+    assert [d.fdp_hours for d in history] == [12.0] * 5 and proposed.fdp_hours == 10.0
+    verdict = rules.check(history, proposed)
+    assert verdict.codes == ["FDP_168H"]
+    assert "64.00 h in 168 h over 60 h" in verdict.violations[0].detail
+
+
+def test_flight_hours_in_the_window_count_leg_by_leg(body):
+    """The 672 h rule with a small limit: the first leg lies before the window, the second is cut by its start."""
+    small = copy.deepcopy(body)
+    for rule in small["rules"]:
+        if rule["type"] == "cumulative_flight_time":
+            rule["max_hours"] = 5.5
+    rs = RuleSet.from_dict(small)
+    first = _two_legs(rs, 1, 8, 10, 12, 16)  # legs 08-10 and 12-16
+    proposed = _two_legs(rs, 29, 7, 9, 13, 14)  # three hours flown, last arrival 14:00, so the window opens at 14:00
+    assert rs.check([first], proposed).legal  # 2 + 3 h
+    last = _two_legs(rs, 29, 7, 9, 12, 13)  # last arrival 13:00: three hours of the second leg are inside
+    verdict = rs.check([first], last)
+    assert "6.00 h in 672 h over 5.5 h" in verdict.violations[0].detail
+
+
+@pytest.mark.parametrize("path", sorted((rules_dir() / "fixtures").glob("*.json")), ids=lambda p: p.stem)
+def test_shared_fixtures_get_the_same_verdict_as_the_java_guard(path):
+    case = json.loads(path.read_text())
+    rules = RuleSet.load(rules_dir() / case["rule_set"])
+    history = [rules.duty(legs_from_json(d)) for d in case["history"]]
+    verdict = rules.check(history, rules.duty(legs_from_json(case["proposed"])))
+    assert {"legal": verdict.legal, "violations": verdict.codes} == case["expect"], case["why"]

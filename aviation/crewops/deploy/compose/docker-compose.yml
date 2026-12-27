@@ -50,6 +50,10 @@ x-python-env: &python-env
   LLM_RETRIES: ${LLM_RETRIES:-2}
   BREAKER_FAILURES: ${PY_BREAKER_FAILURES:-5}
   BREAKER_RESET_S: ${PY_BREAKER_RESET_S:-30}
+  # Who signed the caller's token: the address in the token, and where the services fetch the keys. The check is on
+  # unless AUTH_ENABLED=false, which Compose does not set.
+  OIDC_ISSUER_URI: http://localhost:8180/realms/crewops
+  OIDC_JWK_SET_URI: http://keycloak:8080/realms/crewops/protocol/openid-connect/certs
   MLFLOW_TRACKING_URI: http://mlflow:5000
   MLFLOW_S3_ENDPOINT_URL: http://minio:9000
   AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-crewops}
@@ -552,15 +556,21 @@ services:
     restart: "no"
     depends_on:
       ingest-service: {condition: service_healthy}
+      keycloak: {condition: service_healthy}
     entrypoint:
       - python
       - -c
       - |
-        import json, os, urllib.request
+        import json, os, urllib.parse, urllib.request
+        login = {"grant_type": "password", "client_id": "crewops-e2e", "username": "scheduler-1", "password": os.environ["CREWOPS_DEV_PASSWORD"]}
+        answer = urllib.request.urlopen("http://keycloak:8080/realms/crewops/protocol/openid-connect/token", urllib.parse.urlencode(login).encode(), timeout=30)
+        headers = {"Content-Type": "application/json", "Authorization": "Bearer " + json.load(answer)["access_token"]}
         body = {"seed": 7, "day": int(os.environ.get("REPLAY_DAY", "0")), "speed": float(os.environ.get("REPLAY_SPEED", "10")), "storm_hub": os.environ.get("STORM_HUB", "ORD")}
-        req = urllib.request.Request("http://ingest-service:8090/replay", json.dumps(body).encode(), {"Content-Type": "application/json"})
+        req = urllib.request.Request("http://ingest-service:8090/replay", json.dumps(body).encode(), headers)
         print(urllib.request.urlopen(req, timeout=30).read().decode())
     environment:
+      # Starting a replay needs a role that may act; the test user signs in as in tests/e2e (development only).
+      CREWOPS_DEV_PASSWORD: ${CREWOPS_DEV_PASSWORD:-dev-only-password}
       REPLAY_SPEED: ${REPLAY_SPEED:-10}
       REPLAY_DAY: ${REPLAY_DAY:-0}
       STORM_HUB: ${STORM_HUB:-ORD}

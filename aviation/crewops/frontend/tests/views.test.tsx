@@ -96,6 +96,42 @@ describe('recovery', () => {
     expect(await screen.findByText(/The solver is working/)).toBeInTheDocument();
   });
 
+  it('sends a new key once an approval was answered', async () => {
+    const api = new DemoApi();
+    const keys: string[] = [];
+    vi.spyOn(api, 'approve').mockImplementation(async (_s, _o, key) => {
+      keys.push(key);
+      return { decision_id: 'd', scenario_id: 'scn-ORD-1', option_id: 'o', outcome: 'REJECTED_GUARD', resolve_required: false, replayed: false };
+    });
+    render(<Harness api={api} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve plan 1' }));
+    await screen.findByText(/legality guard refused/);
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve plan 1' }));
+    await waitFor(() => expect(keys).toHaveLength(2));
+    expect(keys[1]).not.toBe(keys[0]);
+  });
+
+  it('offers new plans in every state that allows them, and no approval of a plan without changes', async () => {
+    const api = new DemoApi();
+    const detail = api.details.get('scn-ORD-1')!;
+    detail.options[0]!.changes = [];
+    const { unmount } = render(<Harness api={api} />);
+    expect(await screen.findByRole('button', { name: 'Ask for new plans' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve plan 1' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Approve plan 2' })).toBeInTheDocument();
+    expect(screen.getByText('This plan changes nothing, so there is nothing to approve.')).toBeInTheDocument();
+    unmount();
+    for (const [status, offered, text] of [['NO_LEGAL_PLAN', true, /found no legal plan/], ['EXPIRED', true, /no answer in time, or could not plan/],
+      ['REJECTED', true, /Scenario scn-ORD-1/], ['REQUESTED', false, /solver is working/], ['APPLYING', false, /being applied/],
+      ['APPLIED', false, /Scenario scn-ORD-1/]] as const) {
+      detail.scenario.status = status;
+      const view = render(<Harness api={api} />);
+      expect(await screen.findByText(text)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Ask for new plans' }) !== null).toBe(offered);
+      view.unmount();
+    }
+  });
+
   it('rejects every plan with a reason', async () => {
     const api = new DemoApi();
     const reject = vi.spyOn(api, 'reject');
@@ -142,12 +178,18 @@ describe('recovery', () => {
     expect(describeChange({ ...base, type: 'CANCEL', leg_id: null, pairing_id: 'P1' })).toBe('Cancel P1');
     expect(describeChange({ ...base, type: 'CANCEL', leg_id: null })).toBe('Cancel ?');
     expect(describeChange({ ...base, type: 'SWAP', crew_id: null })).toBe('Swap ? (?) with ? (?)');
-    expect(describeChange({ ...base, type: 'RESERVE', crew_id: null })).toBe('Call out reserve ? for ?');
+    // contracts/roster-api.md: crew_id leaves, other_crew_id is the reserve who takes the pairing.
+    expect(describeChange({ ...base, type: 'RESERVE', crew_id: 'C-041', other_crew_id: 'R-007', pairing_id: 'P-0412' }))
+      .toBe('Call out reserve R-007 for P-0412 in place of C-041');
+    expect(describeChange({ ...base, type: 'RESERVE', crew_id: null })).toBe('Call out reserve ? for ? in place of ?');
     expect(describeChange({ ...base, type: 'DEADHEAD', crew_id: null, leg_id: null })).toBe('Deadhead ? on ?');
     expect(describeChange({ ...base, type: 'OTHER' as never })).toBe('OTHER');
     const result: ApprovalResult = { decision_id: 'd', scenario_id: 's', option_id: 'o', outcome: 'REJECTED_GUARD', resolve_required: false, replayed: false };
     expect(describeOutcome(result).text).toBe('The legality guard refused this plan.');
     expect(describeOutcome({ ...result, violations: [{ crew_id: 'C1', code: 'FDP_MAX', detail: '13h > 12h' }] }).text).toContain('C1: FDP_MAX 13h > 12h');
+    expect(describeOutcome({ ...result, outcome: 'INVALID_PLAN', reason: 'C1 does not hold pairing P1' }).text)
+      .toBe('This plan no longer fits the roster: C1 does not hold pairing P1. Ask for new plans.');
+    expect(describeOutcome({ ...result, outcome: 'INVALID_PLAN' }).text).toBe('This plan no longer fits the roster. Ask for new plans.');
     expect(describeOutcome({ ...result, outcome: 'APPLIED', replayed: true }).text).toBe('Applied. The roster is now at version ? (this approval was already recorded).');
     expect(describeOutcome({ ...result, outcome: 'REJECTED_VERSION' }).text).toContain('version ?');
   });
@@ -176,7 +218,7 @@ describe('NOTAM review', () => {
     await userEvent.type(within(again).getByLabelText('Capacity reduction %'), '75');
     await userEvent.click(within(again).getByRole('button', { name: 'Save correction' }));
     expect(await screen.findByText('A0415/26 corrected.')).toBeInTheDocument();
-    expect(correct).toHaveBeenCalledWith('A0415/26', 'dispatcher-1', expect.objectContaining({ runway: null, capacity_effect: 'CLOSED', capacity_reduction_pct: 75 }));
+    expect(correct).toHaveBeenCalledWith('A0415/26', expect.objectContaining({ runway: null, capacity_effect: 'CLOSED', capacity_reduction_pct: 75 }));
     expect(await screen.findByText('The review queue is empty.')).toBeInTheDocument();
   });
 
@@ -209,7 +251,7 @@ describe('NOTAM review', () => {
 describe('briefings', () => {
   it('writes versions for a shift and lists them', async () => {
     const api = new DemoApi();
-    render(<BriefingsView api={api} liveTick={0} />);
+    render(<BriefingsView api={api} identity={dispatcher} liveTick={0} />);
     expect(await screen.findByText('No briefing for ORD-2026-01-15-PM yet.')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Write a briefing' }));
     expect(await screen.findByText('Version 1 written.')).toBeInTheDocument();
@@ -223,6 +265,18 @@ describe('briefings', () => {
     expect(await screen.findByText('No briefing for ATL-AM yet.')).toBeInTheDocument();
   });
 
+  it('offers writing only to roles that briefing-service lets write', async () => {
+    const api = new DemoApi();
+    for (const [identity, offered] of [[dispatcher, true], [scheduler, true], [viewer, false],
+      [{ userId: 'ml-1', name: 'ML 1', roles: ['ml-owner'] }, false]] as [typeof viewer, boolean][]) {
+      const { unmount } = render(<BriefingsView api={api} identity={identity} liveTick={0} />);
+      expect(await screen.findByText(/^No briefing for/)).toBeInTheDocument();
+      expect(screen.queryAllByRole('button', { name: 'Write a briefing' })).toHaveLength(offered ? 1 : 0);
+      expect(screen.queryAllByLabelText('For')).toHaveLength(offered ? 1 : 0);
+      unmount();
+    }
+  });
+
   it('marks template and ungrounded briefings and shows errors', async () => {
     const api = new DemoApi();
     api.briefingStore.push({
@@ -230,7 +284,7 @@ describe('briefings', () => {
       template_fallback: true, ungrounded: ['CX999'], created_at: '2026-01-15T14:00:00Z',
     });
     vi.spyOn(api, 'createBriefing').mockResolvedValueOnce({ ...api.briefingStore[0]!, version: 4 }).mockRejectedValueOnce(new Error('briefing-service is down'));
-    render(<BriefingsView api={api} liveTick={0} defaultShift="S" />);
+    render(<BriefingsView api={api} identity={dispatcher} liveTick={0} defaultShift="S" />);
     expect(await screen.findByText('Not grounded')).toBeInTheDocument();
     expect(screen.getByText('Template')).toBeInTheDocument();
     expect(screen.getByText('Rejected drafts mentioned: CX999')).toBeInTheDocument();

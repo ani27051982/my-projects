@@ -94,8 +94,9 @@ spec:
         {{- end }}
       backendRefs:
         - {name: {{ $api }}, port: {{ (index .Values.services "api-gateway").port }}}
+      # Longer than the slowest routes of the api-gateway (55 s for a briefing or for reading a NOTAM).
       timeouts:
-        request: 30s
+        request: 60s
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute

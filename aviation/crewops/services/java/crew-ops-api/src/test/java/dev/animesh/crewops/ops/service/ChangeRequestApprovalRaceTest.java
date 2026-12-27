@@ -22,6 +22,7 @@ import dev.animesh.crewops.ops.domain.ChangeRequest;
 import dev.animesh.crewops.ops.domain.ChangeRequestKind;
 import dev.animesh.crewops.ops.domain.ConflictException;
 import dev.animesh.crewops.ops.repo.ChangeRequestRepository;
+import dev.animesh.crewops.ops.repo.RuleSetRepository;
 
 /**
  * Two owners approve the same pending request at once: the repository's conditional update lets only
@@ -33,10 +34,11 @@ class ChangeRequestApprovalRaceTest {
 
     private final ChangeRequestRepository repo = mock(ChangeRequestRepository.class);
     private final RecoveryRequestPublisher publisher = mock(RecoveryRequestPublisher.class);
-    private final ModelRegistry models = mock(ModelRegistry.class);
+    private final ModelPromotionRelay promotions = mock(ModelPromotionRelay.class);
+    private final RuleSetRepository ruleSets = mock(RuleSetRepository.class);
     private final AuditLog audit = mock(AuditLog.class);
     private final ChangeRequestService service =
-            new ChangeRequestService(repo, publisher, models, audit, Clock.fixed(NOW, ZoneOffset.UTC));
+            new ChangeRequestService(repo, publisher, promotions, ruleSets, audit, Clock.fixed(NOW, ZoneOffset.UTC));
 
     @Test
     void theSecondApproverOfARuleSetLosesWithAConflict() {
@@ -61,7 +63,7 @@ class ChangeRequestApprovalRaceTest {
         assertThatThrownBy(() -> service.approve("cr-2", "ml-dev", Set.of("ml-owner")))
                 .isInstanceOf(ConflictException.class);
 
-        verify(models, never()).promote(anyString(), anyString());
+        verify(promotions, never()).queue(anyString(), anyString(), anyString(), anyString());
         verify(audit, never()).append(anyString(), anyString(), anyString(), any());
     }
 }

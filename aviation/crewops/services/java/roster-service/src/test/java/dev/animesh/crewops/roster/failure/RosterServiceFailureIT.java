@@ -16,6 +16,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.Instant;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -27,6 +28,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.dao.DataAccessException;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -36,6 +39,10 @@ import org.testcontainers.containers.Network;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
+import dev.animesh.crewops.common.events.EventJson;
+import dev.animesh.crewops.common.events.RulesChanged;
+import dev.animesh.crewops.common.events.Topics;
+import dev.animesh.crewops.common.testing.ContractFiles;
 import dev.animesh.crewops.common.testing.FailureLab;
 import dev.animesh.crewops.common.testing.FailureLab.Link;
 import dev.animesh.crewops.roster.support.RosterFixture;
@@ -86,6 +93,9 @@ class RosterServiceFailureIT {
     @Autowired
     RosterFixture fixture;
 
+    @Autowired
+    KafkaTemplate<String, String> kafkaTemplate;
+
     @BeforeAll
     static void requireToxiproxy() {
         FailureLab.assumeRunning(LAB);
@@ -130,6 +140,29 @@ class RosterServiceFailureIT {
         postgresLink.restore();
         FailureLab.await(Duration.ofSeconds(30), this::ready, "readiness back UP");
         mvc.perform(get("/rosters/version").with(scheduler())).andExpect(status().isOk());
+    }
+
+    @Test
+    void anApprovedRuleSetIsStillActivatedAfterALongPostgresOutage() throws Exception {
+        String second = ContractFiles.read(ContractFiles.rulesFile()).replace("\"version\": 1", "\"version\": 2");
+        fixture.ruleSet(second, false);
+
+        postgresLink.cut();
+        kafkaTemplate.send(Topics.RULES_CHANGED, "faa-part117-simplified", EventJson.write(
+                new RulesChanged("e-out", Instant.now(), "faa-part117-simplified", 2, "rules-rita"))).get();
+        // Longer than ten tries of one second each, after which Spring Kafka would skip the event.
+        Thread.sleep(16_000);
+        postgresLink.restore();
+
+        FailureLab.await(Duration.ofSeconds(60), () -> active() == 2, "rule set 2 activated");
+    }
+
+    private long active() {
+        try {
+            return fixture.count("SELECT coalesce(max(version), 0) FROM roster.duty_rule_set WHERE active");
+        } catch (DataAccessException e) {
+            return -1;
+        }
     }
 
     private boolean ready() {

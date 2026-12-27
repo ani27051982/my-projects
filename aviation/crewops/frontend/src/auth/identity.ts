@@ -27,6 +27,8 @@ export const canOpenScenario = (identity: Identity): boolean =>
   identity.roles.some((role) => role === 'controller' || role === 'scheduler');
 export const canReviewNotams = (identity: Identity): boolean =>
   identity.roles.some((role) => role === 'controller' || role === 'scheduler' || role === 'dispatcher');
+/** briefing-service takes a request from the same roles as notam-service; others only read. */
+export const canWriteBriefings = canReviewNotams;
 
 /** Stand-ins for a sign-in in demo mode, where the console runs on its own sample data. */
 export const PERSONAS: readonly Identity[] = [

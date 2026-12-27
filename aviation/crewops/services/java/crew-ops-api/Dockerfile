@@ -15,7 +15,8 @@ COPY api-gateway/pom.xml api-gateway/
 RUN mvn -B -q -pl crew-ops-api -am dependency:go-offline -Djacoco.skip=true || true
 COPY crewops-common/src crewops-common/src
 COPY crew-ops-api/src crew-ops-api/src
-RUN mvn -B -q -pl crew-ops-api -am package -DskipTests -Djacoco.skip=true \
+# Maven Central sometimes answers "too many requests". What was fetched so far is kept between the tries.
+RUN for wait in 15 45 0; do mvn -B -q -pl crew-ops-api -am package -DskipTests -Djacoco.skip=true && break; sleep $wait; done \
  && cp crew-ops-api/target/crew-ops-api-*.jar /src/app.jar \
  && java -Djarmode=tools -jar /src/app.jar extract --layers --launcher --destination /layers
 

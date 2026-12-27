@@ -64,6 +64,7 @@ class RiskRun:
     paths: DelayPaths
     elapsed_s: float
     quantiles: tuple[np.ndarray, np.ndarray, np.ndarray] = field(default=(np.zeros(0),) * 3)
+    run_time_s: float | None = None
 
     def board(self) -> dict[str, Any]:
         return {
@@ -78,6 +79,16 @@ def quantile_frame(forecast: dict[str, Any] | pd.DataFrame) -> pd.DataFrame:
     if isinstance(forecast, pd.DataFrame):
         return forecast
     return pd.DataFrame(forecast.get("forecasts", []), columns=["leg_id", "horizon_min", "p10", "p50", "p90"])
+
+
+def forecast_time_s(forecast: dict[str, Any]) -> float:
+    """When the forecast was made for, in seconds since the epoch: its occurred_at, which the delay-forecaster sets
+    to the snapshot's as_of. On a replayed day that is the simulated time, not the wall clock."""
+    value = forecast.get("occurred_at")
+    if not value:
+        raise ValueError("the forecast has no occurred_at, the time it was made for")
+    stamp = pd.Timestamp(value)
+    return (stamp.tz_localize("UTC") if stamp.tzinfo is None else stamp).timestamp()
 
 
 def pick_quantiles(q: pd.DataFrame, table: LegTable, run_time_s: float | None) -> tuple[np.ndarray, ...]:
@@ -298,4 +309,5 @@ class RiskEngine:
             paths,
             time.perf_counter() - started,
             q,
+            run_time_s,
         )

@@ -167,14 +167,16 @@ def test_http_api_and_lifespan(tmp_path, hand_legs):
     started = threading.Event()
     stopped = threading.Event()
 
-    def consume(bootstrap, group, topics, handle, stop):
+    def consume(bootstrap, group, topics, handle, stop, commit):
+        assert commit is False
         started.set()
         while not stop():
             time.sleep(0.01)
         stopped.set()
 
     runners = gs.build_consumers(b, {"KAFKA_BOOTSTRAP": "kafka:9092"}, consume=consume)
-    assert [(r.group, r.topics) for r in runners] == [("graph-builder", ["flight.status.v1", "wx.observation.v1"])]
+    assert [r.topics for r in runners] == [["flight.status.v1", "wx.observation.v1"]]
+    assert runners[0].group.startswith("graph-builder-")  # a group of its own: the state is read from the start
     app = gs.create_app(b, every=3600, consumers=runners)
     with TestClient(app) as client:
         assert started.wait(5) and app.state.loop.running

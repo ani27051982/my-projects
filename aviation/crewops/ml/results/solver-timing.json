@@ -1,6 +1,6 @@
 {
   "what": "Recovery solve time on a simulated hub thunderstorm (compile legal choices + CP-SAT + 3 plans)",
-  "generated_at": "2026-12-23T04:22:06+00:00",
+  "generated_at": "2026-12-27T10:38:51+00:00",
   "storm": {
     "hub": "ATL",
     "start_local_hour": 15,
@@ -16,7 +16,7 @@
     "python": "3.13.18",
     "cpus": 4
   },
-  "risk_run_seconds": 0.23,
+  "risk_run_seconds": 0.352,
   "risk_items": 38,
   "clusters": {
     "CL-20260602-ATL-ATL-15": 16,
@@ -34,31 +34,31 @@
       "case": "largest_cluster",
       "cluster_id": "CL-20260602-ATL-ATL-15",
       "crews_at_risk": 16,
-      "crews_in_scope": 50,
-      "pairings_in_scope": 20,
-      "legal_choices": 472,
-      "rule_checks": 2916,
+      "crews_in_scope": 40,
+      "pairings_in_scope": 15,
+      "legal_choices": 254,
+      "rule_checks": 1308,
       "model": {
-        "variables": 598,
-        "constraints": 509,
-        "choices": 472,
-        "variants": 24,
-        "cancel_vars": 20
+        "variables": 345,
+        "constraints": 276,
+        "choices": 254,
+        "variants": 16,
+        "cancel_vars": 15
       },
       "status": "OPTIMAL",
       "proven_optimal": true,
       "plans": 3,
-      "compile_seconds": 0.611,
-      "solve_seconds": 0.107,
-      "total_seconds_worst_of_runs": 0.73,
+      "compile_seconds": 0.623,
+      "solve_seconds": 0.108,
+      "total_seconds_worst_of_runs": 0.738,
       "total_seconds_all_runs": [
-        0.651,
-        0.671,
-        0.73
+        0.623,
+        0.677,
+        0.738
       ],
       "best_plan": {
-        "cost": 12878.0,
-        "robustness": 0.1285,
+        "cost": 11106.0,
+        "robustness": 0.237,
         "crews_changed": 8
       }
     },
@@ -66,31 +66,31 @@
       "case": "all_at_risk_crews_at_ATL",
       "cluster_id": "CL-20260602-ATL-ALL",
       "crews_at_risk": 22,
-      "crews_in_scope": 56,
-      "pairings_in_scope": 23,
-      "legal_choices": 618,
-      "rule_checks": 3604,
+      "crews_in_scope": 46,
+      "pairings_in_scope": 18,
+      "legal_choices": 264,
+      "rule_checks": 1348,
       "model": {
-        "variables": 765,
-        "constraints": 634,
-        "choices": 618,
-        "variants": 32,
-        "cancel_vars": 23
+        "variables": 369,
+        "constraints": 301,
+        "choices": 264,
+        "variants": 21,
+        "cancel_vars": 18
       },
       "status": "OPTIMAL",
       "proven_optimal": true,
       "plans": 3,
-      "compile_seconds": 0.787,
-      "solve_seconds": 0.17,
-      "total_seconds_worst_of_runs": 0.97,
+      "compile_seconds": 0.571,
+      "solve_seconds": 0.101,
+      "total_seconds_worst_of_runs": 0.681,
       "total_seconds_all_runs": [
-        0.97,
-        0.82,
-        0.837
+        0.681,
+        0.677,
+        0.626
       ],
       "best_plan": {
-        "cost": 13456.0,
-        "robustness": 0.0855,
+        "cost": 13518.0,
+        "robustness": 0.078,
         "crews_changed": 8
       }
     }

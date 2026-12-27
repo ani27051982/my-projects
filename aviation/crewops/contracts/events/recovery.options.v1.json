@@ -17,7 +17,12 @@
       "type": "string",
       "minLength": 1
     },
+    "roster_version": {
+      "description": "The roster version of the request. The plans were made on that version or a newer one.",
+      "type": "integer"
+    },
     "status": {
+      "description": "NO_LEGAL_PLAN: the rules allow no plan. TIMEOUT_NO_PLAN: none was found for lack of time or data, which says nothing about the rules.",
       "enum": [
         "OPTIMAL",
         "FEASIBLE",
@@ -32,6 +37,7 @@
       "type": "number"
     },
     "binding_rules": {
+      "description": "The rules that limited the plans. Without a plan, why: duty rule codes, or NO_DUTY_TODAY, NO_FORECAST, ROSTER_BEHIND.",
       "type": "array",
       "items": {
         "type": "string",
@@ -131,6 +137,7 @@
     "event_id",
     "occurred_at",
     "scenario_id",
+    "roster_version",
     "status",
     "options"
   ]

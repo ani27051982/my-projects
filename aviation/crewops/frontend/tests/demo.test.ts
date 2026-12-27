@@ -8,7 +8,8 @@ describe('demo data', () => {
     const [first] = await api.scenarios();
     const detail = await api.scenario(first!.scenario_id);
     expect(detail.options).toHaveLength(3);
-    expect(detail.options[1]!.crews_changed).toBe(3);
+    expect(detail.options[1]!.crews_changed).toBe(4);
+    expect(detail.options[1]!.changes[0]).toMatchObject({ type: 'RESERVE', crew_id: 'C-1043', other_crew_id: 'C-9001' });
     const result = await api.approve(first!.scenario_id, detail.options[0]!.option_id, 'abcdef123456');
     expect(result).toMatchObject({ outcome: 'APPLIED', roster_version: 419, decision_id: 'dec-abcdef12' });
     await expect(api.approve(first!.scenario_id, 'x', 'k')).rejects.toMatchObject({ status: 409 });
@@ -29,7 +30,7 @@ describe('demo data', () => {
   it('confirms and corrects NOTAMs and writes briefing versions', async () => {
     const api = new DemoApi();
     await api.confirmNotam('A0412/26');
-    await api.correctNotam('A0415/26', 'me', { capacity_reduction_pct: 20 });
+    await api.correctNotam('A0415/26', { capacity_reduction_pct: 20 });
     expect(await api.notamQueue()).toHaveLength(0);
     expect(api.queue[1]!.proposal?.capacity_reduction_pct).toBe(20);
     await expect(api.confirmNotam('nope')).rejects.toMatchObject({ status: 404 });

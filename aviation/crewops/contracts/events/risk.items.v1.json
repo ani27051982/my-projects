@@ -10,6 +10,7 @@
       "minLength": 1
     },
     "occurred_at": {
+      "description": "The time the run is for (the forecast's occurred_at), not when it was sent. In a replay it is simulated time. briefing-service picks the shift by it.",
       "type": "string",
       "format": "date-time"
     },

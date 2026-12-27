@@ -179,7 +179,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (outcome) (rate(crewops_events_total{topic=\"recovery.options.v1\"}[10m]))",
+          "expr": "sum by (outcome) (rate(crewops_events_total{topic=\"recovery.requested.v1\"}[10m]))",
           "legendFormat": "{{outcome}}"
         }
       ],
@@ -248,8 +248,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (service, name) (crewops_circuit_breaker_state)",
-          "legendFormat": "{{service}} {{name}}"
+          "expr": "max by (service, breaker) (crewops_circuit_breaker_state)",
+          "legendFormat": "{{service}} {{breaker}}"
         }
       ],
       "fieldConfig": {
@@ -345,7 +345,7 @@
       "gridPos": {
         "x": 12,
         "y": 33,
-        "w": 6,
+        "w": 12,
         "h": 8
       },
       "targets": [
@@ -358,35 +358,6 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s"
-        },
-        "overrides": []
-      },
-      "options": {}
-    },
-    {
-      "id": 15,
-      "type": "gauge",
-      "title": "p10 to p90 coverage (target 75 to 85%)",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 18,
-        "y": 33,
-        "w": 6,
-        "h": 8
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "max(crewops_value{name=\"forecast_coverage\"})",
-          "legendFormat": "coverage"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit"
         },
         "overrides": []
       },

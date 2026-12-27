@@ -1,5 +1,5 @@
 {{- /* Author: Animesh Kumar Dubey */ -}}
-{{- /* Nightly training: builds the dataset, trains, backtests and logs to MLflow. Promotion stays a person's call. */ -}}
+{{- /* Nightly training: builds the dataset, trains and logs to MLflow. Backtest, gate and register run in Airflow; promotion stays a person's call. */ -}}
 {{- if .Values.mlPipeline.enabled }}
 {{- $c := dict "root" . "component" "ml-pipeline" }}
 apiVersion: batch/v1

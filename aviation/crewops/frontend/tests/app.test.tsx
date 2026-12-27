@@ -63,6 +63,16 @@ describe('console in demo mode', () => {
     act(() => push({ type: 'something.else', data: {} }));
     await waitFor(() => expect(riskBoard.mock.calls.length).toBe(before.risks + 1));
     await waitFor(() => expect(scenarios.mock.calls.length).toBe(before.scenarios + 1));
+
+    // Events may have passed while the connection was away: everything loads again when it is back.
+    const gap = { risks: riskBoard.mock.calls.length, scenarios: scenarios.mock.calls.length };
+    act(() => state('reconnecting'));
+    act(() => state('live'));
+    await waitFor(() => expect(riskBoard.mock.calls.length).toBe(gap.risks + 1));
+    await waitFor(() => expect(scenarios.mock.calls.length).toBe(gap.scenarios + 1));
+    act(() => state('live'));
+    act(() => push({ type: 'refresh', data: null }));
+    await waitFor(() => expect(riskBoard.mock.calls.length).toBe(gap.risks + 2));
     unmount();
     expect(close).toHaveBeenCalled();
   });

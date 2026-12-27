@@ -24,8 +24,8 @@ class LegalityGuardFixturesTest {
     }
 
     @Test
-    void allFourteenFixturesArePresent() {
-        assertThat(fixtures()).hasSize(14);
+    void allFifteenFixturesArePresent() {
+        assertThat(fixtures()).hasSize(15);
     }
 
     @ParameterizedTest(name = "{0}")

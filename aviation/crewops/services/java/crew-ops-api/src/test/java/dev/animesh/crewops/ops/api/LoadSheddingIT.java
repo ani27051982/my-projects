@@ -41,12 +41,12 @@ class LoadSheddingIT extends IntegrationTestBase {
     void overloadedItShedsReadsAndWritesButNotDecisions() throws Exception {
         shedder.limits(0, 0);
         mvc.perform(get("/api/v1/risks").with(viewer()))
-                .andExpect(status().isServiceUnavailable())
+                .andExpect(status().isTooManyRequests())
                 .andExpect(header().string("Retry-After", "2"))
                 .andExpect(jsonPath("$.priority").value("LOW"));
         mvc.perform(post("/api/v1/scenarios").with(controller("ops-anna")).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"cluster_id\": \"c-shed\", \"crew_ids\": [\"C-1\"]}"))
-                .andExpect(status().isServiceUnavailable())
+                .andExpect(status().isTooManyRequests())
                 .andExpect(jsonPath("$.priority").value("NORMAL"));
         // The decision reaches the service (404: no such scenario), it is not shed.
         mvc.perform(post("/api/v1/scenarios/{id}/reject", "sc-missing").with(controller("ops-anna"))

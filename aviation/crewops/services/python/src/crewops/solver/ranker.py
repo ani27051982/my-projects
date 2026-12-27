@@ -3,8 +3,9 @@
 After each solve the plan is cut off with a no-good constraint and the model is solved again, so
 the plans differ. Every plan is re-verified crew by crew with RuleSet.check before it is returned;
 a plan that failed would be dropped and counted (none should, because the compiler only offers
-legal choices). Robustness is the share of Monte Carlo delay paths in which no crew in the plan
-breaks a rule or misses a connection.
+legal choices). A deadhead leg is stored with the pairing, so both of its pilots are verified with it.
+Robustness is the share of Monte Carlo delay paths in which no crew in the plan breaks a rule or misses a
+connection.
 """
 
 # Author: Animesh Kumar Dubey
@@ -66,14 +67,14 @@ class PlanRanker:
         self,
         compiled: Compiled,
         compiler: RuleCompiler,
-        scenario_id: str = "scenario",
+        option_prefix: str = "scenario",
         max_plans: int = 3,
         allow_cancel: bool = True,
         workers: int = 8,
     ) -> None:
         self.compiled = compiled
         self.compiler = compiler
-        self.scenario_id = scenario_id
+        self.option_prefix = option_prefix
         self.max_plans = max_plans
         self.model = RecoveryModel(compiled, allow_cancel=allow_cancel, workers=workers)
         self._keep = {
@@ -81,17 +82,23 @@ class PlanRanker:
         }
 
     # Verification --------------------------------------------------------------------------------
+    @staticmethod
+    def deadheads(sol: Solution) -> dict[str, str]:
+        """The deadhead leg each pairing gets in this plan."""
+        return {o.pairing_id: o.deadhead_leg for o in sol.options if o.deadhead_leg}
+
     def verify(self, sol: Solution) -> list[tuple[str, list[str]]]:
         c = self.compiled
         scope = set(c.pairings)
         chosen = {o.crew_id: o for o in sol.options}
+        deadheads = self.deadheads(sol)
         failures = []
         for crew in c.crews:
             o = chosen.get(crew)
             plans = []
             if o is not None:
                 plans = self.compiler.schedule_for(
-                    c.pairings[o.pairing_id], c.variant(o.pairing_id, o.variant), o.deadhead_leg
+                    c.pairings[o.pairing_id], c.variant(o.pairing_id, o.variant), deadheads.get(o.pairing_id)
                 )
             codes = self.compiler.check_schedule(crew, plans, scope)
             if codes:
@@ -134,7 +141,17 @@ class PlanRanker:
         return out
 
     def robustness(self, sol: Solution) -> float:
-        fails = [o.fail for o in sol.options if o.fail is not None]
+        deadheads = self.deadheads(sol)
+        fails = []
+        for o in sol.options:
+            fail = o.fail
+            shared = deadheads.get(o.pairing_id)
+            if fail is not None and shared is not None and o.deadhead_leg is None:  # scored without the leg
+                sp, variant = self.compiled.pairings[o.pairing_id], self.compiled.variant(o.pairing_id, o.variant)
+                plans = self.compiler.schedule_for(sp, variant, shared)
+                fail = self.compiler.risk(o.crew_id, o.pairing_id, plans, set(self.compiled.pairings))[1]
+            if fail is not None:
+                fails.append(fail)
         if not fails:
             return float(1.0 - max((o.breach_prob for o in sol.options), default=0.0))
         return float(1.0 - np.logical_or.reduce(np.stack(fails), axis=0).mean())
@@ -147,6 +164,16 @@ class PlanRanker:
         if keep is not None and keep.breach_prob > 0:
             return f", who has a {keep.breach_prob:.0%} chance of a breach or missed connection"
         return ""
+
+    def flyable(self, pairing_id: str) -> bool:
+        """Some variant of the pairing has a legal crew for every seat (perhaps a dearer one, or one that an earlier
+        plan used)."""
+        seats = set(self.compiled.pairings[pairing_id].original)
+        ranks: dict[str, set[str]] = {}
+        for o in self.compiled.options:
+            if o.pairing_id == pairing_id:
+                ranks.setdefault(o.variant, set()).add(o.rank)
+        return any(seats <= found for found in ranks.values())
 
     def binding(self, changes: list[dict[str, Any]]) -> list[str]:
         codes: set[str] = set()
@@ -190,10 +217,16 @@ class PlanRanker:
             sp = self.compiled.pairings[pid]
             crews = ", ".join(sorted(sp.original.values()))
             if pid in sol.cancelled:
-                today = [_flight(x) for x in sp.variants[0].today]
+                today = [_flight(x) for x in sp.remaining_today]
                 later = len(flights) - len(today)
-                tail = f", plus {later} legs on later days" if later else ""
-                parts.append(f"Cancel the rest of {pid} (today {', '.join(today)}{tail}); no legal crew could fly it.")
+                parts_of_it = [f"today {', '.join(today)}"] if today else []
+                parts_of_it += [f"{later} legs on later days"] if later else []
+                why = (
+                    "legal crews exist for it, but not in this plan"
+                    if self.flyable(pid)
+                    else ("no legal crew could fly it")
+                )
+                parts.append(f"Cancel the rest of {pid} ({', plus '.join(parts_of_it)}); {why}.")
             else:
                 what = "the last round trip" if len(flights) == 2 else "the last two round trips"
                 parts.append(f"Cancel {what} of {pid} ({', '.join(flights)}) so {crews} stay legal.")
@@ -244,7 +277,7 @@ class PlanRanker:
             robust = self.robustness(sol)
             plans.append(
                 Plan(
-                    f"{self.scenario_id}-opt{len(plans) + 1}",
+                    f"{self.option_prefix}-opt{len(plans) + 1}",
                     len(plans) + 1,
                     sol.objective,
                     robust,

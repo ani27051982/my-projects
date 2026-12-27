@@ -7,8 +7,6 @@ import java.time.ZoneId;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
 
-import dev.animesh.crewops.roster.service.RuleSetProvider;
-
 /**
  * Flyway-independent test data: a small network and roster written with plain SQL.
  *
@@ -26,11 +24,9 @@ public class RosterFixture {
     private static final ZoneId NY = ZoneId.of("America/New_York");
 
     private final JdbcClient jdbc;
-    private final RuleSetProvider rules;
 
-    public RosterFixture(JdbcClient jdbc, RuleSetProvider rules) {
+    public RosterFixture(JdbcClient jdbc) {
         this.jdbc = jdbc;
-        this.rules = rules;
     }
 
     public void reset() {
@@ -39,7 +35,6 @@ public class RosterFixture {
                          roster.applied_option, roster.outbox_event, roster.duty_rule_set,
                          network.flight_leg, network.airport CASCADE""").update();
         jdbc.sql("UPDATE roster.roster_state SET version = ? WHERE id = 1").param(VERSION).update();
-        rules.evict();
 
         airport("JFK", "America/New_York");
         airport("BOS", "America/New_York");

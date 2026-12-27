@@ -64,9 +64,36 @@ public class ScenarioRepository {
 
     public Optional<Scenario> findOpenByCluster(String clusterId) {
         return jdbc.sql("""
-                        SELECT * FROM ops.scenario WHERE cluster_id = ? AND status IN ('REQUESTED', 'OPTIONS_READY')
+                        SELECT * FROM ops.scenario
+                        WHERE cluster_id = ? AND status IN ('REQUESTED', 'OPTIONS_READY', 'APPLYING')
                         ORDER BY created_at DESC LIMIT 1""")
                 .param(clusterId).query(ScenarioRepository::scenario).optional();
+    }
+
+    /** True when the cluster was settled without a plan since then, for this roster and at least these crews. */
+    public boolean settledSince(String clusterId, long rosterVersion, List<String> crewIds, Instant since) {
+        return jdbc.sql("""
+                        SELECT count(*) FROM ops.scenario
+                        WHERE cluster_id = ? AND status IN ('REJECTED', 'NO_LEGAL_PLAN') AND version = ?
+                          AND crew_ids @> ?::text[] AND updated_at >= ?""")
+                .params(clusterId, rosterVersion, crewIds.toArray(String[]::new), Timestamp.from(since))
+                .query(Long.class).single() > 0;
+    }
+
+    /** Requests the solver never answered: REQUESTED to EXPIRED; returns their ids. */
+    public List<String> expireRequested(Instant deadlineBefore, Instant now) {
+        return jdbc.sql("""
+                        UPDATE ops.scenario SET status = 'EXPIRED', updated_at = ?
+                        WHERE status = 'REQUESTED' AND deadline < ? RETURNING scenario_id""")
+                .params(Timestamp.from(now), Timestamp.from(deadlineBefore)).query(String.class).list();
+    }
+
+    /** Approvals cut off halfway, e.g. by a restart: APPLYING back to OPTIONS_READY; returns their ids. */
+    public List<String> reopenApplying(Instant startedBefore, Instant now) {
+        return jdbc.sql("""
+                        UPDATE ops.scenario SET status = 'OPTIONS_READY', updated_at = ?
+                        WHERE status = 'APPLYING' AND updated_at < ? RETURNING scenario_id""")
+                .params(Timestamp.from(now), Timestamp.from(startedBefore)).query(String.class).list();
     }
 
     public List<Scenario> list(int limit) {
@@ -87,24 +114,35 @@ public class ScenarioRepository {
                 .params(rosterVersion, Timestamp.from(deadline), Timestamp.from(now), scenarioId).update();
     }
 
-    public void insertOption(String scenarioId, RecoveryOption o) {
+    /** The scenario's plans are these from now on; earlier ones go, or stay as superseded when a decision names them. */
+    public void replaceOptions(String scenarioId, List<RecoveryOption> options) {
+        jdbc.sql("""
+                        DELETE FROM ops.recovery_option o WHERE o.scenario_id = ?
+                          AND NOT EXISTS (SELECT 1 FROM ops.decision d WHERE d.option_id = o.option_id)""")
+                .param(scenarioId).update();
+        jdbc.sql("UPDATE ops.recovery_option SET superseded = TRUE WHERE scenario_id = ?").param(scenarioId).update();
+        options.forEach(o -> insertOption(scenarioId, o));
+    }
+
+    /** An id names one plan of one solve, so an id that is there already is the same plan delivered again. */
+    private void insertOption(String scenarioId, RecoveryOption o) {
         int crewsChanged = o.crewsChanged() != null ? o.crewsChanged() : 0;
         jdbc.sql("""
                         INSERT INTO ops.recovery_option (option_id, scenario_id, rank, cost, robustness, crews_changed,
                                                          changes, explanation)
-                        VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?) ON CONFLICT (option_id) DO NOTHING""")
+                        VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?) ON CONFLICT (option_id) DO UPDATE SET superseded = FALSE""")
                 .params(o.optionId(), scenarioId, o.rank(), o.cost(), o.robustness(), crewsChanged,
                         EventJson.write(o.changes()), o.explanation())
                 .update();
     }
 
     public List<OptionView> options(String scenarioId) {
-        return jdbc.sql("SELECT * FROM ops.recovery_option WHERE scenario_id = ? ORDER BY rank, option_id")
+        return jdbc.sql("SELECT * FROM ops.recovery_option WHERE scenario_id = ? AND NOT superseded ORDER BY rank, option_id")
                 .param(scenarioId).query(ScenarioRepository::option).list();
     }
 
     public Optional<OptionView> findOption(String optionId) {
-        return jdbc.sql("SELECT * FROM ops.recovery_option WHERE option_id = ?").param(optionId)
+        return jdbc.sql("SELECT * FROM ops.recovery_option WHERE option_id = ? AND NOT superseded").param(optionId)
                 .query(ScenarioRepository::option).optional();
     }
 

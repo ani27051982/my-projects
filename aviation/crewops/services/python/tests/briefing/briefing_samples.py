@@ -4,6 +4,7 @@
 from datetime import UTC, datetime
 
 RISK = {
+    "occurred_at": "2026-12-23T12:00:00+00:00",
     "run_id": "r1",
     "threshold": 0.3,
     "items": [
@@ -27,6 +28,8 @@ RISK = {
     ],
 }
 OPTIONS = {
+    "occurred_at": "2026-12-23T11:59:00+00:00",
+    "roster_version": 1,
     "scenario_id": "s1",
     "status": "OPTIMAL",
     "options": [
@@ -46,7 +49,7 @@ OPTIONS = {
             "crews_changed": 2,
             "changes": [
                 {"type": "SWAP", "crew_id": "CR0042", "other_crew_id": "CR0091", "pairing_id": "P-1001"},
-                {"type": "RESERVE", "crew_id": "R-17", "pairing_id": "P-1002"},
+                {"type": "RESERVE", "crew_id": "CR0077", "other_crew_id": "R-17", "pairing_id": "P-1002"},
                 {"type": "DEADHEAD", "crew_id": "CR0042", "leg_id": "B61234-BOS-20261223T2100"},
                 {"type": "DEADHEAD", "crew_id": "CR0091"},
             ],

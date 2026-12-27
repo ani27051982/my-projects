@@ -3,7 +3,10 @@ package dev.animesh.crewops.roster.service;
 
 import java.time.Clock;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.stream.Stream;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -25,6 +28,8 @@ import dev.animesh.crewops.roster.repo.RosterRepository;
  */
 @Service
 public class RosterService {
+
+    static final String EVENT_KEY = "roster";
 
     private record Outcome(ApplyResult result, List<String> crews) {
     }
@@ -96,14 +101,17 @@ public class RosterService {
         });
         plan.overlay().addedDeadheads().forEach((pairing, legs) -> legs.forEach(l -> repo.addPairingLeg(pairing, l, true)));
         plan.overlay().cancelled().forEach((pairing, legs) -> legs.forEach(l -> repo.cancelPairingLeg(pairing, l)));
+        Map<String, List<String>> pairingCrews = new TreeMap<>();
+        Stream.concat(plan.overlay().addedDeadheads().keySet().stream(), plan.overlay().cancelled().keySet().stream())
+                .forEach(pairing -> pairingCrews.put(pairing, repo.crewsOnPairing(pairing)));
         repo.setVersion(next);
         repo.insertAppliedOption(request.optionId(), next);
 
         RosterChanged event = new RosterChanged(EventJson.newEventId(), clock.instant(), request.optionId(),
                 blankToNull(request.scenarioId()), next, plan.crewIds(), request.changes(),
-                blankToNull(request.approvedBy()));
-        String key = plan.crewIds().isEmpty() ? request.optionId() : plan.crewIds().getFirst();
-        repo.insertOutbox(Topics.ROSTER_CHANGED, key, EventJson.write(event));
+                pairingCrews.isEmpty() ? null : pairingCrews, blankToNull(request.approvedBy()));
+        // One key for every change: consumers need them in roster_version order, so they share a partition.
+        repo.insertOutbox(Topics.ROSTER_CHANGED, EVENT_KEY, EventJson.write(event));
         return new Outcome(new ApplyResult.Applied(next), plan.crewIds());
     }
 

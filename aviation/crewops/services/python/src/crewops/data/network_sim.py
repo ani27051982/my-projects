@@ -410,9 +410,13 @@ def forecast_quantiles(
 
 
 def forecast_payload(
-    quantiles: pd.DataFrame, run_id: str, model_version: str = "sim-standin-1", baseline: bool = False
+    quantiles: pd.DataFrame,
+    run_id: str,
+    model_version: str = "sim-standin-1",
+    baseline: bool = False,
+    as_of: pd.Timestamp | datetime | None = None,
 ) -> dict:
-    """A delay.forecast.v1 payload (without event_id and occurred_at)."""
+    """A delay.forecast.v1 payload without event_id; `as_of`, when given, is the time it was made for (occurred_at)."""
     items = [
         {
             "leg_id": str(r.leg_id),
@@ -423,7 +427,8 @@ def forecast_payload(
         }
         for r in quantiles.itertuples(index=False)
     ]
-    return {"run_id": run_id, "model_version": model_version, "baseline": baseline, "forecasts": items}
+    out = {"run_id": run_id, "model_version": model_version, "baseline": baseline, "forecasts": items}
+    return out if as_of is None else {**out, "occurred_at": as_of.isoformat()}
 
 
 @dataclass

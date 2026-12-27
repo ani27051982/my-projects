@@ -1,6 +1,11 @@
 // Author: Animesh Kumar Dubey
 package dev.animesh.crewops.ops.support;
 
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -35,6 +40,7 @@ public abstract class IntegrationTestBase {
 
     static {
         POSTGRES.start();
+        ruleSetTable(POSTGRES);
         KAFKA.start();
         REDIS.start();
     }
@@ -59,12 +65,30 @@ public abstract class IntegrationTestBase {
 
     @BeforeEach
     void resetState() {
-        jdbc.sql("TRUNCATE ops.decision, ops.recovery_option, ops.scenario, ops.audit_event, ops.change_request")
+        jdbc.sql("TRUNCATE ops.decision, ops.recovery_option, ops.scenario, ops.audit_event, ops.change_request,"
+                + " ops.outbox_event")
                 .update();
+        jdbc.sql("""
+                INSERT INTO roster.duty_rule_set (rule_set_id, version, body) VALUES ('faa-part117-simplified', 2, '{}')
+                ON CONFLICT DO NOTHING""").update();
         redis.getConnectionFactory().getConnection().serverCommands().flushAll();
         roster.reset();
         mlflow.calls.clear();
         mlflow.fail = false;
+        mlflow.refuse = false;
+    }
+
+    /** roster-service owns this table (contracts/database.sql); crew-ops-api only reads it. */
+    public static void ruleSetTable(PostgreSQLContainer postgres) {
+        try (Connection c = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(),
+                postgres.getPassword()); Statement s = c.createStatement()) {
+            s.execute("""
+                    CREATE SCHEMA roster;
+                    CREATE TABLE roster.duty_rule_set (rule_set_id TEXT NOT NULL, version INTEGER NOT NULL,
+                      body JSONB NOT NULL, active BOOLEAN NOT NULL DEFAULT FALSE, PRIMARY KEY (rule_set_id, version))""");
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     protected long count(String sql, Object... params) {

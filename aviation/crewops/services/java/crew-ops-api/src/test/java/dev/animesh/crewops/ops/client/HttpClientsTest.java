@@ -7,6 +7,7 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withResourceNotFound;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withServerError;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
@@ -24,6 +25,7 @@ import dev.animesh.crewops.common.events.Change;
 import dev.animesh.crewops.ops.client.RosterGateway.ApplyCommand;
 import dev.animesh.crewops.ops.client.RosterGateway.ApplyResponse;
 import dev.animesh.crewops.ops.domain.RosterViolation;
+import dev.animesh.crewops.ops.domain.UnprocessableException;
 import dev.animesh.crewops.ops.domain.UpstreamException;
 
 class HttpClientsTest {
@@ -81,6 +83,16 @@ class HttpClientsTest {
     }
 
     @Test
+    void aBadRequestFromTheRosterIsAPlanThatNoLongerFits() {
+        expectApply(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body("{\"title\": \"Bad Request\", \"status\": 400, \"detail\": \"unknown crew C-041\"}"));
+        assertThat(roster().apply(COMMAND)).isEqualTo(new ApplyResponse.InvalidPlan("unknown crew C-041"));
+        server.reset();
+        expectApply(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON).body("{}"));
+        assertThat(roster().apply(COMMAND)).isEqualTo(new ApplyResponse.InvalidPlan("roster-service cannot apply this plan"));
+    }
+
+    @Test
     void otherApplyAnswersAreUpstreamErrors() {
         expectApply(withServerError());
         assertThatThrownBy(() -> roster().apply(COMMAND)).isInstanceOf(UpstreamException.class).hasMessageContaining("500");
@@ -110,5 +122,10 @@ class HttpClientsTest {
         server.expect(requestTo("http://mlflow/api/2.0/mlflow/registered-models/alias")).andRespond(withServerError());
         assertThatThrownBy(() -> new RestMlflowClient(builder, "http://mlflow").setAlias("m", "champion", "1"))
                 .isInstanceOf(UpstreamException.class);
+
+        server.reset();
+        server.expect(requestTo("http://mlflow/api/2.0/mlflow/registered-models/alias")).andRespond(withResourceNotFound());
+        assertThatThrownBy(() -> new RestMlflowClient(builder, "http://mlflow").setAlias("m", "champion", "1"))
+                .isInstanceOf(UnprocessableException.class).hasMessageContaining("no version 1 of m");
     }
 }

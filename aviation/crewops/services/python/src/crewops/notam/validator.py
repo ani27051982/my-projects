@@ -1,6 +1,7 @@
 """Checks a parser's answer against the schema and against the raw NOTAM text.
 
-Anything that fails a check, or whose confidence is under CONFIDENCE_MIN, goes to a person.
+Anything that fails a check, or whose confidence is under CONFIDENCE_MIN, goes to a person. So does a NOTAM with
+daily hours (item D), because the parsed event holds one closure from start to end.
 """
 
 # Author: Animesh Kumar Dubey
@@ -35,6 +36,34 @@ def runway_ends_in(text: str) -> set[str]:
     return ends
 
 
+def daily_hours(text: str) -> bool:
+    """True when the NOTAM has an item D (it applies only at certain hours between items B and C)."""
+    head = re.split(r"(?:^|\s)E\)", text.upper(), maxsplit=1)[0]
+    return re.search(r"(?:^|\s)D\)\s*\S", head) is not None
+
+
+def reading_issues(p: ParsedNotam, text: str) -> list[str]:
+    """Where a machine's reading differs from the keywords of the text or from the planning table."""
+    body = standin.body_of(text)
+    issues = []
+    kind = standin.classify(body)
+    if p.type.value != kind:
+        issues.append(f"type {p.type.value}, but the text reads as {kind}")
+    effect, percent = standin.POLICY[p.type.value]
+    if (p.capacity_effect.value, p.capacity_reduction_pct) != (effect, percent):
+        issues.append(f"capacity {p.capacity_effect.value} {p.capacity_reduction_pct}% is not {effect} {percent}%")
+    if p.type in NEEDS_RUNWAY and p.runway is not None:
+        named = standin.closed_runways(body) if p.type == NotamType.RWY_CLOSED else standin.ils_ends(body)
+        if named != {standin.norm_runway(p.runway)}:
+            word = "closed runway" if p.type == NotamType.RWY_CLOSED else "ILS runway"
+            issues.append(f"runway {p.runway} is not the one {word} of the text ({', '.join(sorted(named)) or 'none'})")
+    if p.end_estimated != standin.estimated_end(text):
+        issues.append("end_estimated does not match EST in item C")
+    if daily_hours(text):
+        issues.append("daily_hours: item D limits the hours of each day, but the event would close whole days")
+    return issues
+
+
 @dataclass
 class ValidationResult:
     parsed: ParsedNotam | None
@@ -59,7 +88,8 @@ class NotamValidator:
             problems = "; ".join(f"{'.'.join(map(str, e['loc'])) or 'body'}: {e['msg']}" for e in exc.errors())
             return ValidationResult(None, [f"schema: {problems}"])
 
-    def validate(self, raw: dict[str, Any] | ParsedNotam, text: str, check_confidence: bool = True) -> ValidationResult:
+    def validate(self, raw: dict[str, Any] | ParsedNotam, text: str, machine: bool = True) -> ValidationResult:
+        """`machine=False` is a person's correction: their judgement stands, only the facts are checked."""
         result = self.schema(raw)
         if result.parsed is None:
             return result
@@ -101,6 +131,8 @@ class NotamValidator:
 
         if p.type == NotamType.AD_CLOSED and p.capacity_effect != CapacityEffect.CLOSED:
             issues.append("an aerodrome closure must have capacity_effect CLOSED")
-        if check_confidence and p.confidence < self.confidence_min:
-            issues.append(f"confidence {p.confidence:.2f} is under {self.confidence_min:.2f}")
+        if machine:
+            issues.extend(reading_issues(p, text))
+            if p.confidence < self.confidence_min:
+                issues.append(f"confidence {p.confidence:.2f} is under {self.confidence_min:.2f}")
         return result

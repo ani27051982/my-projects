@@ -9,13 +9,14 @@
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from pymongo.errors import ConnectionFailure
 
+from crewops.common.auth import caller
 from crewops.common.bus import Bus
 from crewops.common.config import Settings
 from crewops.common.consumers import (
@@ -46,12 +47,24 @@ class ParseRequest(BaseModel):
 
 
 class ConfirmRequest(BaseModel):
-    reviewer: str = Field(min_length=1)
+    """`reviewer` counts only while the token check is off; otherwise the reviewer is the signed-in person."""
+
+    reviewer: str | None = Field(default=None, min_length=1)
 
 
-class CorrectRequest(BaseModel):
-    reviewer: str = Field(min_length=1)
+class CorrectRequest(ConfirmRequest):
     fields: dict[str, Any]
+
+
+class ConfirmById(ConfirmRequest):
+    notam_id: str = Field(min_length=1)
+
+
+class CorrectById(CorrectRequest):
+    notam_id: str = Field(min_length=1)
+
+
+IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key")]
 
 
 def create_app(
@@ -107,36 +120,48 @@ def create_app(
             raise HTTPException(404, f"NOTAM {notam_id} not found")
         return doc
 
-    def _review(action: str, notam_id: str, call: Any) -> dict[str, Any]:
-        try:
-            return call().to_dict()
-        except ReviewError as exc:
-            code = 404 if "not in the review queue" in str(exc) else 409 if "already" in str(exc) else 422
-            raise HTTPException(code, {"error": str(exc), "issues": exc.issues, "action": action}) from exc
+    def _review(request: Request, key: str | None, notam_id: str, body: ConfirmRequest) -> JSONResponse:
+        """Confirm, or correct when the body holds `fields`; the same key covers both addresses of an action."""
+        reviewer = caller(request) or body.reviewer
+        if reviewer is None:
+            raise HTTPException(422, "reviewer is needed while the token check is off")
+        action = "correct" if isinstance(body, CorrectRequest) else "confirm"
+
+        def run() -> dict[str, Any]:
+            try:
+                if isinstance(body, CorrectRequest):
+                    return service.correct(notam_id, reviewer, body.fields).to_dict()
+                return service.confirm(notam_id, reviewer).to_dict()
+            except ReviewError as exc:
+                code = 404 if "not in the review queue" in str(exc) else 409 if "already" in str(exc) else 422
+                raise HTTPException(code, {"error": str(exc), "issues": exc.issues, "action": action}) from exc
+
+        same = {"action": action, "notam_id": notam_id, "reviewer": reviewer}
+        if isinstance(body, CorrectRequest):
+            same["fields"] = body.fields
+        return respond(idempotency, key, same, run)
+
+    # The id holds a slash ("A1234/26"), which the gateway refuses in a path. These two take it in the body and
+    # stand before the {notam_id:path} routes, which would read "review" as an id.
+    @app.post("/notams/review/confirm")
+    def confirm_by_id(request: Request, body: ConfirmById, idempotency_key: IdempotencyKey = None) -> JSONResponse:
+        return _review(request, idempotency_key, body.notam_id, body)
+
+    @app.post("/notams/review/correct")
+    def correct_by_id(request: Request, body: CorrectById, idempotency_key: IdempotencyKey = None) -> JSONResponse:
+        return _review(request, idempotency_key, body.notam_id, body)
 
     @app.post("/notams/{notam_id:path}/confirm")
     def confirm(
-        notam_id: str, body: ConfirmRequest, idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")
+        request: Request, notam_id: str, body: ConfirmRequest, idempotency_key: IdempotencyKey = None
     ) -> JSONResponse:
-        request = {"action": "confirm", "notam_id": notam_id, **body.model_dump()}
-        return respond(
-            idempotency,
-            idempotency_key,
-            request,
-            lambda: _review("confirm", notam_id, lambda: service.confirm(notam_id, body.reviewer)),
-        )
+        return _review(request, idempotency_key, notam_id, body)
 
     @app.post("/notams/{notam_id:path}/correct")
     def correct(
-        notam_id: str, body: CorrectRequest, idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")
+        request: Request, notam_id: str, body: CorrectRequest, idempotency_key: IdempotencyKey = None
     ) -> JSONResponse:
-        request = {"action": "correct", "notam_id": notam_id, **body.model_dump()}
-        return respond(
-            idempotency,
-            idempotency_key,
-            request,
-            lambda: _review("correct", notam_id, lambda: service.correct(notam_id, body.reviewer, body.fields)),
-        )
+        return _review(request, idempotency_key, notam_id, body)
 
     return app
 

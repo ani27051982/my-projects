@@ -2,18 +2,21 @@
 """graph-builder service: keeps live leg and weather state from the bus and, every SNAPSHOT_EVERY, writes a
 graph snapshot to the lake and announces it on network.snapshot.v1.
 
-- In: flight.status.v1 and wx.observation.v1 (Kafka consumer group `graph-builder` when KAFKA_BOOTSTRAP is set;
-  for local runs the state is seeded from the simulated airline in crewops.data.network_sim, and events can be
-  posted over HTTP).
+- In: flight.status.v1 and wx.observation.v1. With KAFKA_BOOTSTRAP set they are read from the start of the topics in
+  a consumer group of this process's own, without commits: the state lives in memory, so a restarted service reads
+  it back from Kafka (7 days are kept). Legs and weather older than two days are dropped at each snapshot. For
+  local runs the state is seeded from the simulated airline in crewops.data.network_sim, and events can be posted
+  over HTTP.
 - Clock: with the simulated seed, a clock that starts on the simulated day; otherwise event time, the newest
   occurred_at seen on the feed (wall-clock time until the first event), so a replayed day is snapshotted at its
   own time and a live feed at about now.
 - Out: <LAKE_URI>/snapshots/<run_id>/{legs.parquet, graph.pt}, then network.snapshot.v1. The event is built only
   after both files are written (write_snapshot), so a consumer never sees half a snapshot.
 - A failed cycle is logged and counted; the next cycle carries on. Overlapping cycles are skipped, not queued.
-- Features are leak-free at the snapshot time: actual times later than as_of are blanked (LegState.known_at).
-  With ENCODER_PATH (an encoder JSON saved with a model bundle) the graph uses the training statistics;
-  without it the encoder is fitted on the snapshot itself and the forecaster re-encodes from legs.parquet.
+- Features are leak-free at the snapshot time: actual times later than as_of are blanked (LegState.known_at), and a
+  leg whose horizon is still ahead is seen from as_of. The forecaster encodes the leg features again with its
+  model's own statistics, and scales the airport-hour sequences, which the graph file holds as raw values.
+  ENCODER_PATH (an encoder JSON saved with a model bundle) replaces the statistics fitted on the snapshot itself.
 
     SNAPSHOT_EVERY=15m (30s, 5m, seconds; 0 = off)  HORIZON_HOURS=6  LAKE_URI  ENCODER_PATH
     SIM_SEED=7  SIM_SEED_STATE=1 (default when KAFKA_BOOTSTRAP is unset)
@@ -28,6 +31,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
@@ -43,8 +47,8 @@ from crewops.common.config import parse_duration
 from crewops.common.consumers import (
     ConsumeFn,
     ConsumerRunner,
+    broadcast_group,
     consumer_lifespan,
-    group_id,
     kafka_consumers,
     runners_ready,
 )
@@ -53,12 +57,13 @@ from crewops.common.telemetry import Metrics
 from crewops.common.web import base_app
 from crewops.graph.features import HORIZONS, FeatureEncoder
 from crewops.graph.snapshot import SnapshotBuilder, write_snapshot
-from crewops.graph.state import LegState
+from crewops.graph.state import LegState, as_utc
 
 log = logging.getLogger(__name__)
 TOPIC = "network.snapshot.v1"
 IN_TOPICS = ("flight.status.v1", "wx.observation.v1")
 SEQ_LEN = 6
+KEEP = pd.Timedelta(days=2)  # older legs and weather no longer matter to a six-hour forecast
 
 
 @cache
@@ -71,11 +76,6 @@ def _icao_to_iata() -> dict[str, str]:
 def station_code(station: str) -> str:
     """Leg rows use IATA codes; METAR stations are ICAO. Map KATL -> ATL so weather joins the legs."""
     return _icao_to_iata().get(station, station) if len(station) == 4 else station
-
-
-def _utc(value: datetime | str | pd.Timestamp) -> pd.Timestamp:
-    stamp = pd.Timestamp(value)
-    return stamp.tz_localize("UTC") if stamp.tzinfo is None else stamp.tz_convert("UTC")
 
 
 class GraphBuilder:
@@ -115,7 +115,7 @@ class GraphBuilder:
             self.state.handle(topic, event)
             stamp = event.get("occurred_at")
             if stamp:
-                at = _utc(stamp)
+                at = as_utc(stamp)
                 if self.event_time is None or at > self.event_time:
                     self.event_time = at
         self.metrics.count(topic, "applied")
@@ -138,6 +138,7 @@ class GraphBuilder:
     # Snapshot -------------------------------------------------------------------------------------------
     def _inputs(self, as_of: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
         with self._lock:
+            self.state.prune(min(as_of, as_utc(self.clock())) - KEEP)
             legs, weather = self.state.known_at(as_of)
         end = as_of + pd.Timedelta(hours=self.horizon_hours)
         targets = legs.loc[(legs["sched_dep"] > as_of) & (legs["sched_dep"] <= end), "leg_id"].astype(str).tolist()
@@ -149,7 +150,7 @@ class GraphBuilder:
             self._skip("a snapshot is already being built")
             return None
         try:
-            return self._build(_utc(as_of if as_of is not None else self.clock()))
+            return self._build(as_utc(as_of if as_of is not None else self.clock()))
         finally:
             self._building.release()
 
@@ -166,13 +167,14 @@ class GraphBuilder:
             self._skip(f"no legs depart within {self.horizon_hours:g}h of {as_of.isoformat()}")
             return None
         encoder = self.encoder or FeatureEncoder()
-        frame = encoder.leg_features(legs, weather, HORIZONS, targets)
+        frame = encoder.leg_features(legs, weather, HORIZONS, targets, as_of)
         table = encoder.airport_hours(
             legs, weather, float(frame["t_min"].min()) - 60 * (self.seq_len + 1), float(frame["t_min"].max())
         )
         if self.encoder is None:
-            encoder.fit(frame, table)
-        graph = SnapshotBuilder(encoder, seq_len=self.seq_len).build(frame, table)
+            encoder.fit(frame)
+        # The airport-hour sequences stay raw: only the forecaster knows the statistics its model was trained with.
+        graph = SnapshotBuilder(replace(encoder, ah_mean=[], ah_std=[]), seq_len=self.seq_len).build(frame, table)
         run_id = f"snap-{as_of:%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:6]}"
         event = write_snapshot(graph, frame, self.lake_dir, run_id, as_of.to_pydatetime())
         published = self.bus.publish(TOPIC, run_id, event)
@@ -358,7 +360,7 @@ def build_consumers(
 ) -> list[ConsumerRunner]:
     return kafka_consumers(
         "graph-builder",
-        [("feed", group_id("graph-builder", env), list(IN_TOPICS), builder.handle, {})],
+        [("feed", broadcast_group("graph-builder"), list(IN_TOPICS), builder.handle, {"commit": False})],
         builder.metrics,
         env,
         consume,

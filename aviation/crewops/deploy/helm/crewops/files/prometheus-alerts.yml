@@ -13,7 +13,7 @@ groups:
           summary: "{{ $labels.service }} is not answering its metrics endpoint"
           runbook: docs/runbook.md#alerts
       - alert: CircuitBreakerOpen
-        expr: (max by (service, name) (resilience4j_circuitbreaker_state{state="open"}) == 1) or (max by (service, name) (crewops_circuit_breaker_state) == 1)
+        expr: (max by (service, name) (resilience4j_circuitbreaker_state{state="open"}) == 1) or (max by (service, name) (label_replace(crewops_circuit_breaker_state, "name", "$1", "breaker", "(.*)")) == 1)
         for: 1m
         labels: {severity: warn}
         annotations:
@@ -60,8 +60,9 @@ groups:
           summary: "Recovery solves take more than 60 s at p95"
           runbook: docs/runbook.md#alerts
       - alert: DeadLettersGrowing
+        # One lost message is enough: the count shows for 15 minutes after it, so a longer "for" could never pass.
         expr: sum by (topic) (increase(crewops_events_total{outcome="dlq"}[15m])) > 0
-        for: 15m
+        for: 1m
         labels: {severity: warn}
         annotations:
           summary: "Messages on {{ $labels.topic }} are going to the dead-letter topic"
@@ -86,12 +87,12 @@ groups:
         annotations:
           summary: "More than 30% of NOTAMs go to people for review: the LLM is down, slow or unsure"
           runbook: docs/runbook.md#llm-review-rate-high
-      - alert: ForecastCoverageOutOfBand
-        expr: (crewops_value{name="forecast_coverage"} < 0.70) or (crewops_value{name="forecast_coverage"} > 0.90)
-        for: 1d
+      - alert: RateLimitFailOpen
+        expr: sum(increase(crewops_gateway_ratelimit_failopen_total[5m])) > 0
+        for: 1m
         labels: {severity: warn}
         annotations:
-          summary: "p10 to p90 coverage left the 70 to 90% band; consider rolling back the champion"
+          summary: "The gateway cannot reach Redis and lets requests through without the caller limits"
           runbook: docs/runbook.md#alerts
 
   - name: observability

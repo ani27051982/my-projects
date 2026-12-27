@@ -7,7 +7,12 @@ from the roster as it now is (otherwise a second plan for the same crews would n
 
 Each replica reads roster.changed.v1 in a consumer group of its own from the start of the topic, so a restarted
 replica replays every approved change onto the freshly built world. Changes are applied under the engine's lock
-(risk runs and solves take the same lock), once per option id.
+(risk runs and solves take the same lock), once per option id and in the order of their roster version: a change
+that arrives after a later one makes the world be built again from the first roster. A change that names a seat
+its crew does not hold yet, while an earlier version is still missing, waits for that version. A change that does
+not fit is left out, and the others stay.
+
+The solver asks `wait_for` before it plans, so a plan is never made on an older roster than the request names.
 """
 
 # Author: Animesh Kumar Dubey
@@ -15,6 +20,9 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
+from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 from crewops.common import contracts
@@ -22,6 +30,7 @@ from crewops.data.crews import CrewWorld
 
 log = logging.getLogger(__name__)
 TOPIC = "roster.changed.v1"
+FIRST_CHANGE = 2  # `crewops roster seed` starts the roster at version 1, and every approval adds one
 
 
 def engine_lock(engine: Any) -> threading.RLock:
@@ -79,36 +88,108 @@ def apply_change(world: CrewWorld, change: dict[str, Any]) -> set[str]:
     raise ValueError(f"unknown roster change type {kind!r}")
 
 
+@dataclass
+class _Roster:
+    """A copy of the parts of the world that roster changes touch."""
+
+    rosters: dict[str, list[str]]
+    pairings: dict[str, tuple[list[tuple[str, ...]], list[date], frozenset[str]]]
+
+    @classmethod
+    def of(cls, world: CrewWorld) -> _Roster:
+        return cls(
+            {crew: list(held) for crew, held in world.rosters.items()},
+            {pid: (list(p.duties), list(p.dates), p.deadhead) for pid, p in world.pairings.items()},
+        )
+
+    def restore(self, world: CrewWorld) -> None:
+        world.rosters.clear()
+        world.rosters.update({crew: list(held) for crew, held in self.rosters.items()})
+        for pid, (duties, dates, deadhead) in self.pairings.items():
+            pairing = world.pairings[pid]
+            pairing.duties, pairing.dates, pairing.deadhead = list(duties), list(dates), deadhead
+
+
 class RosterSync:
-    """roster.changed.v1 handler for an engine's world: applies each option's changes once, then drops the
-    engine's cached duty specs so the next run sees the new roster."""
+    """roster.changed.v1 handler for an engine's world: applies each option's changes once, in version order, then
+    drops the engine's cached duty specs so the next run sees the new roster."""
 
     def __init__(self, engine: Any) -> None:
         self.engine = engine
         self.lock = engine_lock(engine)
-        self.applied: set[str] = set()
+        self._first = _Roster.of(engine.world)
+        self._events: list[dict[str, Any]] = []  # every change seen, by roster version
+        self.applied: dict[str, set[str]] = {}  # option id -> the crews it touched
         self.roster_version: int | None = None
 
     def handle(self, topic: str, event: dict[str, Any]) -> set[str]:
+        """The crews the change touched; empty for a repeat and for a change that waits for an earlier one."""
         contracts.validate(TOPIC, event)
-        option = str(event["option_id"])
+        option, version = str(event["option_id"]), int(event["roster_version"])
         with self.lock:
-            if option in self.applied:
+            if any(str(e["option_id"]) == option for e in self._events):
                 return set()
-            touched: set[str] = set()
-            try:
-                for change in event.get("changes") or []:
-                    touched |= apply_change(self.engine.world, change)
-            finally:  # even a partly applied option changed the world: rebuild the specs
-                specs = getattr(self.engine, "_specs", None)
-                if isinstance(specs, dict):
-                    specs.clear()
-            self.applied.add(option)
-            self.roster_version = int(event["roster_version"])
+            late = bool(self._events) and version < int(self._events[-1]["roster_version"])
+            self._events.append(event)
+            self._events.sort(key=lambda e: int(e["roster_version"]))
+            todo = [event]
+            if late or self._waiting(but=option):
+                self._first.restore(self.engine.world)
+                self.applied.clear()
+                todo = list(self._events)
+            misfits: list[Exception] = []
+            for change in todo:
+                try:
+                    self._apply(change)
+                except (ValueError, KeyError) as exc:
+                    misfits.append(exc)
+            specs = getattr(self.engine, "_specs", None)
+            if isinstance(specs, dict):
+                specs.clear()
+            versions = [int(e["roster_version"]) for e in self._events if str(e["option_id"]) in self.applied]
+            self.roster_version = max([*versions, self.roster_version or 0]) or None
+            if misfits:
+                raise misfits[0]
+        touched = self.applied.get(option, set())
         log.info(
             "roster version %s applied to the world: option %s, crews %s", self.roster_version, option, sorted(touched)
         )
         return touched
 
+    def wait_for(self, version: int, timeout_s: float) -> bool:
+        """True once the world holds this roster version or a later one; False when it does not in that time. Do not
+        hold the engine's lock meanwhile: the change needs it."""
+        deadline = time.monotonic() + timeout_s
+        while (self.roster_version or FIRST_CHANGE - 1) < version:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
+        return True
+
+    def _waiting(self, but: str = "") -> list[str]:
+        ids = [str(e["option_id"]) for e in self._events]
+        return [o for o in ids if o not in self.applied and o != but]
+
+    def _apply(self, event: dict[str, Any]) -> None:
+        """All of one option's changes or none. A change that does not fit raises when every earlier version is
+        known, and waits otherwise."""
+        option, version = str(event["option_id"]), int(event["roster_version"])
+        before = _Roster.of(self.engine.world)
+        touched: set[str] = set()
+        try:
+            for change in event.get("changes") or []:
+                touched |= apply_change(self.engine.world, change)
+        except (ValueError, KeyError) as exc:
+            before.restore(self.engine.world)
+            known = {int(e["roster_version"]) for e in self._events}
+            if all(v in known for v in range(FIRST_CHANGE, version)):
+                self._events.remove(event)
+                raise
+            log.warning("roster version %d (option %s) waits for an earlier change: %s", version, option, exc)
+            return
+        self.applied[option] = touched
+
     def status(self) -> dict[str, Any]:
-        return {"roster_version": self.roster_version, "options_applied": len(self.applied)}
+        out: dict[str, Any] = {"roster_version": self.roster_version, "options_applied": len(self.applied)}
+        waiting = self._waiting()
+        return {**out, "waiting": len(waiting)} if waiting else out

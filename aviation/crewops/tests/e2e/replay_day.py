@@ -246,7 +246,7 @@ def start_replay(report: Report) -> bool:
         "storm_hub": os.environ.get("STORM_HUB", "ORD"),
     }
     if REPLAY_URL:
-        status, answer = Http(REPLAY_URL).call("POST", REPLAY_URL, body=body)
+        status, answer = Http(REPLAY_URL).call("POST", REPLAY_URL, token=Token("scheduler-1"), body=body)
         ok, detail = status == 200, f"{status} {str(answer)[:160]}"
     else:
         result = compose("--profile", "replay", "run", "--rm", "replay-day", check=False)

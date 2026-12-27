@@ -127,7 +127,7 @@ CREATE TABLE ops.scenario (
   cluster_id   TEXT NOT NULL,
   risk_ids     TEXT[] NOT NULL,
   crew_ids     TEXT[] NOT NULL,
-  status       TEXT NOT NULL,   -- REQUESTED | OPTIONS_READY | NO_LEGAL_PLAN | APPLIED | REJECTED
+  status       TEXT NOT NULL,   -- REQUESTED | OPTIONS_READY | APPLYING | NO_LEGAL_PLAN | EXPIRED | APPLIED | REJECTED
   deadline     TIMESTAMPTZ NOT NULL,
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -141,7 +141,8 @@ CREATE TABLE ops.recovery_option (
   robustness    DOUBLE PRECISION NOT NULL,
   crews_changed INTEGER NOT NULL DEFAULT 0,
   changes       JSONB NOT NULL,
-  explanation   TEXT
+  explanation   TEXT,
+  superseded    BOOLEAN NOT NULL DEFAULT FALSE   -- replaced by newer plans; kept because a decision names it
 );
 CREATE TABLE ops.decision (
   decision_id     TEXT PRIMARY KEY,
@@ -150,7 +151,7 @@ CREATE TABLE ops.decision (
   decided_by      TEXT NOT NULL,
   decided_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   idempotency_key TEXT NOT NULL UNIQUE,
-  outcome         TEXT NOT NULL,  -- APPLIED | REJECTED_GUARD | REJECTED_VERSION | REJECTED
+  outcome         TEXT NOT NULL,  -- APPLIED | REJECTED_GUARD | REJECTED_VERSION | INVALID_PLAN | REJECTED
   detail          JSONB,
   reason          TEXT,           -- the controller's reason for REJECTED
   CONSTRAINT decision_option_or_reason
@@ -169,7 +170,8 @@ CREATE TABLE ops.audit_event (
   hash      TEXT NOT NULL
 );
 -- Transactional outbox of crew-ops-api (Flyway V2): recovery.requested.v1 and rules.changed.v1 are written
--- in the same transaction as the scenario or approval and published by OpsOutboxRelay.
+-- in the same transaction as the scenario or approval and published by OpsOutboxRelay. Rows with the topic
+-- mlflow.champion are approved model promotions; ModelPromotionRelay moves the alias in MLflow for them.
 CREATE TABLE ops.outbox_event (
   id         BIGSERIAL PRIMARY KEY,
   topic      TEXT NOT NULL,
@@ -185,6 +187,6 @@ CREATE TABLE ops.change_request (
   subject      TEXT NOT NULL,    -- rule_set_id:version or model:version
   requested_by TEXT NOT NULL,
   approved_by  TEXT,
-  status       TEXT NOT NULL,    -- PENDING | APPROVED
+  status       TEXT NOT NULL,    -- PENDING | APPROVED | FAILED (MLflow refused the promotion)
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );

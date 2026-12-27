@@ -11,7 +11,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -20,12 +26,16 @@ import dev.animesh.crewops.common.events.EventJson;
 import dev.animesh.crewops.common.events.RulesChanged;
 import dev.animesh.crewops.common.events.Topics;
 import dev.animesh.crewops.common.testing.ContractFiles;
+import dev.animesh.crewops.roster.repo.RosterRepository;
 import dev.animesh.crewops.roster.support.IntegrationTestBase;
 
 class RulesChangedIT extends IntegrationTestBase {
 
     @Autowired
     RuleSetProvider rules;
+
+    @Autowired
+    RosterRepository repo;
 
     @Autowired
     KafkaTemplate<String, String> kafka;
@@ -42,7 +52,7 @@ class RulesChangedIT extends IntegrationTestBase {
     }
 
     @Test
-    void rulesChangedActivatesTheStoredVersionAndEvictsTheCache() throws Exception {
+    void rulesChangedActivatesTheStoredVersion() throws Exception {
         fixture.ruleSet(ruleSet(1, 10), true);
         fixture.ruleSet(ruleSet(2, 20), false);
         assertThat(rules.guard().rules().version()).isEqualTo(1);
@@ -59,6 +69,42 @@ class RulesChangedIT extends IntegrationTestBase {
         mvc.perform(check(body("r-1", 100, reserve("P2", "C2", "R2"))))
                 .andExpect(status().isUnprocessableContent())
                 .andExpect(jsonPath("$.violations[0].code").value("MIN_REST"));
+    }
+
+    /** Two pods share one database, but only one of them gets the event. */
+    @Test
+    void everyReplicaFollowsTheActiveVersion() {
+        fixture.ruleSet(ruleSet(1, 10), true);
+        fixture.ruleSet(ruleSet(2, 20), false);
+        RuleSetProvider otherPod = new RuleSetProvider(repo);
+        assertThat(otherPod.guard().rules().version()).isEqualTo(1);
+
+        rules.activate("faa-part117-simplified", 2);
+
+        assertThat(rules.guard().rules().version()).isEqualTo(2);
+        assertThat(otherPod.guard().rules().version()).isEqualTo(2);
+        assertThat(otherPod.guard()).as("compiled once per version").isSameAs(otherPod.guard());
+    }
+
+    @Test
+    void anUnreadableEventGoesToTheDeadLetterTopicWithItsError() throws Exception {
+        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(Map.of(
+                ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, KAFKA.getBootstrapServers(),
+                ConsumerConfig.GROUP_ID_CONFIG, "test-dlq", ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest"),
+                new StringDeserializer(), new StringDeserializer())) {
+            consumer.subscribe(List.of(Topics.RULES_CHANGED + ".dlq"));
+            kafka.send(Topics.RULES_CHANGED, "faa-part117-simplified", "not json").get();
+
+            List<String> dead = new ArrayList<>();
+            await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+                consumer.poll(Duration.ofMillis(200)).forEach(r -> dead.add(r.value()));
+                assertThat(dead).hasSize(1);
+            });
+            var letter = EventJson.mapper().readTree(dead.getFirst());
+            assertThat(letter.get("topic").asString()).isEqualTo(Topics.RULES_CHANGED);
+            assertThat(letter.get("value").asString()).isEqualTo("not json");
+            assertThat(letter.get("error").asString()).contains("not");
+        }
     }
 
     @Test

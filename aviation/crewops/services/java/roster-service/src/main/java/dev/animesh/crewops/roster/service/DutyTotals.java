@@ -17,6 +17,7 @@ import java.util.function.Function;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
@@ -30,8 +31,9 @@ import dev.animesh.crewops.roster.domain.DutyTotalsView;
 import dev.animesh.crewops.roster.repo.RosterRepository;
 
 /**
- * Rolling FDP over 168 h and flight time over 672 h per crew. Written through to Redis key
- * crew:duty:{crewId} (TTL 24 h plus up to 10% jitter) and rebuilt from PostgreSQL on a miss.
+ * Rolling FDP over 168 h and flight time over 672 h per crew, up to now; of a duty that is only partly
+ * inside a window, the part inside counts. Written through to Redis key crew:duty:{crewId} (TTL 24 h
+ * plus up to 10% jitter) and rebuilt from PostgreSQL on a miss or while Redis is away.
  */
 @Component
 public class DutyTotals {
@@ -58,14 +60,26 @@ public class DutyTotals {
 
     /** Redis first; on a miss (or unreadable value) rebuild from PostgreSQL and write back. */
     public DutyTotalsView get(String crewId) {
-        Optional<DutyTotalsView> cached = Optional.ofNullable(redis.opsForValue().get(KEY_PREFIX + crewId))
-                .flatMap(this::parse);
-        return cached.orElseGet(() -> refresh(crewId));
+        try {
+            Optional<DutyTotalsView> cached = Optional.ofNullable(redis.opsForValue().get(KEY_PREFIX + crewId))
+                    .flatMap(this::parse);
+            if (cached.isPresent()) {
+                return cached.get();
+            }
+        } catch (DataAccessException e) {
+            log.warn("Redis unavailable; duty totals for {} come from PostgreSQL: {}", crewId, e.getMessage());
+            return compute(crewId);
+        }
+        return refresh(crewId);
     }
 
     public DutyTotalsView refresh(String crewId) {
         DutyTotalsView view = compute(crewId);
-        redis.opsForValue().set(KEY_PREFIX + crewId, EventJson.write(view), Ttl.withJitter(props.dutyTtl()));
+        try {
+            redis.opsForValue().set(KEY_PREFIX + crewId, EventJson.write(view), Ttl.withJitter(props.dutyTtl()));
+        } catch (DataAccessException e) {
+            log.warn("Redis unavailable; duty totals for {} not cached: {}", crewId, e.getMessage());
+        }
         return view;
     }
 
@@ -96,18 +110,15 @@ public class DutyTotals {
         List<DutyPeriod> started = dutyBuilder.duties(recent, DutyBuilder.Overlay.NONE).stream()
                 .filter(d -> !d.report(rs).isAfter(end))
                 .toList();
-        double fdp = hoursWithin(started, end.minusHours(168), rs, d -> d.fdp(rs));
-        double flown = hoursWithin(started, end.minusHours(672), rs, DutyPeriod::flightTime);
+        double fdp = hours(started, d -> d.fdpWithin(rs, end.minusHours(168), end));
+        double flown = hours(started, d -> d.flightTimeWithin(end.minusHours(672), end));
         OffsetDateTime lastRelease = started.stream().map(d -> d.release(rs))
                 .max(Comparator.naturalOrder()).orElse(null);
         return new DutyTotalsView(crewId, fdp, flown, lastRelease, repo.currentVersion());
     }
 
-    private static double hoursWithin(List<DutyPeriod> duties, OffsetDateTime from, RuleSet rs,
-                                      Function<DutyPeriod, Duration> measure) {
-        long seconds = duties.stream().filter(d -> !d.report(rs).isBefore(from))
-                .map(measure).mapToLong(Duration::toSeconds).sum();
-        return seconds / 3600.0;
+    private static double hours(List<DutyPeriod> duties, Function<DutyPeriod, Duration> measure) {
+        return duties.stream().map(measure).mapToLong(Duration::toSeconds).sum() / 3600.0;
     }
 
     private Optional<DutyTotalsView> parse(String json) {

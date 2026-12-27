@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import random
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from crewops.common.bus import Bus
@@ -59,16 +60,21 @@ class RiskPublisher:
         self.rng = random.Random(seed)
         self.stale = False
 
+    def in_budget(self, run: RiskRun) -> bool:
+        return run.elapsed_s <= self.budget_s
+
     def publish(self, run: RiskRun) -> dict[str, Any] | None:
-        if run.elapsed_s > self.budget_s:
+        if not self.in_budget(run):
             self.stale = True
             self.metrics.set("board_stale", 1)
             self.metrics.count(TOPIC, "over_budget")
             return None
-        event = self.bus.publish(
-            TOPIC, run.run_id, {"run_id": run.run_id, "threshold": run.threshold, "items": run.items}
-        )
+        payload: dict[str, Any] = {"run_id": run.run_id, "threshold": run.threshold, "items": run.items}
+        if run.run_time_s is not None:  # the time the risks are for, as in the forecast
+            payload["occurred_at"] = datetime.fromtimestamp(run.run_time_s, UTC).isoformat()
+        # The board first: whoever hears of the run reads it at once.
         written = self._write_board(run) if self.redis is not None else True
+        event = self.bus.publish(TOPIC, run.run_id, payload)
         self.stale = not written
         self.metrics.set("board_stale", 0 if written else 1)
         self.metrics.set("risk_items", len(run.items))
@@ -82,7 +88,7 @@ class RiskPublisher:
         try:
             self.redis.set(board_key(run.run_id), json.dumps(run.board()), ex=ttl)
             self.redis.set(LATEST, run.run_id, ex=ttl)
-        except Exception as exc:  # noqa: BLE001 - the bus event went out; the board degrades to stale
+        except Exception as exc:  # noqa: BLE001 - the event still goes out; the board degrades to stale
             log.warning("risk board %s not written: %s", run.run_id, exc)
             self.metrics.count(TOPIC, "board_write_failed")
             return False

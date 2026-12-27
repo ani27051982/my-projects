@@ -69,8 +69,10 @@ def _solution(compiled, options):
     return Solution("FEASIBLE", 0.0, 0.0, list(options), {pid: "FULL" for pid in compiled.pairings}, [])
 
 
-def test_a_deadhead_is_listed_and_explained(plain):
-    comp, compiled = plain
+def test_a_deadhead_is_listed_and_explained(scenario):
+    run = scenario.engine.run(scenario.forecast)
+    comp = _compiler(scenario)
+    compiled = comp.compile(sorted({c for crews in run.clusters.values() for c in crews}))
     option = next(o for o in compiled.options if o.deadhead_leg and o.variant == "FULL")
     ranker = PlanRanker(compiled, comp, "sc-dh")
     sol = _solution(compiled, [option])

@@ -10,8 +10,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.TreeSet;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 import java.util.stream.IntStream;
 
 import dev.animesh.crewops.common.rules.Rule;
@@ -22,7 +21,8 @@ import dev.animesh.crewops.common.rules.RuleSet;
  * both run the shared fixtures in {@code rules/fixtures}.
  *
  * <p>A value exactly at a limit is legal. Cumulative windows end at the last arrival of the duty
- * being checked and count every duty whose report falls inside {@code [end - window, end]}.
+ * being checked and count the part of every duty that lies inside {@code [end - window, end]}: flight
+ * duty from report to last arrival, flight time leg by leg.
  */
 public final class LegalityGuard {
 
@@ -51,23 +51,27 @@ public final class LegalityGuard {
     }
 
     /**
-     * Roster form: every duty whose id is in {@code affectedIds} is checked, and so is the rest
-     * before the duty that follows each affected one (moving a duty can shorten that rest).
+     * Roster form: every duty whose id is in {@code affectedIds} is checked, and so is what a changed
+     * duty does to the unchanged ones after it: the rest before the next duty, and the cumulative
+     * limits of every later duty whose window an affected duty reaches into. A breach that no
+     * affected duty has a part in is not reported, so an old problem elsewhere does not block a change.
      */
     public Verdict checkAffected(List<DutyPeriod> duties, Set<String> affectedIds) {
         List<DutyPeriod> sorted = sort(duties);
-        List<Violation> out = new ArrayList<>();
-        Set<Integer> restChecked = new TreeSet<>();
-        for (int i = 0; i < sorted.size(); i++) {
-            if (affectedIds.contains(sorted.get(i).id())) {
-                evaluate(sorted, i, out);
-                restChecked.add(i);
-            }
+        List<DutyPeriod> affected = sorted.stream().filter(d -> affectedIds.contains(d.id())).toList();
+        if (affected.isEmpty()) {
+            return Verdict.LEGAL;
         }
+        List<Violation> out = new ArrayList<>();
         for (int i = 0; i < sorted.size(); i++) {
-            if (affectedIds.contains(sorted.get(i).id()) && i + 1 < sorted.size() && !restChecked.contains(i + 1)) {
-                checkRest(sorted, i + 1, out);
-                restChecked.add(i + 1);
+            DutyPeriod duty = sorted.get(i);
+            if (affectedIds.contains(duty.id())) {
+                evaluate(sorted, i, out);
+            } else {
+                if (i > 0 && affectedIds.contains(sorted.get(i - 1).id())) {
+                    checkRest(sorted, i, out);
+                }
+                checkCumulative(sorted, duty, affected, out);
             }
         }
         return new Verdict(out.stream().distinct().toList());
@@ -101,10 +105,19 @@ public final class LegalityGuard {
                     }
                 }
                 case Rule.MinRest r -> checkRest(sorted, index, r, out);
-                case Rule.CumulativeFdp c -> cumulative(sorted, duty, c.code(), c.windowHours(), c.maxHours(),
-                        d -> d.fdp(rules), "FDP", out);
-                case Rule.CumulativeFlightTime c -> cumulative(sorted, duty, c.code(), c.windowHours(), c.maxHours(),
-                        DutyPeriod::flightTime, "flight time", out);
+                case Rule.CumulativeFdp c -> cumulative(sorted, duty, List.of(), c, out);
+                case Rule.CumulativeFlightTime c -> cumulative(sorted, duty, List.of(), c, out);
+            }
+        }
+    }
+
+    private void checkCumulative(List<DutyPeriod> sorted, DutyPeriod duty, List<DutyPeriod> affected,
+                                 List<Violation> out) {
+        for (Rule rule : rules.rules()) {
+            if (rule instanceof Rule.CumulativeFdp c) {
+                cumulative(sorted, duty, affected, c, out);
+            } else if (rule instanceof Rule.CumulativeFlightTime c) {
+                cumulative(sorted, duty, affected, c, out);
             }
         }
     }
@@ -130,19 +143,27 @@ public final class LegalityGuard {
         }
     }
 
-    private void cumulative(List<DutyPeriod> sorted, DutyPeriod duty, String code, double windowHours,
-                            double maxHours, Function<DutyPeriod, Duration> measure, String what,
-                            List<Violation> out) {
-        OffsetDateTime end = duty.lastArrival();
-        OffsetDateTime start = end.minus(asDuration(windowHours));
-        Duration total = sorted.stream()
-                .filter(d -> {
-                    OffsetDateTime report = d.report(rules);
-                    return !report.isBefore(start) && !report.isAfter(end);
-                })
-                .map(measure)
-                .reduce(Duration.ZERO, Duration::plus);
-        if (exceeds(total, maxHours)) {
+    private void cumulative(List<DutyPeriod> sorted, DutyPeriod duty, List<DutyPeriod> affected,
+                            Rule.CumulativeFdp c, List<Violation> out) {
+        cumulative(sorted, duty, affected, c.code(), c.windowHours(), c.maxHours(),
+                (d, start) -> d.fdpWithin(rules, start, duty.lastArrival()), "FDP", out);
+    }
+
+    private void cumulative(List<DutyPeriod> sorted, DutyPeriod duty, List<DutyPeriod> affected,
+                            Rule.CumulativeFlightTime c, List<Violation> out) {
+        cumulative(sorted, duty, affected, c.code(), c.windowHours(), c.maxHours(),
+                (d, start) -> d.flightTimeWithin(start, duty.lastArrival()), "flight time", out);
+    }
+
+    /** Reports a total over the limit; with a list of affected duties only when at least one of them counts in it. */
+    private static void cumulative(List<DutyPeriod> sorted, DutyPeriod duty, List<DutyPeriod> affected, String code,
+                                   double windowHours, double maxHours,
+                                   BiFunction<DutyPeriod, OffsetDateTime, Duration> inWindow, String what,
+                                   List<Violation> out) {
+        OffsetDateTime start = duty.lastArrival().minus(asDuration(windowHours));
+        Duration total = sorted.stream().map(d -> inWindow.apply(d, start)).reduce(Duration.ZERO, Duration::plus);
+        boolean involved = affected.isEmpty() || affected.stream().anyMatch(d -> inWindow.apply(d, start).isPositive());
+        if (exceeds(total, maxHours) && involved) {
             out.add(new Violation(code, duty.id(), "%s %s h in %s h, maximum %s h".formatted(
                     what, hours(total), fmt(windowHours), fmt(maxHours))));
         }

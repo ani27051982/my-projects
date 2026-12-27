@@ -57,14 +57,13 @@ final class StandIn implements AutoCloseable {
         String path = ex.getRequestURI().getPath();
         int n = hits.computeIfAbsent(path, k -> new AtomicInteger()).incrementAndGet();
         seen.add(new Seen(ex.getRequestMethod(), path, Map.copyOf(ex.getRequestHeaders())));
+        if (path.endsWith("/slow") || "slow=1".equals(ex.getRequestURI().getQuery())) {
+            sleep(2_500);
+        }
         switch (path) {
             case "/jwks" -> reply(ex, 200, jwks);
             case "/api/v1/down" -> reply(ex, 503, "{\"error\":\"down\"}");
             case "/api/v1/flaky-once" -> reply(ex, n == 1 ? 503 : 200, "{\"try\":" + n + "}");
-            case "/briefings/slow" -> {
-                sleep(3_000);
-                reply(ex, 200, "{\"late\":true}");
-            }
             default -> reply(ex, 200, "{\"path\":\"" + path + "\"}");
         }
     }

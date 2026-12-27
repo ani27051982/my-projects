@@ -11,9 +11,12 @@ export interface LiveOptions {
   token?: () => Promise<string>;
   /**
    * crew-ops-api's server-sent events. Used after the websocket has failed to open twice in a row,
-   * for example while no websocket route is deployed.
+   * for example while no websocket route is deployed. The socket is tried again every retrySocketMs and
+   * takes over as soon as it opens. The stream carries less than the socket (only what its own crew-ops-api
+   * replica sees), so each of those tries also reports {"type": "refresh"}: reload everything.
    */
   sseUrl?: string;
+  retrySocketMs?: number;
   onEvent: (event: LiveEvent) => void;
   onState: (state: LiveState) => void;
   /** Override for tests. */
@@ -40,6 +43,7 @@ export function connectLive(options: LiveOptions): LiveConnection {
   let unopened = 0;
   let closed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let probe: ReturnType<typeof setTimeout> | undefined;
 
   const schedule = () => {
     if (closed) return;
@@ -54,14 +58,31 @@ export function connectLive(options: LiveOptions): LiveConnection {
     options.onState('live');
   };
 
+  /** Reads the stream to its end; false when it was given up for the socket (or by close). */
   const openStream = async (sseUrl: string) => {
-    stream = new AbortController();
+    const current = new AbortController();
+    stream = current;
     const token = options.token ? await options.token() : undefined;
     const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-    await readEvents(sseUrl, headers, opened, options.onEvent, stream.signal);
+    try {
+      await readEvents(sseUrl, headers, opened, options.onEvent, current.signal);
+    } catch (failure) {
+      if (!current.signal.aborted) throw failure;
+    }
+    return !current.signal.aborted;
   };
 
-  const openSocket = async () => {
+  /** While the stream is in use: look now and then whether the socket opens again. */
+  const probeLater = () => {
+    clearTimeout(probe);
+    if (closed) return;
+    probe = setTimeout(() => {
+      options.onEvent({ type: 'refresh', data: null });
+      openSocket(true).catch(probeLater);
+    }, options.retrySocketMs ?? 60_000);
+  };
+
+  const openSocket = async (besideStream = false) => {
     let url = options.url;
     if (options.token) {
       const token = await options.token();
@@ -73,6 +94,9 @@ export function connectLive(options: LiveOptions): LiveConnection {
     current.onopen = () => {
       wasOpen = true;
       unopened = 0;
+      clearTimeout(timer);
+      clearTimeout(probe);
+      stream?.abort();
       opened();
     };
     current.onmessage = (message: MessageEvent) => {
@@ -82,19 +106,20 @@ export function connectLive(options: LiveOptions): LiveConnection {
     current.onclose = () => {
       socket = undefined;
       if (!wasOpen) unopened += 1;
-      schedule();
+      if (besideStream && !wasOpen) probeLater();
+      else schedule();
     };
   };
 
   const open = async () => {
     if (closed) return;
     options.onState(attempt === 0 ? 'connecting' : 'reconnecting');
-    // Once the socket has failed to open twice, the stream is used from then on.
+    // Once the socket has failed to open twice, the stream is used until the socket opens again.
     const useStream = options.sseUrl !== undefined && unopened >= SOCKET_FAILURES_BEFORE_SSE;
     try {
       if (useStream && options.sseUrl) {
-        await openStream(options.sseUrl);
-        schedule();
+        probeLater();
+        if (await openStream(options.sseUrl)) schedule();
       } else {
         await openSocket();
       }
@@ -108,6 +133,7 @@ export function connectLive(options: LiveOptions): LiveConnection {
     close() {
       closed = true;
       clearTimeout(timer);
+      clearTimeout(probe);
       socket?.close();
       stream?.abort();
       options.onState('offline');

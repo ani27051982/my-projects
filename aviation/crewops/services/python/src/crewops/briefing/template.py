@@ -17,7 +17,7 @@ def _change(change: ChangeFact) -> str:
     if kind == "SWAP":
         return f"swap crew {change.crew_id} with crew {change.other_crew_id} on pairing {change.pairing_id}"
     if kind == "RESERVE":
-        return f"reserve crew {change.crew_id} takes pairing {change.pairing_id}"
+        return f"reserve crew {change.other_crew_id} takes pairing {change.pairing_id} from crew {change.crew_id}"
     if kind == "DEADHEAD":
         leg = f" on leg {change.leg_id}" if change.leg_id else ""
         return f"deadhead crew {change.crew_id}{leg}"
@@ -38,18 +38,22 @@ def render(facts: FactSheet, audience: str = "dispatcher") -> str:
                 f"- Crew {r.crew_id}: {RISK_WORDS.get(r.type, r.type)} risk {fmt_pct(r.probability)} "
                 f"on pairing {r.pairing_id}{flights}."
             )
+    elif facts.risk_threshold is None:
+        lines.append("No risk run seen yet, so this briefing says nothing about crews at risk.")
     else:
-        lines.append("No crew is above the risk threshold.")
-    if facts.options:
-        status = f" Plan status {facts.plan_status}." if facts.plan_status else ""
-        lines.append(f"Recovery options: {len(facts.options)}.{status}")
-        shown = facts.options if audience == "dispatcher" else facts.options[:1]
+        lines.append(f"No crew is above the {fmt_pct(facts.risk_threshold)} risk threshold.")
+    for plan in facts.plans:
+        if not plan.options:
+            lines.append(f"Recovery plan status for scenario {plan.scenario_id}: {plan.status}.")
+            continue
+        lines.append(
+            f"Recovery options for scenario {plan.scenario_id}: {len(plan.options)}. Plan status {plan.status}."
+        )
+        shown = plan.options if audience == "dispatcher" else plan.options[:1]
         for o in shown:
             actions = "; ".join(_change(c) for c in o.changes) or "no roster change"
             cost = f", cost {fmt_num(o.cost)}" if audience == "dispatcher" else ""
             lines.append(f"- Option {o.rank} ({o.option_id}){cost}, robustness {fmt_pct(o.robustness)}: {actions}.")
-    elif facts.plan_status:
-        lines.append(f"Recovery plan status {facts.plan_status}.")
     for n in facts.notams:
         where = f"{n.station} runway {n.runway}" if n.runway else n.station
         lines.append(

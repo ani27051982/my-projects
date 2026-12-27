@@ -11,12 +11,13 @@ Cloud set-up is in [cloud-aws.md](cloud-aws.md), [cloud-azure.md](cloud-azure.md
 cd deploy/compose
 cp .env.example .env              # throwaway development passwords
 docker compose up -d --build      # about 30 containers; the first build takes a while
+docker compose exec ingest-service crewops roster seed   # the simulated roster; without it no plan can be approved
 docker compose --profile replay run --rm replay-day   # play one simulated storm day at ORD
 ```
 
 | What | Where | Sign in |
 |---|---|---|
-| Console | http://localhost:5173 | `dispatcher-1`, `scheduler-1`, `viewer-1`, `controller-1`, `controller-2`, `crew-1` with `CREWOPS_DEV_PASSWORD` from `.env` (development only) |
+| Console | http://localhost:5173 | `dispatcher-1`, `scheduler-1`, `viewer-1`, `controller-1`, `controller-2`, `rules-owner-1`, `ml-owner-1` with `CREWOPS_DEV_PASSWORD` from `.env` (development only). `crew-1` has the role `crew`, which may not use the console |
 | API (api-gateway) | http://localhost:8080 | Bearer token from Keycloak |
 | Keycloak | http://localhost:8180 | `admin` / `KEYCLOAK_ADMIN_PASSWORD` |
 | Grafana (CrewOps overview, with logs and alerts) | http://localhost:3000 | `admin` / `GRAFANA_ADMIN_PASSWORD` |
@@ -52,10 +53,10 @@ api-gateway (an Ingress is only a fallback); in Docker Compose the console's ngi
 | Recovery | `GET /api/v1/scenarios`, `GET /api/v1/scenarios/{id}` | crew-ops-api |
 | Approve a plan | `POST /api/v1/scenarios/{id}/approve` with `Idempotency-Key` | crew-ops-api, then roster-service |
 | Reject every plan | `POST /api/v1/scenarios/{id}/reject` with a reason | crew-ops-api |
-| Ask for new plans after a 409 | `POST /api/v1/scenarios/{id}/resolve` | crew-ops-api |
-| NOTAM review | `GET /notams/review`, `POST /notams/{id}/confirm`, `POST /notams/{id}/correct` | notam-service |
+| Ask for new plans | `POST /api/v1/scenarios/{id}/resolve` | crew-ops-api |
+| NOTAM review | `GET /notams/review`, `POST /notams/review/confirm`, `POST /notams/review/correct` (the id is in the body, the reviewer comes from the token) | notam-service |
 | Briefings | `GET /briefings?shift_id=`, `POST /briefings` | briefing-service |
-| Live updates | WebSocket `/ws/notifications?access_token=`; after two failed opens, server-sent events from `GET /api/v1/stream` | notification-service; crew-ops-api |
+| Live updates | WebSocket `/ws/notifications?access_token=`; after two failed opens, server-sent events from `GET /api/v1/stream` until the socket opens again | notification-service; crew-ops-api |
 
 ## Check that it works
 
@@ -73,17 +74,25 @@ api-gateway (an Ingress is only a fallback); in Docker Compose the console's ngi
 
 | Symptom | Likely cause | What to do |
 |---|---|---|
-| Console says "The CrewOps gateway cannot be reached" | api-gateway down or its breaker for crew-ops-api is open | `docker compose ps api-gateway crew-ops-api`; the gateway's `/actuator/circuitbreakers` shows breaker states; the breaker closes by itself 10 s after the service recovers |
-| Risk board shows **stale** | the last risk run missed its 3-minute budget, or no forecast arrived | Check `delay.forecast.v1` has new records and risk-engine's logs; the previous board stays in place, so nothing is lost |
+| Console says "The CrewOps gateway cannot be reached" | api-gateway is down | `docker compose ps api-gateway`, then its logs |
+| Console says "This part of CrewOps is not answering right now" | the service it names is down, or the gateway's breaker for it is open | See [Circuit breaker open](#circuit-breaker-open); the breaker closes by itself 10 s after the service recovers |
+| Console says a service "took too long to answer" | the service is slow; the gateway waited 5 s (15 s for a decision, 55 s for a briefing or for reading one NOTAM) | The work may still finish: look at the scenario or the briefings again before you repeat it. Approving the same plan twice is safe |
+| Risk board shows **stale** | it is older than 20 minutes: the last risk run missed its 3-minute budget, or no forecast arrived | Check `delay.forecast.v1` has new records and risk-engine's logs; the previous board stays in place, so nothing is lost |
 | `RiskBoardStale` alert | as above, for more than one cycle | as above; check graph-builder is writing snapshots (`network.snapshot.v1`) |
-| Approval answers "The roster moved" (409) | someone else changed the roster since the plans were made | Press **Ask for new plans**; the scenario returns to Solving and the solver plans against the current version |
-| Approval refused by the legality guard (422) | the plan breaks a duty rule after a late change | The console lists the rule codes; reject the plans or ask for new ones |
-| Dead letters growing (`DeadLettersGrowing`) | a consumer cannot process some events | `rpk topic consume <topic>.dlq -n 5` shows each failed event with its error; fix, then replay them onto the main topic |
+| Approval answers "The roster moved" (409) | someone else changed the roster since the plans were made | Press **Ask for new plans** in the scenario; it returns to Solving and the solver plans against the current version |
+| Approval refused by the legality guard (422) | the plan breaks a duty rule after a late change | The console lists the rule codes; reject the plans or press **Ask for new plans** |
+| "This plan no longer fits the roster" (422) | a crew no longer holds the pairing, or the roster was never loaded ("unknown crew") | Press **Ask for new plans**; for "unknown crew" run `docker compose exec ingest-service crewops roster seed` first |
+| A scenario says **No answer** | the solver did not answer within 2 minutes after its deadline, ran out of time, or could not plan. In the last two cases the audit entry `OPTIONS_RECEIVED` has the reason in `binding_rules` (`GET /api/v1/audit?subject=<scenario id>`): see the next two rows | Check recovery-solver (`docker compose ps`, its logs), then press **Ask for new plans**; the next risk run opens the cluster again by itself |
+| … with the reason `NO_FORECAST` | the solver found no stored forecast of the scenario's risk run: Redis was away, or the run is older than 2 hours | Check Redis. Asking again helps only within those 2 hours, because it names the same risk run; after that wait for the next risk run, which opens a new scenario |
+| … with the reason `ROSTER_BEHIND` | the solver's copy of the roster did not reach the scenario's version within 20 s | Press **Ask for new plans**. If it stays, `GET /consumer` on recovery-solver shows the version its copy holds, and its log a change it could not apply. Restart it to read `roster.changed.v1` again; if changes are missing from the topic, [load the roster again](#upgrade-and-roll-back) |
+| A rejected cluster does not come back | on purpose: with the same roster and crews at risk it stays closed for 30 minutes | Press **Ask for recovery plans** on the risk board to open it at once |
+| Dead letters growing (`DeadLettersGrowing`) | a consumer cannot process some events | `rpk topic consume <topic>.dlq -n 5` shows each failed event with its error; fix, then replay them onto the main topic. The feeds that every replica reads from the start (flight status, weather and roster changes in the Python services) write no dead letter: look for "is left out of this replica's state" in their logs |
+| A replay of the same day shows nothing new | graph-builder and briefing-service still know the first replay: its events stay in Kafka, and time does not run back | For a second run use another `REPLAY_DAY`, or start empty with `docker compose down -v` |
 | Redis down | cache only | The risk board answers with `"stale": true` (an empty board) instead of failing; the gateway's rate limiter lets calls through; restart Redis, nothing to restore. The failure test checks this |
 | Gateway answers 503 `"status": "DEGRADED"` | a service behind it times out or fails; `reason` says `TIMEOUT`, `CIRCUIT_OPEN` or `UPSTREAM_ERROR` | See [Circuit breaker open](#circuit-breaker-open) |
 | NOTAMs pile up in review | the LLM is unsure (confidence under 0.8) or timed out | Confirm or correct them in the console; with the stand-in LLM many NOTAMs land here by design |
 | Briefing marked **Template** | the model's drafts failed the grounding check twice | Expected sometimes; the template uses only checked facts |
-| `ForecastCoverageOutOfBand` | p10 to p90 coverage left 70 to 90% for a day | Roll back: point the `champion` alias in MLflow to the previous version; the forecaster reloads it |
+| A new model turns out worse in the next backtest | nothing compares live forecasts with the actual delays, so there is no alert for it | Go back: promote the previous version with the two calls under [Operations](#operations); the forecaster reloads it within 5 minutes |
 | A service will not start | a dependency is not healthy yet | `docker compose ps` and `docker compose logs <service>`; init jobs (`kafka-topics`, `network-migrate`, `lake-init`) must have exited 0 |
 
 ## Operations
@@ -93,11 +102,26 @@ api-gateway (an Ingress is only a fallback); in Docker Compose the console's ngi
   `--set services.delay-forecaster.gpu.enabled=true`.
 - **Rotate a secret:** change it in the cloud's secret manager; External Secrets refreshes the runtime Secret
   within an hour (`refreshInterval`); restart the deployments to pick it up at once.
-- **Promote a model:** only through the console's model approval (crew-ops-api audits it), which moves the MLflow
-  alias; never by changing an image tag.
+- **Promote a model:** with two calls to crew-ops-api by two different people; it records both in the audit chain
+  and then moves the MLflow alias. The console has no page for this yet, and an image tag is never the way.
+
+  ```bash
+  # someone with the role ml-owner, rules-owner, controller or scheduler asks
+  curl -X POST http://localhost:8080/api/v1/change-requests -H "Authorization: Bearer $TOKEN_A" \
+    -H 'Content-Type: application/json' -d '{"kind": "MODEL_PROMOTION", "subject": "delay-gnn:7"}'
+  # an ml-owner who is not that person approves, with the request_id of the first answer
+  curl -X POST http://localhost:8080/api/v1/change-requests/cr-.../approve -H "Authorization: Bearer $TOKEN_B"
+  ```
+
+  `GET /api/v1/change-requests` shows `APPROVED`, or `FAILED` when MLflow does not know that version;
+  `GET /api/v1/models/delay-gnn/champion` shows the version in use. While MLflow is down the promotion waits.
+- **Change the duty rules:** the same two calls with `"kind": "RULE_SET"`, approved by a `rules-owner`. There is no
+  upload: first insert the new version into `roster.duty_rule_set` with SQL; an unknown version is refused (422).
+  roster-service then checks with the new rules, the solver still plans with `rules/part117.json`.
 - **Scale:** HPA handles CPU; with KEDA on, risk-engine and recovery-solver follow Kafka lag
   (one solve per solver pod).
 - **Reset the local stack:** `docker compose down -v` removes every volume; Keycloak re-imports its realm on start.
+  After the next `docker compose up -d`, load the roster again: `docker compose exec ingest-service crewops roster seed`.
 - **Service-to-service sign-in:** in Kubernetes crew-ops-api calls roster-service with a Keycloak client-credentials
   token (client `crew-ops-api`); with `workloadIdentity.enabled=true` it proves who it is with its projected
   service account token, so no client secret exists anywhere. Without it, put the client secret into the runtime
@@ -105,6 +129,61 @@ api-gateway (an Ingress is only a fallback); in Docker Compose the console's ngi
 - **The way in:** the chart's Gateway and HTTPRoutes (`kubectl get gateway,httproute -n crewops`); a route's
   `status.parents[].conditions` says whether the controller accepted it. `ingress.enabled=true` (with
   `gatewayApi.enabled=false`) is the fallback for clusters without Gateway API.
+
+## Upgrade and roll back
+
+This version changes events, statuses and consumer groups. On your own computer the short way is `docker compose down -v`
+and a fresh start. In a cluster, update in this order. The SQL runs in the `crewops` database, `rpk` in the Redpanda pod.
+
+**Before**
+
+1. Approve no model promotion until the last old crew-ops-api pod is gone: an old pod sends it to a Kafka topic
+   instead of MLflow, and the alias never moves.
+2. Close the requests that were never answered. The new version gives them the status `EXPIRED`, and old pods answer
+   the scenario list with a 500 as long as they run and a row has a status they do not know:
+
+   ```sql
+   UPDATE ops.scenario SET status = 'NO_LEGAL_PLAN' WHERE status = 'REQUESTED' AND deadline < now() - interval '2 minutes';
+   ```
+3. Keep every roster change. New topics are made this way, an existing one keeps its 7 days:
+   `rpk topic alter-config roster.changed.v1 --set retention.ms=-1`. (Azure Event Hubs keeps 7 days at most in the
+   Standard tier; there, restart risk-engine and recovery-solver only while the changes are still kept.)
+
+**Order**
+
+1. The Python services: `helm upgrade` with `pythonImage.tag` on the new tag and `global.imageTag` on the old one. They
+   read old and new events; the old ones refuse a roster change with `pairing_crews`, and the new crew-ops-api ignores
+   an answer without `roster_version`.
+2. Then everything else, with `global.imageTag` on the new tag. The database migration runs when crew-ops-api starts.
+
+**After**
+
+- `rpk group delete graph-builder`: graph-builder now reads in a group per replica, and the old group would raise
+  `KafkaConsumerLagHigh`.
+- A roster that was loaded before this version lacks the last 28 days of duty, so the guard counts too little in the
+  168 h and 672 h limits. Load it again. This takes back every approved change, so empty the topic too, then restart
+  risk-engine and recovery-solver so that they build their copies anew:
+
+  ```bash
+  crewops roster seed --reset                                         # in the ingest-service container
+  rpk topic trim-prefix roster.changed.v1 --offset end --no-confirm
+  ```
+
+**Roll back** in the other order: the Java services first, then the Python services.
+
+1. Wait until no promotion is on its way:
+   `SELECT count(*) FROM ops.outbox_event WHERE topic = 'mlflow.champion' AND sent_at IS NULL;` must be 0.
+2. Roll back the Java services. When the last new crew-ops-api pod is gone, translate the statuses the old version does
+   not know; until then its scenario list answers 500:
+
+   ```sql
+   UPDATE ops.scenario SET status = 'NO_LEGAL_PLAN' WHERE status = 'EXPIRED';
+   UPDATE ops.scenario SET status = 'OPTIONS_READY' WHERE status = 'APPLYING';
+   ```
+3. Roll back the Python services only if you must. Their old version refuses every kept roster change with
+   `pairing_crews` (a plan with a cancelled or added leg) at each start, and plans without it; load the roster again then.
+
+The new column in `ops.recovery_option` stays; the old version ignores it.
 
 ## Logs
 
@@ -143,17 +222,20 @@ with the SMTP password in the runtime Secret). Silence an alert during planned w
 | `KafkaConsumerLagHigh` (more than 1,000 behind for 10 minutes) | warn | metrics |
 | `RiskBoardStale` | warn | metrics |
 | `LlmReviewRateHigh` (more than 30% of NOTAMs to review) | warn | metrics |
-| `SolverSlow`, `DeadLettersGrowing`, `ForecastCoverageOutOfBand` | warn | metrics |
+| `SolverSlow`, `DeadLettersGrowing` | warn | metrics |
+| `RateLimitFailOpen` (the gateway cannot reach Redis, so callers are not limited) | warn | metrics |
 | `ModelGateFailed` | warn | logs (ml-pipeline) |
 | `ErrorLogBurst` (more than 50 error lines in 5 minutes) | warn | logs |
 | `LogsNotReachingLoki` | warn | the collector's own metrics |
 
 ### Circuit breaker open
 
-The gateway answers `503` with `"status": "DEGRADED"` for that route, and the console says so. Check the service
-behind it (`docker compose ps`, its logs in Loki), then the gateway's `/actuator/circuitbreakers` (Java services)
-or the Python service's `/health/breakers`. Breakers try again by themselves (10 s in the gateway, 30 s in the
-Python services); nothing needs resetting once the cause is fixed.
+The gateway answers `503` with `"status": "DEGRADED"` for that route, and the console shows the route and the
+reason. Check the service behind it (`docker compose ps`, its logs in Loki), then the gateway's
+`/actuator/circuitbreakers`, which needs a token as every API call does
+(`curl -H "Authorization: Bearer $TOKEN" localhost:8080/actuator/circuitbreakers`), or the Python service's
+`/health/breakers`. Breakers try again by themselves (10 s in the gateway, 30 s in the Python services); nothing
+needs resetting once the cause is fixed.
 
 ### High 5xx
 
@@ -163,7 +245,8 @@ Find the route and the cause in Grafana (gateway requests by route and status), 
 ### Kafka lag
 
 A consumer group is falling behind: look at its service's logs and CPU. risk-engine and recovery-solver scale
-on lag when KEDA is on. Messages are kept for 7 days, so lag loses nothing; dead letters are separate.
+on lag when KEDA is on. Messages are kept for 7 days (roster changes for good), so lag loses nothing; dead letters
+are separate. A group nobody reads in any more also falls behind: delete it with `rpk group delete <group>`.
 
 ### Risk board stale
 

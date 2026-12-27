@@ -16,27 +16,32 @@ import dev.animesh.crewops.ops.domain.ChangeRequestKind;
 import dev.animesh.crewops.ops.domain.ConflictException;
 import dev.animesh.crewops.ops.domain.ForbiddenException;
 import dev.animesh.crewops.ops.domain.NotFoundException;
+import dev.animesh.crewops.ops.domain.UnprocessableException;
 import dev.animesh.crewops.ops.repo.ChangeRequestRepository;
+import dev.animesh.crewops.ops.repo.RuleSetRepository;
 
 /**
  * Rule-set and model promotions under four-eyes control: the approver needs the owner role for the
- * kind and must not be the requester. A RULE_SET approval publishes rules.changed.v1; a
- * MODEL_PROMOTION approval points the MLflow "champion" alias at the model version.
+ * kind and must not be the requester. A RULE_SET must be stored in roster.duty_rule_set, and its approval
+ * publishes rules.changed.v1; a MODEL_PROMOTION approval points the MLflow "champion" alias at the model
+ * version. Both go through the outbox, so neither happens without a recorded approval.
  */
 @Service
 public class ChangeRequestService {
 
     private final ChangeRequestRepository repo;
     private final RecoveryRequestPublisher publisher;
-    private final ModelRegistry models;
+    private final ModelPromotionRelay promotions;
+    private final RuleSetRepository ruleSets;
     private final AuditLog audit;
     private final Clock clock;
 
-    public ChangeRequestService(ChangeRequestRepository repo, RecoveryRequestPublisher publisher, ModelRegistry models,
-                                AuditLog audit, Clock clock) {
+    public ChangeRequestService(ChangeRequestRepository repo, RecoveryRequestPublisher publisher,
+                                ModelPromotionRelay promotions, RuleSetRepository ruleSets, AuditLog audit, Clock clock) {
         this.repo = repo;
         this.publisher = publisher;
-        this.models = models;
+        this.promotions = promotions;
+        this.ruleSets = ruleSets;
         this.audit = audit;
         this.clock = clock;
     }
@@ -48,7 +53,7 @@ public class ChangeRequestService {
         }
         String[] parts = ChangeRequest.split(subject);
         if (kind == ChangeRequestKind.RULE_SET) {
-            ruleSetVersion(parts[1]);
+            storedVersion(parts);
         }
         ChangeRequest request = new ChangeRequest("cr-" + UUID.randomUUID(), kind, subject, requester, null, "PENDING",
                 clock.instant());
@@ -80,12 +85,22 @@ public class ChangeRequestService {
         }
         String[] parts = ChangeRequest.split(request.subject());
         switch (request.kind()) {
-            case RULE_SET -> publisher.rulesChanged(parts[0], ruleSetVersion(parts[1]), approver);
-            case MODEL_PROMOTION -> models.promote(parts[0], parts[1]);
+            case RULE_SET -> publisher.rulesChanged(parts[0], storedVersion(parts), approver);
+            case MODEL_PROMOTION -> promotions.queue(requestId, parts[0], parts[1], approver);
         }
         audit.append(approver, "CHANGE_APPROVED", requestId, Map.of("kind", request.kind().name(),
                 "subject", request.subject(), "requested_by", request.requestedBy()));
         return repo.find(requestId).orElseThrow();
+    }
+
+    /** The version of a rule set that roster-service has; it could not switch to any other. */
+    private int storedVersion(String[] parts) {
+        int version = ruleSetVersion(parts[1]);
+        if (!ruleSets.stored(parts[0], version)) {
+            throw new UnprocessableException("rule set " + parts[0] + ":" + version
+                    + " is not stored in roster.duty_rule_set");
+        }
+        return version;
     }
 
     private static int ruleSetVersion(String text) {

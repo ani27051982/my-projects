@@ -32,7 +32,8 @@ def _worker(sc, redis=None, **kw):
 
 def test_worker_publishes_legal_ranked_options(scenario, fake_redis):
     worker = _worker(scenario, fake_redis)
-    out = worker.handle(_request(scenario))
+    request = _request(scenario)
+    out = worker.handle(request)
     assert out is not None
     contracts.validate("recovery.options.v1", out)
     assert out["status"] in ("OPTIMAL", "FEASIBLE") and 1 <= len(out["options"]) <= 3
@@ -43,10 +44,10 @@ def test_worker_publishes_legal_ranked_options(scenario, fake_redis):
     for plan in worker.last_result.plans:
         assert independent_check(scenario, compiled, plan.changes) == []
     assert lock_key("CL-test") not in fake_redis.data
-    assert fake_redis.data[idem_key("sc-1", 7)] == out["event_id"]
-    assert worker.handle(_request(scenario)) is None
+    assert fake_redis.data[idem_key(request["event_id"])] == out["event_id"]
+    assert worker.handle(request) is None
     fresh = _worker(scenario, fake_redis)
-    assert fresh.handle(_request(scenario)) is None
+    assert fresh.handle(request) is None
 
 
 def _compiled(sc):
@@ -83,10 +84,12 @@ def test_reserves_only_request_has_no_plan(scenario):
 
 def test_app_solves_and_skips_repeats(scenario):
     client = TestClient(create_app(_worker(scenario)))
-    body = {k: v for k, v in _request(scenario, "sc-5").items() if k not in ("event_id", "occurred_at")}
+    body = _request(scenario, "sc-5")
     first = client.post("/solve", json=body)
     assert first.status_code == 200 and first.json()["status"] in ("OPTIMAL", "FEASIBLE")
-    assert client.post("/solve", json=body).json()["skipped"] is True
+    assert client.post("/solve", json=body).json()["skipped"] is True  # the same event again
+    anew = {k: v for k, v in body.items() if k not in ("event_id", "occurred_at")}
+    assert client.post("/solve", json=anew).json()["options"]  # a request of its own: solved again
     assert client.post("/solve", json={"scenario_id": "x"}).status_code == 422
 
 

@@ -116,7 +116,7 @@ def test_now_limits_who_can_move(scenario):
         scenario.world.leg_objs[r.leg_ids[0]].dep.timestamp()
         for r in scenario.world.duties_on(scenario.sim.service_date)
     )
-    comp, c = _compile(scenario, scenario.at_risk, paths=0, now_s=first + 6 * 3600)
+    comp, c = _compile(scenario, scenario.at_risk, paths=0, now_s=first + 9 * 3600)
     late, early = c.options, _compile(scenario, scenario.at_risk, paths=0)[1].options
     assert len(late) < len(early)
     assert all(o.fail is None and o.breach_prob == 0 for o in late)

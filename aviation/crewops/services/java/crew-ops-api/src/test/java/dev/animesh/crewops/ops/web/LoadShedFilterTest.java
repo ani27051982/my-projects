@@ -75,13 +75,13 @@ class LoadShedFilterTest {
         assertThat(filter.inFlight()).isEqualTo(3);
 
         MockHttpServletResponse read = run(filter, request("GET", "/api/v1/risks"), new MockFilterChain());
-        assertThat(read.getStatus()).isEqualTo(503);
+        assertThat(read.getStatus()).isEqualTo(429);
         assertThat(read.getHeader("Retry-After")).isEqualTo("3");
         assertThat(read.getHeader("RateLimit")).isEqualTo("\"reads\";r=0;t=3");
         assertThat(read.getContentAsString()).contains("\"priority\":\"LOW\"");
 
         MockHttpServletResponse write = run(filter, request("POST", "/api/v1/change-requests"), new MockFilterChain());
-        assertThat(write.getStatus()).isEqualTo(503);
+        assertThat(write.getStatus()).isEqualTo(429);
 
         for (String decision : new String[] {"/api/v1/scenarios/sc-1/approve", "/api/v1/scenarios/sc-1/reject",
                 "/api/v1/change-requests/cr-1/approve"}) {

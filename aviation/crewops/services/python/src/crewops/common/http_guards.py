@@ -6,8 +6,8 @@ limited, counted or shed, so Kubernetes and Prometheus can always see an overloa
 Load shedding: requests are sorted into CRITICAL (never shed: a recovery solve, a NOTAM confirm or correct),
 NORMAL and LOW (cheap reads a client can repeat, such as the risk board). At most `max_concurrent` requests are
 in flight; LOW requests are refused once `low_share` of that is used, NORMAL ones at the limit, CRITICAL ones
-are always let in (and count towards the limit, so they push the others out first). A refused request gets 503
-with Retry-After.
+are always let in (and count towards the limit, so they push the others out first). A refused request gets 429
+with Retry-After, as from crew-ops-api: the gateway neither retries it nor counts it against its breaker.
 
     RATE_LIMIT_RPS=0 (off) RATE_LIMIT_BURST=2*RPS   SHED_MAX_CONCURRENCY  SHED_LOW_SHARE=0.5  SHED_RETRY_AFTER_S=1
 """
@@ -33,7 +33,7 @@ def exempt(path: str) -> bool:
     return path.startswith(EXEMPT_PREFIXES)
 
 
-async def _send_json(send: Any, status: int, body: dict[str, Any], headers: dict[str, str]) -> None:
+async def send_json(send: Any, status: int, body: dict[str, Any], headers: dict[str, str]) -> None:
     payload = json.dumps(body).encode()
     raw = [(b"content-type", b"application/json"), (b"content-length", str(len(payload)).encode())]
     raw += [(k.lower().encode(), v.encode()) for k, v in headers.items()]
@@ -57,7 +57,7 @@ class RateLimitMiddleware:
             return
         if not self.limiter.try_acquire():
             headers = {**self.limiter.headers(self.policy), "Retry-After": str(self.limiter.retry_after())}
-            await _send_json(send, 429, {"detail": "rate limit exceeded"}, headers)
+            await send_json(send, 429, {"detail": "rate limit exceeded"}, headers)
             return
         extra = [(k.lower().encode(), v.encode()) for k, v in self.limiter.headers(self.policy).items()]
 
@@ -178,9 +178,9 @@ class LoadSheddingMiddleware:
             return
         priority = self.rules.classify(scope.get("method", "GET"), path)
         if not self.shedder.admit(priority):
-            await _send_json(
+            await send_json(
                 send,
-                503,
+                429,
                 {"detail": "overloaded: request shed", "priority": priority.name},
                 {"Retry-After": str(self.shedder.retry_after_s)},
             )

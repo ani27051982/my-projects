@@ -20,17 +20,23 @@ export interface RecoveryViewProps {
 const STATUS: Record<ScenarioStatus, string> = {
   REQUESTED: 'Solving',
   OPTIONS_READY: 'Plans ready',
+  APPLYING: 'Applying',
   NO_LEGAL_PLAN: 'No legal plan',
+  EXPIRED: 'No answer',
   APPLIED: 'Applied',
   REJECTED: 'Rejected',
 };
+
+/** States from which the solver can be asked once more. */
+const CAN_RESOLVE: ScenarioStatus[] = ['OPTIONS_READY', 'NO_LEGAL_PLAN', 'EXPIRED', 'REJECTED'];
+const CAN_REJECT: ScenarioStatus[] = ['OPTIONS_READY', 'NO_LEGAL_PLAN', 'EXPIRED'];
 
 export function describeChange(change: Change): string {
   switch (change.type) {
     case 'SWAP':
       return `Swap ${change.crew_id ?? '?'} (${change.pairing_id ?? '?'}) with ${change.other_crew_id ?? '?'} (${change.other_pairing_id ?? '?'})`;
     case 'RESERVE':
-      return `Call out reserve ${change.crew_id ?? '?'} for ${change.pairing_id ?? '?'}`;
+      return `Call out reserve ${change.other_crew_id ?? '?'} for ${change.pairing_id ?? '?'} in place of ${change.crew_id ?? '?'}`;
     case 'DEADHEAD':
       return `Deadhead ${change.crew_id ?? '?'} on ${change.leg_id ?? '?'}`;
     case 'CANCEL':
@@ -48,6 +54,9 @@ export function describeOutcome(result: ApprovalResult): { tone: 'ok' | 'warn' |
   if (result.outcome === 'REJECTED_VERSION') {
     return { tone: 'warn', text: `The roster moved to version ${result.current_version ?? '?'} since these plans were made. Ask for new plans.` };
   }
+  if (result.outcome === 'INVALID_PLAN') {
+    return { tone: 'warn', text: `This plan no longer fits the roster${result.reason ? `: ${result.reason}` : ''}. Ask for new plans.` };
+  }
   const rules = (result.violations ?? []).map((v) => `${v.crew_id}: ${v.code} ${v.detail}`).join('; ');
   return { tone: 'error', text: `The legality guard refused this plan${rules ? `: ${rules}` : ''}.` };
 }
@@ -58,10 +67,11 @@ export function RecoveryView({ api, identity, liveTick, selected, onSelect, newK
   const list = useAsync(() => api.scenarios(), [api, liveTick]);
   const detail = useAsync<ScenarioDetail | undefined>(
     () => (selected ? api.scenario(selected) : Promise.resolve(undefined)), [api, selected, liveTick]);
-  const [notice, setNotice] = useState<{ tone: 'ok' | 'warn' | 'error'; text: string; resolve?: boolean }>();
+  const [notice, setNotice] = useState<{ tone: 'ok' | 'warn' | 'error'; text: string }>();
   const [busy, setBusy] = useState(false);
   const [reason, setReason] = useState('');
-  // One key per scenario and option, so pressing Approve again after a lost answer cannot approve twice.
+  // One key per scenario and option, so pressing Approve again after a lost answer cannot approve twice. Once an
+  // answer came the key is spent: the same key would only get the same answer back.
   const keys = useRef(new Map<string, string>());
   const decide = canDecide(identity);
   const scenario = detail.data?.scenario;
@@ -85,7 +95,8 @@ export function RecoveryView({ api, identity, liveTick, selected, onSelect, newK
     const key = keys.current.get(id) ?? newKey();
     keys.current.set(id, key);
     const result = await api.approve(option.scenario_id, option.option_id, key);
-    setNotice({ ...describeOutcome(result), resolve: result.resolve_required });
+    keys.current.delete(id);
+    setNotice(describeOutcome(result));
   });
 
   const reject = (scenarioId: string) => run(async () => {
@@ -120,12 +131,7 @@ export function RecoveryView({ api, identity, liveTick, selected, onSelect, newK
         </nav>
         <div className="scenario-detail">
           {notice && (
-            <Message tone={notice.tone}>
-              {notice.text}
-              {notice.resolve && scenario && (
-                <> <button type="button" className="link" onClick={() => void resolve(scenario.scenario_id)}>Ask for new plans</button></>
-              )}
-            </Message>
+            <Message tone={notice.tone}>{notice.text}</Message>
           )}
           {!selected && <Message>Choose a scenario to compare its plans.</Message>}
           {detail.error && <Message tone="error">{detail.error}</Message>}
@@ -137,6 +143,11 @@ export function RecoveryView({ api, identity, liveTick, selected, onSelect, newK
               </p>
               {scenario.status === 'REQUESTED' && <Message>The solver is working; plans arrive within 60 seconds.</Message>}
               {scenario.status === 'NO_LEGAL_PLAN' && <Message tone="warn">The solver found no legal plan for this cluster.</Message>}
+              {scenario.status === 'EXPIRED' && <Message tone="warn">The solver gave no answer in time, or could not plan. Ask for new plans, or wait for the next risk run.</Message>}
+              {scenario.status === 'APPLYING' && <Message>A plan is being applied to the roster.</Message>}
+              {decide && CAN_RESOLVE.includes(scenario.status) && (
+                <p><button type="button" className="secondary" disabled={busy} onClick={() => void resolve(scenario.scenario_id)}>Ask for new plans</button></p>
+              )}
               <div className="options">
                 {detail.data.options.map((option) => (
                   <article key={option.option_id} className="option" aria-label={`Plan ${option.rank}`}>
@@ -148,13 +159,14 @@ export function RecoveryView({ api, identity, liveTick, selected, onSelect, newK
                     </dl>
                     <p>{option.explanation}</p>
                     <ul className="changes">{option.changes.map((change, index) => <li key={index}>{describeChange(change)}</li>)}</ul>
-                    {decide && scenario.status === 'OPTIONS_READY' && (
+                    {option.changes.length === 0 && <p className="meta">This plan changes nothing, so there is nothing to approve.</p>}
+                    {decide && scenario.status === 'OPTIONS_READY' && option.changes.length > 0 && (
                       <button type="button" disabled={busy} onClick={() => void approve(option)}>Approve plan {option.rank}</button>
                     )}
                   </article>
                 ))}
               </div>
-              {decide && (scenario.status === 'OPTIONS_READY' || scenario.status === 'NO_LEGAL_PLAN') && (
+              {decide && CAN_REJECT.includes(scenario.status) && (
                 <form className="reject" onSubmit={(event) => { event.preventDefault(); void reject(scenario.scenario_id); }}>
                   <label>
                     Reason for rejecting every plan

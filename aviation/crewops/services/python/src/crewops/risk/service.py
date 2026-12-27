@@ -4,10 +4,11 @@
   in a group of its own per replica, flight.status.v1 for the actual departure delays known so far and
   roster.changed.v1 to keep the crew world in step with roster-service (crewops.data.roster_sync). Forecasts are
   debounced (RISK_DEBOUNCE_S quiet, RISK_MAX_WAIT_S at most), so a burst of forecasts makes one Monte Carlo run,
-  on the newest forecast with every leg that has already departed pinned to its actual delay.
-- HTTP: POST /runs scores one delay.forecast.v1 body now.
-Every published run also stores the forecast it scored under risk:forecast:{runId}, so recovery-solver plans
-against the same delays the risk items came from.
+  on the newest forecast with every leg of its day that has already departed pinned to its actual delay. A leg is
+  scored with the horizon that covers it at the forecast's time (occurred_at).
+- HTTP: POST /runs scores one delay.forecast.v1 body now; the body must carry occurred_at.
+Every published run also stores the forecast it scored under risk:forecast:{runId}, before the risk items go out, so
+recovery-solver plans against the same delays the risk items came from.
 """
 
 # Author: Animesh Kumar Dubey
@@ -17,6 +18,7 @@ import json
 import logging
 import os
 import threading
+import uuid
 from collections import OrderedDict
 from typing import Any
 
@@ -25,7 +27,6 @@ from fastapi import Body, FastAPI, HTTPException
 from jsonschema import ValidationError
 
 from crewops.common import contracts
-from crewops.common.bus import envelope
 from crewops.common.consumers import (
     ConsumeFn,
     ConsumerRunner,
@@ -42,7 +43,7 @@ from crewops.common.web import base_app
 from crewops.data.roster_sync import TOPIC as ROSTER_TOPIC
 from crewops.data.roster_sync import RosterSync, engine_lock
 from crewops.graph.features import HORIZONS
-from crewops.risk.engine import RiskEngine
+from crewops.risk.engine import RiskEngine, forecast_time_s
 from crewops.risk.publisher import BOARD_TTL_S, RiskPublisher, jittered, read_latest
 
 log = logging.getLogger(__name__)
@@ -77,13 +78,14 @@ class RiskService:
         """Bus handler for delay.forecast.v1: score the run and publish it."""
         contracts.validate(FORECAST_TOPIC, event)
         with engine_lock(self.engine):  # roster changes from roster.changed.v1 wait for the run
-            run = self.engine.run(event)
-        published = self.publisher.publish(run)
+            run = self.engine.run(event, run_time_s=forecast_time_s(event))
         self.publisher.metrics.observe("run", run.elapsed_s)
-        if published is not None and self.publisher.redis is not None:
+        if self.publisher.in_budget(run) and self.publisher.redis is not None:
+            # First, because a scenario opened from the risk items asks the solver for plans at once.
             self.publisher.redis.safe(
                 "set", forecast_key(run.run_id), json.dumps(event), ex=jittered(BOARD_TTL_S, self.publisher.rng)
             )
+        published = self.publisher.publish(run)
         return {
             "run_id": run.run_id,
             "published": published is not None,
@@ -138,11 +140,13 @@ class RiskConsumer:
                 self.actual.popitem(last=False)
 
     def merged(self, forecast: dict[str, Any]) -> dict[str, Any]:
-        """The forecast with every departed leg pinned to its actual delay at every horizon."""
+        """The forecast with every departed leg of its own day pinned to its actual delay at every horizon."""
         with self._lock:
             actual = dict(self.actual)
         if not actual:
             return forecast
+        legs = self.service.engine.table(self.service.engine.day_of(forecast)).index
+        actual = {leg: delay for leg, delay in actual.items() if leg in legs}
         rows = [f for f in forecast.get("forecasts", []) if f["leg_id"] not in actual]
         rows += [
             {"leg_id": leg, "horizon_min": h, "p10": d, "p50": d, "p90": d}
@@ -211,7 +215,7 @@ def create_app(
     @app.post("/runs")
     def run(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         try:
-            return service.handle_forecast(envelope(body))
+            return service.handle_forecast({"event_id": str(uuid.uuid4()), **body})
         except ValidationError as exc:
             raise HTTPException(status_code=422, detail=exc.message) from exc
         except ValueError as exc:

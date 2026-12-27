@@ -100,7 +100,7 @@ gatewayApi:
   addresses: []
   annotations: {}
   # Paths that go to the api-gateway; everything else goes to the console.
-  gatewayPaths: [/api, /notams, /briefings, /risk, /forecast, /ws]
+  gatewayPaths: [/api, /notams, /briefings, /risk, /forecast, /messages, /acks, /ws]
   # Optionally create the GatewayClass too (usually the platform team's job).
   gatewayClass:
     create: false
@@ -116,7 +116,7 @@ ingress:
   tls:
     enabled: true
     secretName: crewops-tls
-  gatewayPaths: [/api, /notams, /briefings, /risk, /forecast, /ws]
+  gatewayPaths: [/api, /notams, /briefings, /risk, /forecast, /messages, /acks, /ws]
 
 networkPolicy:
   enabled: true
@@ -212,7 +212,7 @@ services:
     port: 8090
     allowFrom: [api-gateway, orchestrator]
     hpa: {enabled: false}
-    # One replay leader holds a Lease; a second replica only stands by.
+    # One replica: a second one could run a replay of its own at the same time.
     replicas: 1
     pdb: {enabled: false}
 
@@ -276,7 +276,9 @@ services:
 
   briefing-service:
     enabled: true
-    consumerGroup: briefing-service  # reads risk.items.v1, recovery.options.v1, notam.parsed.v1, wx.observation.v1
+    # Reads risk.items.v1, recovery.options.v1 and notam.parsed.v1 in this group; every pod also reads all facts in a
+    # group of its own.
+    consumerGroup: briefing-service
     kind: python
     command: briefing
     port: 8095
@@ -285,12 +287,12 @@ services:
 
   graph-builder:
     enabled: true
-    consumerGroup: graph-builder  # reads flight.status.v1, wx.observation.v1
     kind: python
     command: graph-builder
     port: 8096
     allowFrom: []
-    # One active builder per region holds a Lease.
+    # One replica: a second one would publish a snapshot of its own every cycle. After a restart it reads the
+    # retained events again (a consumer group of its own), so it needs no shared group.
     replicas: 1
     hpa: {enabled: false}
     pdb: {enabled: false}

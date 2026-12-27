@@ -23,10 +23,12 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.kafka.config.TopicBuilder;
 import org.springframework.kafka.core.KafkaAdmin;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.JwtRequestPostProcessor;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -49,6 +51,7 @@ import dev.animesh.crewops.common.testing.FailureLab.Link;
 import dev.animesh.crewops.ops.client.RosterStandIn;
 import dev.animesh.crewops.ops.client.RosterStandIn.Reply;
 import dev.animesh.crewops.ops.config.AppConfig;
+import dev.animesh.crewops.ops.support.IntegrationTestBase;
 import dev.animesh.crewops.ops.support.TopicProbe;
 
 /**
@@ -85,6 +88,7 @@ class CrewOpsApiFailureIT {
                     .withListener("kafka:19092", kafkaLink::hostAndPort);
             redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
             postgres.start();
+            IntegrationTestBase.ruleSetTable(postgres);
             kafka.start();
             redis.start();
         }
@@ -133,6 +137,9 @@ class CrewOpsApiFailureIT {
 
     @Autowired
     JdbcClient jdbc;
+
+    @Autowired
+    KafkaTemplate<String, String> kafkaTemplate;
 
     @Autowired
     CircuitBreakerRegistry breakers;
@@ -184,10 +191,39 @@ class CrewOpsApiFailureIT {
     }
 
     @Test
+    void plansThatArriveDuringALongPostgresOutageAreStoredAfterIt() throws Exception {
+        String body = mvc.perform(openScenario("cl-pg-cut")).andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        String id = EventJson.mapper().readTree(body).get("scenario_id").asString();
+
+        postgresLink.cut();
+        kafkaTemplate.send(Topics.RECOVERY_OPTIONS, id, """
+                {"event_id": "e-1", "occurred_at": "2026-03-02T12:00:00Z", "scenario_id": "%s", "roster_version": 118,
+                 "status": "OPTIMAL", "options": [{"option_id": "%s-opt1", "rank": 1, "cost": 1, "robustness": 1,
+                 "changes": []}]}""".formatted(id, id)).get();
+        // Longer than ten tries of one second each, after which Spring Kafka would skip the event.
+        Thread.sleep(16_000);
+        postgresLink.restore();
+
+        FailureLab.await(Duration.ofSeconds(60), () -> ready(id), "the plans are stored");
+    }
+
+    private boolean ready(String scenarioId) {
+        try {
+            return "OPTIONS_READY".equals(jdbc.sql("SELECT status FROM ops.scenario WHERE scenario_id = ?")
+                    .param(scenarioId).query(String.class).single());
+        } catch (DataAccessException e) {
+            return false;
+        }
+    }
+
+    @Test
     void kafkaCutOffApprovalsSucceedAndTheEventsWaitInTheOutboxUntilKafkaReturns() throws Exception {
         try (TopicProbe probe = new TopicProbe(kafka.getBootstrapServers(), Topics.RULES_CHANGED)) {
+            jdbc.sql("INSERT INTO roster.duty_rule_set (rule_set_id, version, body) VALUES ('faa-part117-simplified', 12, '{}')")
+                    .update();
             kafkaLink.cut();
-            String subject = "faa-part117-simplified:" + (System.nanoTime() % 1000 + 10);
+            String subject = "faa-part117-simplified:12";
             String body = mvc.perform(post("/api/v1/change-requests").with(RITA).contentType(MediaType.APPLICATION_JSON)
                             .content("{\"kind\": \"RULE_SET\", \"subject\": \"%s\"}".formatted(subject)))
                     .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();

@@ -75,7 +75,7 @@ crewops:
       client-secret: ${ROSTER_CLIENT_SECRET:}
       client-assertion-file: ${ROSTER_CLIENT_ASSERTION_FILE:}
       scope: ${ROSTER_CLIENT_SCOPE:}
-    # Prioritised load shedding: reads are refused (503 + Retry-After) first, decisions never.
+    # Prioritised load shedding: reads are refused (429 + Retry-After) first, decisions never.
     load-shed:
       enabled: ${LOADSHED_ENABLED:true}
       low-limit: ${LOADSHED_LOW_LIMIT:48}
@@ -83,6 +83,13 @@ crewops:
       retry-after: ${LOADSHED_RETRY_AFTER:2s}
     mlflow-base-url: ${MLFLOW_URL:http://localhost:5000}
     scenario-deadline: 60s
+    # An unanswered request is EXPIRED this long after its deadline; an approval cut off halfway is opened again.
+    solve-grace: ${SOLVE_GRACE:2m}
+    apply-grace: 2m
+    sweep-ms: ${SWEEP_MS:15000}
+    # A risk run does not reopen a rejected or unsolvable cluster for this long (same roster, same crews).
+    quiet-period: ${QUIET_PERIOD:30m}
+    risk-stale-after: ${RISK_STALE_AFTER:20m}
     idempotency-ttl: 24h
     sse-timeout: 30m
     outbox:

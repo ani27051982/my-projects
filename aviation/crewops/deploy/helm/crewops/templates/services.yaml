@@ -23,7 +23,9 @@ apiVersion: v1
 kind: Service
 metadata:
   name: {{ include "crewops.name" $c }}
-  labels: {{- include "crewops.labels" $c | nindent 4 }}
+  labels:
+    {{- include "crewops.labels" $c | nindent 4 }}
+    crewops/language: {{ $svc.kind }} # the ServiceMonitor's job name, which the alert rules select
 spec:
   selector: {{- include "crewops.selector" $c | nindent 4 }}
   ports:
@@ -250,6 +252,7 @@ metadata:
     {{- toYaml . | nindent 4 }}
     {{- end }}
 spec:
+  jobLabel: crewops/language # java or python, as in Compose; without it the job is the Service's name
   selector:
     matchLabels: {{- include "crewops.selector" $c | nindent 6 }}
   endpoints:

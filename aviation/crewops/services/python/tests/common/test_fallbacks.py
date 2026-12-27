@@ -139,7 +139,7 @@ def test_notam_cache_short_circuits_while_redis_is_down():
 # LLM down -> template briefing -------------------------------------------------------------------------------
 def test_llm_down_gives_template_briefing_and_no_second_call_while_open():
     handler, db = Counter(), FakeDatabase()
-    facts = FactSheet.build("S-20261223-AM", RISK, OPTIONS, NOTAMS, WEATHER, now=NOW)
+    facts = FactSheet.build("S-20261223-AM", RISK, [OPTIONS], NOTAMS, WEATHER, now=NOW)
     service = BriefingService(BriefingWriter(down_llm(handler, threshold=1)), BriefingStore(db), bus=MemoryBus())
     first = service.create(facts, "dispatcher")
     assert first["template_fallback"] and first["grounded"] and handler.calls == 1
@@ -199,7 +199,7 @@ def test_poller_publishes_new_items_and_skips_a_source_whose_circuit_is_open():
     again = poller.poll_once()  # nothing new: already published items are remembered
     assert again["notams"]["published"] == 0 and again["weather"]["published"] == 0
     tiny = sources.SourcePoller(MemoryBus(), ["KJFK"], notams=FakeNotams(), remember=1)
-    tiny._new("old")
+    tiny._remember("old")
     assert tiny.poll_once()["notams"]["published"] == 1 and tiny._seen_set == {"notam:A1234/26"}
     weather.down = True
     failed = poller.poll_once()

@@ -17,7 +17,7 @@ from crewops.briefing.facts import FactSheet  # noqa: E402
 
 @pytest.fixture
 def facts() -> FactSheet:
-    return FactSheet.build("S-20261223-AM", RISK, OPTIONS, NOTAMS, WEATHER, now=NOW)
+    return FactSheet.build("S-20261223-AM", RISK, [OPTIONS], NOTAMS, WEATHER, now=NOW)
 
 
 @pytest.fixture

@@ -3,6 +3,7 @@
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -16,9 +17,11 @@ from crewops.notam.cache import NotamCache
 from crewops.notam.llm import ChatBackend, LlmError, LlmUnavailable, complete_json
 from crewops.notam.schema import ParsedNotam, llm_json_schema
 from crewops.notam.store import NotamRepository, ReviewQueue
-from crewops.notam.validator import NotamValidator
+from crewops.notam.validator import NotamValidator, daily_hours
 
+log = logging.getLogger(__name__)
 PARSED_TOPIC = "notam.parsed.v1"
+DECIDED = ("CONFIRMED", "CORRECTED")  # by a person
 
 
 class ReviewError(ValueError):
@@ -104,7 +107,19 @@ class NotamService:
         self.metrics.observe("llm", seconds)
         return raw
 
+    def _decided(self, notam_id: str, text: str) -> ParseOutcome | None:
+        """What a person already decided about this same text. The feed repeats NOTAMs; a repeat must not undo it."""
+        doc = self.repo.get(notam_id)
+        if doc is None or doc["status"] not in DECIDED or doc["text"].split() != text.split():
+            return None
+        self.metrics.count(PARSED_TOPIC, "already_decided")
+        parsed = ParsedNotam.model_validate(doc["parsed"])
+        return ParseOutcome(notam_id, doc["station"], doc["status"], parsed)
+
     def parse(self, notam_id: str, station: str, text: str) -> ParseOutcome:
+        decided = self._decided(notam_id, text)
+        if decided is not None:
+            return decided
         raw = self.cache.get(text)
         cached = raw is not None
         if raw is None:
@@ -140,7 +155,8 @@ class NotamService:
     ) -> ParseOutcome:
         self.review.enqueue(notam_id, station, text, proposal, issues)
         self.repo.save(notam_id, station, text, "REVIEW", parsed.to_doc() if parsed else None, issues)
-        self.metrics.count(PARSED_TOPIC, "review")
+        # Daily hours always need a person, so they say nothing about how sure the model is.
+        self.metrics.count(PARSED_TOPIC, "review_daily_hours" if daily_hours(text) else "review")
         return ParseOutcome(notam_id, station, "REVIEW", parsed, issues, cached)
 
     def _publish(self, parsed: ParsedNotam, station: str, confirmed_by: str | None) -> dict[str, Any] | None:
@@ -173,7 +189,7 @@ class NotamService:
         """A person fixes fields; the result must still pass every text check."""
         item = self._item(notam_id)
         merged = {**(item["proposal"] or {}), **fields, "confidence": 1.0}
-        result = self.validator.validate(merged, item["text"], check_confidence=False)
+        result = self.validator.validate(merged, item["text"], machine=False)
         if not result.ok:
             raise ReviewError("the correction still fails a check", result.issues)
         assert result.parsed is not None
@@ -182,8 +198,19 @@ class NotamService:
     def _finish(
         self, item: dict[str, Any], parsed: ParsedNotam, reviewer: str, action: str, status: str
     ) -> ParseOutcome:
-        self.review.resolve(item["notam_id"], reviewer, action, parsed.to_doc())
-        self.repo.save(item["notam_id"], item["station"], item["text"], status, parsed.to_doc(), [], reviewer)
-        event = self._publish(parsed, item["station"], reviewer)
+        notam_id = item["notam_id"]
+        if not self.review.claim(notam_id):
+            raise ReviewError(f"NOTAM {notam_id} is already being resolved by another reviewer")
+        # The item leaves the queue last, so after a failure in between the person can simply repeat the action.
+        try:
+            event = self._publish(parsed, item["station"], reviewer)
+            self.repo.save(notam_id, item["station"], item["text"], status, parsed.to_doc(), [], reviewer)
+            self.review.resolve(notam_id, reviewer, action, parsed.to_doc())
+        except Exception:
+            try:
+                self.review.release(notam_id)
+            except Exception as exc:  # noqa: BLE001 - the claim ends by itself
+                log.warning("claim on NOTAM %s not given back: %s", notam_id, exc)
+            raise
         self.metrics.count(PARSED_TOPIC, status.lower())
-        return ParseOutcome(item["notam_id"], item["station"], status, parsed, [], False, event)
+        return ParseOutcome(notam_id, item["station"], status, parsed, [], False, event)

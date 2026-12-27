@@ -8,7 +8,8 @@ delayed block times. The rule arithmetic below mirrors crewops.common.rules.Rule
 * FDP_MAX and FLIGHT_TIME_MAX: limits from the scheduled report time and segment count.
 * MIN_REST: rest before this duty (fixed), and rest between this duty's delayed release and the
   crew's next scheduled report (the next duty breaks MIN_REST).
-* Cumulative FDP and flight time: the window ends at the delayed last arrival.
+* Cumulative FDP and flight time: the window ends at the delayed last arrival; an earlier duty (or leg, for flight
+  time) counts with the part of it that lies inside.
 
 A missed connection is a change of aircraft inside a duty where the next leg departs before the
 delayed arrival plus the minimum crew connection time.
@@ -23,7 +24,7 @@ from datetime import timedelta
 import numpy as np
 import pandas as pd
 
-from crewops.common.rules import HOUR, Duty, Leg, RuleSet
+from crewops.common.rules import HOUR, Duty, Leg, RuleSet, rest_before, shift
 
 EPS = 1e-9
 MIN_CREW_CONNECT = 30
@@ -75,9 +76,8 @@ class DutySpec:
     fdp_limit: float
     ft_limit: float
     rest_before_violation: bool
-    hist_report_s: np.ndarray
-    hist_fdp: np.ndarray
-    hist_ft: np.ndarray
+    hist_fdp_s: np.ndarray  # (report, last arrival) of every earlier duty
+    hist_flown_s: np.ndarray  # (departure, arrival) of every leg flown in them
     next_report_s: float | None
     hist_release_before_next_s: float
     connections: list[tuple[int, int]] = field(default_factory=list)
@@ -93,6 +93,17 @@ class SpecResult:
 
 def _ts(dt) -> float:
     return dt.timestamp()
+
+
+def _spans(pairs) -> np.ndarray:
+    return np.array([(_ts(a), _ts(b)) for a, b in pairs], dtype=float).reshape(-1, 2)
+
+
+def hours_inside(spans: np.ndarray, start: np.ndarray, end: np.ndarray) -> np.ndarray:
+    """Per path, the hours of all spans that lie inside [start, end] (seconds since the epoch)."""
+    lo = np.maximum(spans[None, :, 0], start[:, None])
+    hi = np.minimum(spans[None, :, 1], end[:, None])
+    return np.maximum(hi - lo, 0.0).sum(axis=1) / HOUR
 
 
 def make_spec(
@@ -111,16 +122,13 @@ def make_spec(
     rest_rule = rules.rule("min_rest")
     rest_violation = False
     if rest_rule is not None:
-        before = [d for d in history if d.report < planned.report]
-        if before:
-            previous = max(before, key=lambda d: d.release)
-            rest = (planned.report - previous.release).total_seconds() / HOUR
-            rest_violation = rest < rest_rule["hours"] - EPS
+        rest = rest_before(history, planned)
+        rest_violation = rest is not None and rest < rest_rule["hours"] - EPS
     next_report = None
     rel_before = -np.inf
     if next_duty is not None:
         next_report = _ts(next_duty.report)
-        rels = [_ts(d.release) for d in history if d.report < next_duty.report]
+        rels = [_ts(d.release) for d in history if _ts(d.report) < next_report]
         rel_before = max(rels) if rels else -np.inf
     tails = table.tail[idx]
     conns = [(i, i + 1) for i in range(len(legs) - 1) if tails[i] != tails[i + 1]]
@@ -134,9 +142,8 @@ def make_spec(
         fdp_limit=rules.fdp_limit(planned),
         ft_limit=rules.flight_time_limit(planned),
         rest_before_violation=rest_violation,
-        hist_report_s=np.array([_ts(d.report) for d in history], dtype=float),
-        hist_fdp=np.array([d.fdp_hours for d in history], dtype=float),
-        hist_ft=np.array([d.flight_hours for d in history], dtype=float),
+        hist_fdp_s=_spans((d.report, d.last_arr) for d in history),
+        hist_flown_s=_spans((leg.dep, leg.arr) for d in history for leg in d.legs if not leg.deadhead),
         next_report_s=next_report,
         hist_release_before_next_s=rel_before,
         connections=conns,
@@ -176,12 +183,9 @@ class BreachScorer:
                     hit = hit | (rest < rule["hours"] - EPS)
             else:  # cumulative_fdp | cumulative_flight_time
                 start = last_arr - rule["window_hours"] * HOUR
-                inside = (spec.hist_report_s[None, :] >= start[:, None]) & (
-                    spec.hist_report_s[None, :] <= last_arr[:, None]
-                )
-                hist = spec.hist_fdp if kind == "cumulative_fdp" else spec.hist_ft
+                spans = spec.hist_fdp_s if kind == "cumulative_fdp" else spec.hist_flown_s
                 today = fdp if kind == "cumulative_fdp" else ft
-                hit = (inside * hist[None, :]).sum(axis=1) + today > rule["max_hours"] + EPS
+                hit = hours_inside(spans, start, last_arr) + today > rule["max_hours"] + EPS
             codes[code] = codes[code] | hit if code in codes else hit
         breach = np.zeros(n, dtype=bool)
         for hit in codes.values():
@@ -195,7 +199,12 @@ class BreachScorer:
 def delayed_duty(rules: RuleSet, legs: list[Leg], dep_delay: list[float], arr_delay: list[float]) -> Duty:
     """The duty with delayed legs and the report kept at its scheduled time (for RuleSet.check)."""
     moved = tuple(
-        Leg(leg.dep + timedelta(minutes=float(dd)), leg.arr + timedelta(minutes=float(ad)), leg.deadhead, leg.leg_id)
+        Leg(
+            shift(leg.dep, timedelta(minutes=float(dd))),
+            shift(leg.arr, timedelta(minutes=float(ad))),
+            leg.deadhead,
+            leg.leg_id,
+        )
         for leg, dd, ad in zip(legs, dep_delay, arr_delay, strict=True)
     )
     return Duty(moved, rules.report_before + timedelta(minutes=float(dep_delay[0])), rules.release_after)

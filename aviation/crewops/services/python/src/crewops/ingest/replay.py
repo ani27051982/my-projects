@@ -1,7 +1,8 @@
 """Replays a day's legs as flight.status.v1 events and weather as wx.observation.v1, in time order.
 
-Each leg yields a SCHEDULED event two hours before departure, then DEPARTED and ARRIVED at its
-actual times, or CANCELLED when it has no actual departure. The replay clock runs at a speed
+Each leg yields a SCHEDULED event six hours before departure (the longest forecast horizon, so a snapshot
+holds every leg it should forecast), then DEPARTED and ARRIVED at its actual times, or CANCELLED when it
+has no actual departure. The replay clock runs at a speed
 factor (60 means one simulated hour per real minute; 0 means as fast as possible) and resumes from
 the offset it reached after a stop.
 """
@@ -9,6 +10,7 @@ the offset it reached after a stop.
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -17,13 +19,16 @@ from typing import Any
 
 import pandas as pd
 
-from crewops.common.bus import Bus
+from crewops.common.bus import Bus, DeliveryError
+from crewops.data.network_sim import HORIZONS
 from crewops.ingest import metar
 
+log = logging.getLogger(__name__)
 FLIGHT_TOPIC = "flight.status.v1"
 WX_TOPIC = "wx.observation.v1"
 STATUSES = ("SCHEDULED", "DEPARTED", "ARRIVED", "CANCELLED")
-ANNOUNCE = timedelta(hours=2)
+ANNOUNCE = timedelta(minutes=max(HORIZONS))
+RETRY_S = 2.0  # pause before an event the broker did not take is sent again
 
 
 @dataclass(frozen=True, order=True)
@@ -162,8 +167,13 @@ class Replayer:
                 if self._stop.is_set():
                     self.state = "STOPPED"
                     return published
-            self.bus.publish(ev.topic, ev.key, ev.payload)
             prev = ev.at
+            try:
+                self.bus.publish(ev.topic, ev.key, ev.payload)
+            except DeliveryError as exc:
+                log.warning("replay event %d is sent again in %gs: %s", self.offset, RETRY_S, exc)
+                self.wait(RETRY_S)
+                continue
             self.offset += 1
             published += 1
         self.state = "DONE"

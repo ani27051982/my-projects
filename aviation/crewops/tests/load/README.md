@@ -9,10 +9,11 @@
 | risk_board | `GET /api/v1/risks`, sometimes `GET /api/v1/scenarios` | 500 ms (p99 1.5 s) | The console reads the board many times a cycle; it is served from Redis |
 | forecast | `POST /forecast` for a four-leg rotation | 2 s | One model call per request |
 | notam | `POST /notams/parse` | 3 s | The LLM call, or the stand-in |
-| recovery | open a recovery request (scheduler-1), wait for plans, approve the best (dispatcher-1) | plans within 60 s; approve 2 s | The design's solve target: p95 under 60 s |
+| recovery | open a recovery request (scheduler-1; an open one for that cluster is rejected first), wait for plans, approve the best one that changes something (dispatcher-1) | plans within 60 s; approve 2 s | The design's solve target: p95 under 60 s |
 
 Across all flows fewer than 1% of requests may fail and 99% of checks must pass. A `409` on an approval (the
-roster moved meanwhile) is expected and counted separately: CrewOps re-solves instead of writing blindly.
+roster moved meanwhile) is expected and counted separately: CrewOps re-solves instead of writing blindly. A run
+without clusters on the risk board, without a plan that changes something or without one applied approval fails.
 
 ## Run it
 
@@ -24,7 +25,8 @@ cp .env.example .env
 # The gateway's per-user rate limits (20 requests a second) would refuse a load test; raise them for it.
 printf 'RATE_API_REPLENISH=500\nRATE_API_BURST=1000\nRATE_FORECAST_REPLENISH=200\nRATE_FORECAST_BURST=400\nRATE_NOTAMS_REPLENISH=200\nRATE_NOTAMS_BURST=400\n' >> .env
 docker compose up -d --build --wait
-docker compose --profile replay run --rm replay-day
+docker compose exec -T ingest-service crewops roster seed      # approvals need the simulated roster
+docker compose --profile replay run --rm replay-day            # wait until the console shows crews at risk
 ```
 
 Then, with k6 installed, or with its Docker image:

@@ -65,6 +65,25 @@ def norm_runway(runway: str | None) -> str | None:
     return "/".join(sorted(ends))
 
 
+def body_of(text: str) -> str:
+    """Item E on one line, in capitals."""
+    found = _E.search(text.upper())
+    return " ".join(found.group(1).split()) if found else ""
+
+
+def closed_runways(body: str) -> set[str | None]:
+    return {norm_runway(r) for r in _RWY_CLOSED.findall(body)}
+
+
+def ils_ends(body: str) -> set[str | None]:
+    return {norm_runway(a or b) for a, b in _ILS_END.findall(body)}
+
+
+def estimated_end(text: str) -> bool:
+    found = _END.search(text.upper())
+    return bool(found and found.group(2))
+
+
 def classify(body: str) -> str:
     if re.search(r"\bAD\s+CLSD\b|AERODROME\s+CLOSED", body):
         return "AD_CLOSED"
@@ -91,8 +110,7 @@ def parse(text: str) -> dict[str, Any]:
     airport = _AIRPORT.search(text)
     start_m = _START.search(text)
     end_m = _END.search(text)
-    body_m = _E.search(text)
-    body = " ".join(body_m.group(1).split()) if body_m else ""
+    body = body_of(text)
     kind = classify(body)
 
     qcode = _QCODE.search(text)
@@ -116,7 +134,7 @@ def parse(text: str) -> dict[str, Any]:
     start = stamp(start_m.group(1)) if start_m else datetime(1970, 1, 1, tzinfo=UTC)
     if not (notam_id and airport and start_m):
         confidence = min(confidence, 0.2)
-    estimated = bool(end_m and end_m.group(2))
+    estimated = estimated_end(text)
     if end_m and end_m.group(1) != "PERM":
         end = stamp(end_m.group(1))
     else:  # permanent or missing end: no window can be planned around, so a person must look

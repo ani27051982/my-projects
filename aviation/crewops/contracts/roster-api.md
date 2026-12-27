@@ -21,7 +21,7 @@ shared secret exists. The old `X-Service-Token` header is accepted only when ros
 | 200 applied | `{"applied": true, "roster_version": 119}` (repeat of the same option id returns the same body) |
 | 409 version moved | `{"applied": false, "current_version": 120}` |
 | 422 guard failed | `{"applied": false, "violations": [{"crew_id": "R-007", "code": "MIN_REST", "detail": "..."}]}` |
-| 400 | invalid change, or an `Idempotency-Key` that is not the option id |
+| 400 | invalid change (a crew does not hold the pairing, an unknown crew, no changes at all), or an `Idempotency-Key` that is not the option id; `detail` says which. crew-ops-api shows it as outcome `INVALID_PLAN` |
 | 503 | PostgreSQL unreachable; `Retry-After: 5`. Answered within the pool's connection timeout (2 s) |
 
 The option id is the idempotency key of an apply (IETF Idempotency-Key draft 09 semantics: a repeat returns

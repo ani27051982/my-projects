@@ -7,7 +7,7 @@ with CircuitOpenError instead of waiting for server selection, and notam-service
 # Author: Animesh Kumar Dubey
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pymongo import ASCENDING, DESCENDING
@@ -19,6 +19,7 @@ from crewops.common.telemetry import Metrics
 
 STATUSES = ("ACCEPTED", "REVIEW", "CONFIRMED", "CORRECTED")
 CALL_TTL_SECONDS = 30 * 24 * 3600
+CLAIM_S = 60  # longer than a decision takes, the wait for the broker (up to 11 s) included
 
 
 def _now() -> datetime:
@@ -135,6 +136,20 @@ class ReviewQueue:
     def list(self, status: str = "OPEN", limit: int = 100) -> list[dict[str, Any]]:
         cursor = self.items.find({"status": status}).sort("created_at", DESCENDING).limit(limit)
         return [d for d in map(_clean, cursor) if d is not None]
+
+    def claim(self, notam_id: str) -> bool:
+        """Takes an open item for one decision, so only one reviewer publishes it. False when someone else has it or
+        it was resolved. A claim that is never given back ends after CLAIM_S."""
+        now = _now()
+        taken = self.items.update_one(
+            {"notam_id": notam_id, "status": "OPEN", "claimed_until": {"$not": {"$gt": now}}},
+            {"$set": {"claimed_until": now + timedelta(seconds=CLAIM_S)}},
+        )
+        return taken.matched_count == 1
+
+    def release(self, notam_id: str) -> None:
+        """Gives a claimed item back after a decision that failed."""
+        self.items.update_one({"notam_id": notam_id}, {"$set": {"claimed_until": None}})
 
     def resolve(self, notam_id: str, reviewer: str, action: str, final: dict[str, Any]) -> None:
         self.items.update_one(

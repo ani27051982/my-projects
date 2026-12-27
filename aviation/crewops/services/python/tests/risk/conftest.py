@@ -3,6 +3,7 @@
 # Author: Animesh Kumar Dubey
 import fnmatch
 
+import pandas as pd
 import pytest
 
 from crewops.data import crews as cr
@@ -66,4 +67,5 @@ def engine(risk_world):
 
 @pytest.fixture(scope="session")
 def forecast(storm_day):
-    return ns.forecast_payload(storm_day.forecasts, "storm-run")
+    before = storm_day.planned["sched_dep"].min() - pd.Timedelta(hours=3)
+    return ns.forecast_payload(storm_day.forecasts, "storm-run", as_of=before)

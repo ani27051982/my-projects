@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
@@ -26,13 +27,13 @@ class EventSchemaTest {
                         new RiskItem("r2", "C-042", "MISSED_CONNECTION", 0.7, "P-0413", null, "cl-1")))),
                 Arguments.of(Topics.RECOVERY_REQUESTED, new RecoveryRequested("e2", NOW, "sc-1", "cl-1",
                         List.of("r1"), List.of("C-041"), 60, 118)),
-                Arguments.of(Topics.RECOVERY_OPTIONS, new RecoveryOptions("e3", NOW, "sc-1", "OPTIMAL", true, 1.5,
+                Arguments.of(Topics.RECOVERY_OPTIONS, new RecoveryOptions("e3", NOW, "sc-1", 118L, "OPTIMAL", true, 1.5,
                         List.of("MIN_REST"), List.of(new RecoveryOption("opt-1", 1, 120.5, 0.8, 1,
                         List.of(Change.reserve("P-0412", "C-041", "R-007")), "Reserve R-007 covers P-0412")))),
                 Arguments.of(Topics.ROSTER_CHANGED, new RosterChanged("e4", NOW, "opt-1", "sc-1", 119,
                         List.of("C-041", "R-007"), List.of(Change.reserve("P-0412", "C-041", "R-007"),
                         Change.swap("C-1", "P-1", "C-2", "P-2"), Change.deadhead("C-1", "L9", "P-1"),
-                        Change.cancel("L3", "P-1")), "ops-anna")),
+                        Change.cancel("L3", "P-1")), Map.of("P-1", List.of("C-1")), "ops-anna")),
                 Arguments.of(Topics.RULES_CHANGED, new RulesChanged("e5", NOW, "faa-part117-simplified", 2, "rules-bob")),
                 Arguments.of(Topics.BRIEFING_READY, new BriefingReady("e6", NOW, "b-1", "shift-1", 3, true, false)));
     }
@@ -72,9 +73,11 @@ class EventSchemaTest {
     @Test
     void optionsHavePlanOnlyWhenSolvedWithOptions() {
         RecoveryOption opt = new RecoveryOption("o", 1, 1, 0.5, null, List.of(), null);
-        assertThat(new RecoveryOptions("e", NOW, "s", "FEASIBLE", null, null, null, List.of(opt)).hasPlan()).isTrue();
-        assertThat(new RecoveryOptions("e", NOW, "s", "OPTIMAL", null, null, null, List.of()).hasPlan()).isFalse();
-        assertThat(new RecoveryOptions("e", NOW, "s", "OPTIMAL", null, null, null, null).hasPlan()).isFalse();
-        assertThat(new RecoveryOptions("e", NOW, "s", "NO_LEGAL_PLAN", null, null, null, List.of(opt)).hasPlan()).isFalse();
+        assertThat(new RecoveryOptions("e", NOW, "s", 118L, "FEASIBLE", null, null, null, List.of(opt)).hasPlan()).isTrue();
+        assertThat(new RecoveryOptions("e", NOW, "s", 118L, "OPTIMAL", null, null, null, List.of()).hasPlan()).isFalse();
+        assertThat(new RecoveryOptions("e", NOW, "s", 118L, "OPTIMAL", null, null, null, null).hasPlan()).isFalse();
+        assertThat(new RecoveryOptions("e", NOW, "s", 118L, "NO_LEGAL_PLAN", null, null, null, List.of(opt)).hasPlan()).isFalse();
+        assertThat(new RecoveryOptions("e", NOW, "s", 118L, "TIMEOUT_NO_PLAN", null, null, null, List.of()).undecided()).isTrue();
+        assertThat(new RecoveryOptions("e", NOW, "s", 118L, "NO_LEGAL_PLAN", null, null, null, List.of()).undecided()).isFalse();
     }
 }

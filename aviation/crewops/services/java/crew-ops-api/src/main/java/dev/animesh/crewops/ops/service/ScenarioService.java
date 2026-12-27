@@ -6,15 +6,19 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.JsonNode;
@@ -46,7 +50,8 @@ import dev.animesh.crewops.ops.repo.ScenarioRepository;
 
 /**
  * Scenario life cycle: open one per risk cluster and ask the solver for plans, store the plans,
- * and approve one plan by applying it through roster-service.
+ * and approve one plan by applying it through roster-service. A scenario the solver never answers
+ * expires, so its cluster can be opened again.
  */
 @Service
 public class ScenarioService {
@@ -93,14 +98,18 @@ public class ScenarioService {
 
     // --- opening -----------------------------------------------------------------------------
 
-    /** risk.items.v1: one scenario per cluster that has no open scenario yet. */
+    /**
+     * risk.items.v1: one scenario per cluster that has no open scenario yet. A cluster that was rejected or has
+     * no legal plan comes back only when the roster or its crews changed, or after the quiet period; the
+     * controller can still ask for plans from the risk board at any time.
+     */
     public List<Scenario> onRiskItems(RiskItemsEvent event) {
         Map<String, List<RiskItem>> byCluster = new LinkedHashMap<>();
         event.items().forEach(i -> byCluster.computeIfAbsent(i.clusterId(), k -> new java.util.ArrayList<>()).add(i));
         return byCluster.entrySet().stream()
                 .map(e -> open(e.getKey(),
                         e.getValue().stream().map(RiskItem::crewId).distinct().toList(),
-                        e.getValue().stream().map(RiskItem::riskId).distinct().toList(), "risk-engine"))
+                        e.getValue().stream().map(RiskItem::riskId).distinct().toList(), "risk-engine", true))
                 .flatMap(Optional::stream)
                 .toList();
     }
@@ -110,11 +119,12 @@ public class ScenarioService {
         if (clusterId == null || clusterId.isBlank() || crewIds == null || crewIds.isEmpty()) {
             throw new BadRequestException("cluster_id and crew_ids are required");
         }
-        return open(clusterId, crewIds, riskIds == null ? List.of() : riskIds, actor)
+        return open(clusterId, crewIds, riskIds == null ? List.of() : riskIds, actor, false)
                 .orElseThrow(() -> new ConflictException("cluster " + clusterId + " already has an open scenario"));
     }
 
-    private Optional<Scenario> open(String clusterId, List<String> crewIds, List<String> riskIds, String actor) {
+    private Optional<Scenario> open(String clusterId, List<String> crewIds, List<String> riskIds, String actor,
+                                    boolean quietly) {
         Optional<Scenario> opened = tx.execute(status -> {
             scenarios.lockCluster(clusterId);
             if (scenarios.findOpenByCluster(clusterId).isPresent()) {
@@ -122,6 +132,9 @@ public class ScenarioService {
             }
             long version = roster.currentVersion();
             Instant now = clock.instant();
+            if (quietly && scenarios.settledSince(clusterId, version, crewIds, now.minus(props.quietPeriod()))) {
+                return Optional.<Scenario>empty();
+            }
             Scenario s = new Scenario("sc-" + UUID.randomUUID(), clusterId, List.copyOf(riskIds), List.copyOf(crewIds),
                     ScenarioStatus.REQUESTED, now.plus(props.scenarioDeadline()), now, now, version);
             scenarios.insert(s);
@@ -137,10 +150,11 @@ public class ScenarioService {
     /** Re-solve after the roster moved: request plans again against the current roster version. */
     public Scenario resolve(String scenarioId, String actor) {
         Scenario updated = tx.execute(status -> {
-            Scenario s = scenarios.find(scenarioId).orElseThrow(() -> new NotFoundException("unknown scenario " + scenarioId));
+            Scenario s = locked(scenarioId);
             if (s.status() == ScenarioStatus.APPLIED) {
                 throw new ConflictException("scenario " + scenarioId + " is already applied");
             }
+            refuseWhileApplying(s);
             long version = roster.currentVersion();
             Instant now = clock.instant();
             scenarios.requestAgain(scenarioId, version, now.plus(props.scenarioDeadline()), now);
@@ -157,23 +171,48 @@ public class ScenarioService {
         return (int) Math.clamp(props.scenarioDeadline().toSeconds(), 1, 600);
     }
 
+    /** Timer: gives up on requests the solver never answered and opens approvals again that were cut off halfway. */
+    @Scheduled(fixedDelayString = "${crewops.ops.sweep-ms:15000}")
+    public void sweep() {
+        try {
+            Instant now = clock.instant();
+            List<String> changed = tx.execute(status -> {
+                List<String> expired = scenarios.expireRequested(now.minus(props.solveGrace()), now);
+                expired.forEach(id -> audit.append("crew-ops-api", "SCENARIO_EXPIRED", id, Map.of("reason", "no answer from the solver")));
+                List<String> reopened = scenarios.reopenApplying(now.minus(props.applyGrace()), now);
+                reopened.forEach(id -> audit.append("crew-ops-api", "SCENARIO_REOPENED", id, Map.of("reason", "approval cut off")));
+                return Stream.concat(expired.stream(), reopened.stream()).toList();
+            });
+            changed.forEach(id -> stream.publish("scenario", detail(id)));
+        } catch (DataAccessException | TransactionException e) {
+            log.warn("scenario sweep paused, database unavailable: {}", e.getMessage());
+        }
+    }
+
     // --- options -----------------------------------------------------------------------------
 
-    /** recovery.options.v1: store the plans and move the scenario on. */
+    /**
+     * recovery.options.v1: the plans take the place of the earlier ones and the scenario moves on. An answer made
+     * for another roster version than the scenario's comes from before a re-solve and is ignored. An answer without a
+     * plan for lack of time or data ends as EXPIRED: it can be asked again, by a person or by the next risk run.
+     */
     public void onOptions(RecoveryOptions event) {
         Optional<ScenarioDetail> detail = tx.execute(status -> {
-            Optional<Scenario> found = scenarios.find(event.scenarioId());
-            if (found.isEmpty() || !found.get().status().open()) {
-                log.warn("ignoring recovery.options.v1 for scenario {} ({})", event.scenarioId(),
-                        found.map(s -> s.status().name()).orElse("unknown"));
+            Optional<Scenario> found = scenarios.findForUpdate(event.scenarioId());
+            if (found.isEmpty() || !found.get().status().awaitsPlans()
+                    || !Objects.equals(event.rosterVersion(), found.get().rosterVersion())) {
+                log.warn("ignoring recovery.options.v1 for scenario {} at roster version {} ({})", event.scenarioId(),
+                        event.rosterVersion(), found.map(s -> s.status() + " at " + s.rosterVersion()).orElse("unknown"));
                 return Optional.<ScenarioDetail>empty();
             }
             List<RecoveryOption> options = event.options() == null ? List.of() : event.options();
-            options.forEach(o -> scenarios.insertOption(event.scenarioId(), o));
-            ScenarioStatus next = event.hasPlan() ? ScenarioStatus.OPTIONS_READY : ScenarioStatus.NO_LEGAL_PLAN;
+            scenarios.replaceOptions(event.scenarioId(), options);
+            ScenarioStatus next = event.hasPlan() ? ScenarioStatus.OPTIONS_READY
+                    : event.undecided() ? ScenarioStatus.EXPIRED : ScenarioStatus.NO_LEGAL_PLAN;
             scenarios.updateStatus(event.scenarioId(), next, clock.instant());
             audit.append("recovery-solver", "OPTIONS_RECEIVED", event.scenarioId(),
-                    Map.of("solver_status", event.status(), "options", options.size()));
+                    Map.of("solver_status", event.status(), "options", options.size(),
+                            "binding_rules", event.bindingRules() == null ? List.of() : event.bindingRules()));
             return Optional.of(new ScenarioDetail(scenarios.find(event.scenarioId()).orElseThrow(),
                     scenarios.options(event.scenarioId())));
         });
@@ -186,7 +225,9 @@ public class ScenarioService {
      * Approves an option. Redis SET NX on idem:{key} is the fast path; the unique idempotency_key in
      * ops.decision is the final guard, so approvals keep working while Redis is down. A repeated key
      * returns the first result; a key already used for another request is a 422 (Idempotency-Key
-     * draft 09).
+     * draft 09). While roster-service applies the plan the scenario is APPLYING and takes no other decision.
+     * When no answer comes it is OPTIONS_READY again; approving the same plan once more is safe, because
+     * roster-service returns the first result for a repeated option id.
      */
     public ApprovalResult approve(String scenarioId, String optionId, String idempotencyKey, String user) {
         if (idempotencyKey == null || idempotencyKey.isBlank()) {
@@ -206,36 +247,37 @@ public class ScenarioService {
                     idempotencyKey);
         }
 
-        Scenario scenario = scenarios.find(scenarioId)
-                .orElseThrow(() -> new NotFoundException("unknown scenario " + scenarioId));
-        OptionView option = scenarios.findOption(optionId)
-                .filter(o -> o.scenarioId().equals(scenarioId))
-                .orElseThrow(() -> new NotFoundException("option " + optionId + " is not part of " + scenarioId));
-        if (scenario.status() != ScenarioStatus.OPTIONS_READY) {
-            throw new ConflictException("scenario " + scenarioId + " is " + scenario.status());
+        RosterGateway.ApplyCommand command = tx.execute(status -> startApplying(scenarioId, optionId, user));
+        ApplyResponse response;
+        try {
+            response = roster.apply(command);
+        } catch (RuntimeException e) {
+            scenarios.updateStatus(scenarioId, ScenarioStatus.OPTIONS_READY, clock.instant());
+            throw e;
         }
-
-        ApplyResponse response = roster.apply(new RosterGateway.ApplyCommand(optionId, scenarioId,
-                scenario.rosterVersion(), user, option.changes()));
         ApprovalResult result = switch (response) {
-            case ApplyResponse.Applied a -> result(scenarioId, optionId, DecisionOutcome.APPLIED, a.rosterVersion(), null, null);
+            case ApplyResponse.Applied a -> result(scenarioId, optionId, DecisionOutcome.APPLIED, a.rosterVersion(),
+                    null, null, null);
             case ApplyResponse.VersionMoved m -> result(scenarioId, optionId, DecisionOutcome.REJECTED_VERSION, null,
-                    m.currentVersion(), null);
+                    m.currentVersion(), null, null);
+            case ApplyResponse.InvalidPlan i -> result(scenarioId, optionId, DecisionOutcome.INVALID_PLAN, null, null,
+                    null, i.reason());
             case ApplyResponse.GuardFailed g -> result(scenarioId, optionId, DecisionOutcome.REJECTED_GUARD, null, null,
-                    g.violations());
+                    g.violations(), null);
         };
+        ScenarioStatus next = result.outcome() == DecisionOutcome.APPLIED ? ScenarioStatus.APPLIED
+                : ScenarioStatus.OPTIONS_READY;
 
         try {
             tx.executeWithoutResult(status -> {
                 decisions.insert(new DecisionRow(result.decisionId(), scenarioId, optionId, user, idempotencyKey,
                         result.outcome().name(), EventJson.write(result)));
-                if (result.outcome() == DecisionOutcome.APPLIED) {
-                    scenarios.updateStatus(scenarioId, ScenarioStatus.APPLIED, clock.instant());
-                }
+                scenarios.updateStatus(scenarioId, next, clock.instant());
                 audit.append(user, "SCENARIO_" + result.outcome().name(), scenarioId,
                         Map.of("option_id", optionId, "decision_id", result.decisionId()));
             });
         } catch (DuplicateKeyException e) {
+            scenarios.updateStatus(scenarioId, next, clock.instant());
             return replayApproval(decisions.findByKey(idempotencyKey).orElseThrow(), scenarioId, optionId);
         }
         remember(redisKey, result.decisionId());
@@ -243,6 +285,31 @@ public class ScenarioService {
                 .addKeyValue("outcome", result.outcome()).log("scenario decision recorded");
         stream.publish("scenario", detail(scenarioId));
         return result;
+    }
+
+    /** Checks the request and takes the scenario to APPLYING, in one transaction. */
+    private RosterGateway.ApplyCommand startApplying(String scenarioId, String optionId, String user) {
+        Scenario scenario = locked(scenarioId);
+        OptionView option = scenarios.findOption(optionId)
+                .filter(o -> o.scenarioId().equals(scenarioId))
+                .orElseThrow(() -> new NotFoundException("option " + optionId + " is not part of " + scenarioId));
+        if (scenario.status() != ScenarioStatus.OPTIONS_READY) {
+            throw new ConflictException("scenario " + scenarioId + " is " + scenario.status());
+        }
+        scenarios.updateStatus(scenarioId, ScenarioStatus.APPLYING, clock.instant());
+        return new RosterGateway.ApplyCommand(optionId, scenarioId, scenario.rosterVersion(), user, option.changes());
+    }
+
+    /** The scenario with its row locked until the transaction ends. */
+    private Scenario locked(String scenarioId) {
+        return scenarios.findForUpdate(scenarioId)
+                .orElseThrow(() -> new NotFoundException("unknown scenario " + scenarioId));
+    }
+
+    private static void refuseWhileApplying(Scenario s) {
+        if (s.status() == ScenarioStatus.APPLYING) {
+            throw new ConflictException("a plan of scenario " + s.scenarioId() + " is being applied right now");
+        }
     }
 
     /**
@@ -271,8 +338,8 @@ public class ScenarioService {
         Scenario rejected;
         try {
             rejected = tx.execute(status -> {
-                Scenario s = scenarios.findForUpdate(scenarioId)
-                        .orElseThrow(() -> new NotFoundException("unknown scenario " + scenarioId));
+                Scenario s = locked(scenarioId);
+                refuseWhileApplying(s);
                 if (s.status() == ScenarioStatus.APPLIED || s.status() == ScenarioStatus.REJECTED) {
                     throw new ConflictException("scenario " + scenarioId + " is already decided (" + s.status() + ")");
                 }
@@ -329,9 +396,10 @@ public class ScenarioService {
     }
 
     private static ApprovalResult result(String scenarioId, String optionId, DecisionOutcome outcome, Long rosterVersion,
-                                         Long currentVersion, List<RosterViolation> violations) {
+                                         Long currentVersion, List<RosterViolation> violations, String reason) {
+        boolean resolve = outcome == DecisionOutcome.REJECTED_VERSION || outcome == DecisionOutcome.INVALID_PLAN;
         return new ApprovalResult("dec-" + UUID.randomUUID(), scenarioId, optionId, outcome, rosterVersion,
-                currentVersion, violations, outcome == DecisionOutcome.REJECTED_VERSION, false);
+                currentVersion, violations, reason, resolve, false);
     }
 
     private static ApprovalResult replay(DecisionRow row) {

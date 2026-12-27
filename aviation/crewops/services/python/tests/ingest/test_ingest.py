@@ -10,11 +10,12 @@ from fastapi.testclient import TestClient
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from crewops.common.bus import MemoryBus
+from crewops.common.bus import DeliveryError, MemoryBus
 from crewops.data import network_sim as ns
 from crewops.ingest import metar
 from crewops.ingest.replay import FLIGHT_TOPIC, STATUSES, WX_TOPIC, Replayer, flight_events, timeline, weather_events
 from crewops.ingest.service import ReplayRequest, create_app, simulated_source
+from crewops.ingest.sources import SourcePoller
 
 
 @pytest.fixture(scope="module")
@@ -191,3 +192,58 @@ def test_metar_without_visibility_or_weather_has_neither_group():
     raw = metar.encode("KDEN", at, temp_c=20.0, wind_kt=12.0)
     assert raw == "KDEN 021551Z AUTO 27012KT 20/16 A2992"
     assert metar.decode(raw)["visibility_mi"] is None and not metar.decode(raw)["thunderstorm"]
+
+
+@pytest.mark.parametrize(
+    ("group", "miles"),
+    [("M1/4SM", 0.25), ("1/2SM", 0.5), ("P6SM", 6.0), ("M1/8SM", 0.125), ("2 1/4SM", 2.25), ("10SM", 10.0)],
+)
+def test_visibility_below_and_above_the_scale_is_read(group, miles):
+    got = metar.decode(f"KATL 021552Z 00000KT {group} FG VV002 18/18 A2992")
+    assert got["visibility_mi"] == miles and got["station"] == "KATL"
+
+
+@pytest.mark.parametrize("prefix", ["METAR ", "SPECI ", ""])
+def test_the_report_type_in_front_is_not_the_station(prefix):
+    from crewops.ingest.sources import observation
+
+    raw = f"{prefix}KATL 021552Z 00000KT M1/4SM FG VV002 18/18 A2992"
+    got = observation(raw, datetime(2026, 6, 2, 16, 0, tzinfo=UTC))
+    assert (got["station"], got["visibility_mi"], got["raw"]) == ("KATL", 0.25, raw)
+
+
+class FlakyBus(MemoryBus):
+    """The broker does not confirm the first `fail` messages."""
+
+    def __init__(self, fail: int) -> None:
+        super().__init__()
+        self.fail = fail
+
+    def publish(self, topic, key, payload):
+        if self.fail > 0:
+            self.fail -= 1
+            raise DeliveryError("broker away")
+        return super().publish(topic, key, payload)
+
+
+def test_the_replay_waits_for_the_broker_and_skips_no_event(day):
+    legs, _ = day
+    events = timeline(legs.head(3))
+    bus, pauses = FlakyBus(fail=2), []
+    rep = Replayer(bus, events, speed=0, sleep=pauses.append)
+    assert rep.run() == len(events) and rep.state == "DONE" and len(pauses) == 2
+    assert [m["event_id"] for m in bus.messages["flight.status.v1"]] == [e.payload["event_id"] for e in events]
+
+
+def test_an_observation_the_broker_did_not_take_is_published_in_the_next_cycle():
+    class Weather:
+        name = "w"
+
+        def fetch(self, stations):
+            obs = {"station": "KJFK", "observed_at": "2026-06-01T12:51:00+00:00", "raw": "KJFK 011251Z"}
+            return [obs | dict.fromkeys(("temp_c", "wind_kt", "gust_kt", "visibility_mi", "precip_in"))]
+
+    bus = FlakyBus(fail=1)
+    poller = SourcePoller(bus, ["KJFK"], weather=Weather())
+    assert poller.poll_once()["weather"]["status"] == "undelivered"
+    assert poller.poll_once()["weather"]["published"] == 1 and poller.poll_once()["weather"]["published"] == 0

@@ -24,6 +24,10 @@ public interface RosterGateway {
         record VersionMoved(long currentVersion) implements ApplyResponse {
         }
 
+        /** The plan does not fit the roster as it is, e.g. a crew no longer holds the pairing (400). */
+        record InvalidPlan(String reason) implements ApplyResponse {
+        }
+
         record GuardFailed(List<RosterViolation> violations) implements ApplyResponse {
         }
     }

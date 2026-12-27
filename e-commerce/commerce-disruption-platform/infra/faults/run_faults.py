@@ -193,13 +193,15 @@ def first_model_fails(p: Platform) -> None:
         for name in ("agent-primary", "agent-backup"):
             call("POST", f"{MODELS}/control/{name}", body={})
     print("-- both models are back", flush=True)
+    before = call("GET", f"{MODELS}/calls")["agent-primary"]
 
     def works() -> bool:
         case, investigation = p.investigate()
         *_, (_, end) = progress(case, investigation, p.analyst)
-        return end == "DONE"
+        # The first model rests for 30 seconds after its failures, and the second one steps in.
+        return end == "DONE" and call("GET", f"{MODELS}/calls")["agent-primary"] > before
 
-    wait_for(works, "investigations work again", 120, 10)
+    wait_for(works, "investigations work again, with the first model", 120, 10)
 
 
 def worker_killed(p: Platform) -> None:
@@ -208,7 +210,7 @@ def worker_killed(p: Platform) -> None:
     case, investigation = p.investigate()
     *_, (_, end) = progress(case, investigation, p.analyst)
     needed = calls() - before
-    check(end == "DONE", f"undisturbed, this case needs {needed} model calls")
+    check(end == "DONE" and needed > 1, f"undisturbed, this case needs {needed} model calls")
 
     since = time.time()
     before = calls()

@@ -269,6 +269,11 @@ jobs:
         run: |
           docker compose --profile gpu --profile ml --profile reports config --quiet
           docker compose -f docker-compose.yml -f docker-compose.test.yml -f docker-compose.faults.yml config --quiet
+      - name: Alerts fire when they should
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: >-
+          docker run --rm -v "$PWD:/project:ro" --entrypoint promtool prom/prometheus:v3.17.0
+          test rules /project/infra/observability/alerts_test.yml
 
   stack-e2e:
     name: Whole platform end to end

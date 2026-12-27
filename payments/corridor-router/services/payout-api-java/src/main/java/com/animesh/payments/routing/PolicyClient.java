@@ -40,11 +40,15 @@ public class PolicyClient {
         }
     }
 
-    /** Reports what happened on a route; returns the normalised failure reason, if any. */
-    public Reason reportOutcome(String routeId, boolean success, long latencyMs, String reasonText) {
+    /**
+     * Reports what happened on a route; returns the normalised failure reason, if any.
+     *
+     * @param status SETTLED, SOFT_FAILED or HARD_FAILED; the last one says nothing about the partner
+     */
+    public Reason reportOutcome(String routeId, String status, long latencyMs, String reasonText) {
         OutcomeResponse response = client.post().uri("/v1/outcomes")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(new OutcomeRequest(routeId, success, latencyMs, reasonText))
+                .body(new OutcomeRequest(routeId, "SETTLED".equals(status), status, latencyMs, reasonText))
                 .retrieve().body(OutcomeResponse.class);
         return response == null ? null : response.reason();
     }
@@ -98,6 +102,7 @@ public class PolicyClient {
     public record OutcomeRequest(
             @JsonProperty("route_id") String routeId,
             @JsonProperty("success") boolean success,
+            @JsonProperty("status") String status,
             @JsonProperty("latency_ms") long latencyMs,
             @JsonProperty("reason_text") String reasonText) {
     }

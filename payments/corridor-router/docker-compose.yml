@@ -234,7 +234,7 @@ services:
       # Local only: lets webhooks reach a receiver on your machine over plain http.
       WEBHOOK_ALLOW_HTTP: "true"
       WEBHOOK_SIGNING_SECRET: ${WEBHOOK_SIGNING_SECRET:-local-webhook-secret}
-      # Adds a merchant key from .env; map keys cannot come from a plain environment variable.
+      # The only merchant key, from .env; map keys cannot come from a plain environment variable.
       SPRING_APPLICATION_JSON: '{"corridor":{"security":{"api-keys":{"${MERCHANT_API_KEY:-local-demo-key}":"${MERCHANT_ID:-merchant-demo}"}}}}'
     extra_hosts: ["host.docker.internal:host-gateway"]
     volumes: ["certificates:/certs:ro"]

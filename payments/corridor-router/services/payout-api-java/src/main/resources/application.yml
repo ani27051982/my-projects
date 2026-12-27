@@ -103,10 +103,10 @@ dbos:
     schema: dbos
 corridor:
   security:
-    # A merchant API key for local runs only. Map keys are not resolved from placeholders, so
-    # other keys come from SPRING_APPLICATION_JSON (see docker-compose.yml) or a secret store.
-    api-keys:
-      local-demo-key: merchant-demo
+    # Without keys no API key is accepted. They come from SPRING_APPLICATION_JSON, because map keys
+    # are not resolved from placeholders: see docker-compose.yml, or the Helm chart's secret. Never
+    # put one here: Spring adds the keys of a deployment to these and would not replace them.
+    api-keys: {}
   policy:
     base-url: ${ROUTE_POLICY_URL:http://localhost:8000}
     timeout: ${ROUTE_POLICY_TIMEOUT:800ms}
@@ -170,6 +170,7 @@ corridor:
     sanctioned-names:
       - "Blocked Test Person"
       - "Sanctioned Trading LLC"
+    # Limits are in the currency the beneficiary receives, like every payout amount.
     corridor-limits:
       INR-EUR: 250000
       INR-USD: 250000

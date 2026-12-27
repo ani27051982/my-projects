@@ -30,16 +30,31 @@ log = logging.getLogger("route-policy.report")
 
 PAYOUTS = """
     SELECT count() AS payouts, countIf(status = 'COMPLETED') AS completed,
-           countIf(status = 'FAILED') AS failed, countIf(status = 'REJECTED') AS rejected,
-           toFloat64(round(sumIf(amount, status = 'COMPLETED'), 2)) AS paid_amount
+           countIf(status = 'FAILED') AS failed, countIf(status = 'REJECTED') AS rejected
     FROM payouts FINAL
     WHERE occurredAt >= {start:Date} AND occurredAt < {end:Date}
+"""
+# Amounts and fees are in the currency the beneficiary receives, the second half of the corridor.
+# They are never added across currencies.
+PAID = """
+    SELECT substring(corridor, 5) AS currency,
+           toFloat64(round(sumIf(amount, occurredAt >= {start:Date}), 2)) AS paid_this_week,
+           toFloat64(round(sumIf(amount, occurredAt < {start:Date}), 2)) AS paid_last_week
+    FROM payouts FINAL
+    WHERE occurredAt >= {before:Date} AND occurredAt < {end:Date} AND status = 'COMPLETED'
+    GROUP BY currency ORDER BY currency
+"""
+FEES = """
+    SELECT routeId AS route, substring(corridor, 5) AS currency,
+           toFloat64(round(sum(feeAmount), 2)) AS fees
+    FROM attempts FINAL
+    WHERE occurredAt >= {start:Date} AND occurredAt < {end:Date} AND success
+    GROUP BY route, currency ORDER BY route, currency
 """
 ROUTES = """
     SELECT routeId AS route, count() AS attempts,
            round(100 * avg(success), 1) AS success_percent,
-           toFloat64(round(quantileExact(0.95)(latencyMs))) AS p95_ms,
-           toFloat64(round(sum(feeAmount), 2)) AS fees
+           toFloat64(round(quantileExact(0.95)(latencyMs))) AS p95_ms
     FROM attempts FINAL
     WHERE occurredAt >= {start:Date} AND occurredAt < {end:Date}
     GROUP BY routeId ORDER BY attempts DESC, route
@@ -75,7 +90,9 @@ def collect(store: ClickHouse, monday: date) -> dict:
         "week_start": monday.isoformat(),
         "this_week": _with_rate(store.rows(PAYOUTS, **now)[0]),
         "last_week": _with_rate(store.rows(PAYOUTS, **before)[0]),
+        "paid": store.rows(PAID, **now, before=before["start"]),
         "routes": store.rows(ROUTES, **now),
+        "fees": store.rows(FEES, **now),
         "failure_reasons": store.rows(REASONS, **now),
         "fx_spreads": store.rows(SPREADS, **now),
     }
@@ -169,7 +186,9 @@ def render(facts: dict, summary: str, author: str) -> str:
                 {"period": "last week", **facts["last_week"]},
             ]
         )
+        + f"\n\n## Paid amounts by currency\n\n{_table(facts['paid'])}"
         + f"\n\n## Routes\n\n{_table(facts['routes'])}"
+        + f"\n\n## Fees by route and currency\n\n{_table(facts['fees'])}"
         + f"\n\n## Failure reasons\n\n{_table(facts['failure_reasons'])}"
         + f"\n\n## FX spreads\n\n{_table(facts['fx_spreads'])}\n"
     )

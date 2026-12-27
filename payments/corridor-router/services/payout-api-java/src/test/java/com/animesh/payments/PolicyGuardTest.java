@@ -4,7 +4,6 @@ package com.animesh.payments;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -47,8 +46,8 @@ class PolicyGuardTest {
             assertThat(guard.choose(RoutingTests.request(List.of()))).isEmpty();
         }
         verify(policy, times(20)).choose(any());
-        assertThat(guard.reportOutcome("r", false, 1, "x")).as("the same breaker covers feedback").isEmpty();
-        verify(policy, times(0)).reportOutcome(anyString(), anyBoolean(), anyLong(), anyString());
+        assertThat(guard.reportOutcome("r", "SOFT_FAILED", 1, "x")).as("the same breaker covers feedback").isEmpty();
+        verify(policy, times(0)).reportOutcome(anyString(), anyString(), anyLong(), anyString());
     }
 
     @Test
@@ -64,9 +63,9 @@ class PolicyGuardTest {
     @Test
     void reasonsPassThrough() {
         Reason reason = new Reason("TM01", 0.7, "rules", false);
-        when(policy.reportOutcome("r", false, 1, "timeout")).thenReturn(reason);
-        assertThat(guard.reportOutcome("r", false, 1, "timeout")).contains(reason);
-        assertThat(guard.reportOutcome("r", true, 1, null)).isEmpty();
+        when(policy.reportOutcome("r", "SOFT_FAILED", 1, "timeout")).thenReturn(reason);
+        assertThat(guard.reportOutcome("r", "SOFT_FAILED", 1, "timeout")).contains(reason);
+        assertThat(guard.reportOutcome("r", "SETTLED", 1, null)).isEmpty();
     }
 
     private static RestClient signedIn(String tokenUri, String target) {

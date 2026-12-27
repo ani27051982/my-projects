@@ -67,7 +67,7 @@ config:
     enabled: false
     endpoint: http://otel-collector.observability:4318
   webhooks:
-    allowedHosts: ""               # comma-separated merchant domains; empty allows any https host
+    allowedHosts: ""               # comma-separated merchant domains; empty allows any public https host
   mlflow:
     trackingUri: ""                # for example http://mlflow.mlops:5000
 

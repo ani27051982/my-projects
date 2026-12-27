@@ -25,6 +25,7 @@ mvn verify
 | End to end | [check_stack.py](../infra/e2e/check_stack.py) on the whole platform; it also guards against regressions of the first version's behaviour |
 | Load | [run.sh](../infra/load/run.sh): k6 through the gateway, then a comparison of the API, the database and the banks' ledgers |
 | Failures | [run_faults.py](../infra/faults/run_faults.py): Toxiproxy cuts or silences one connection at a time |
+| Alert rules | [alerts_test.yml](../infra/observability/alerts_test.yml): the error alert fires during a database outage and stays quiet for a single failed call |
 
 To run the whole-system tests yourself:
 

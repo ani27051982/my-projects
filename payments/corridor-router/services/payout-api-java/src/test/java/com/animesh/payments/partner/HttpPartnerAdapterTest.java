@@ -181,6 +181,17 @@ class HttpPartnerAdapterTest {
             assertThat(adapter.send("atlas-bank", message()).reasonText()).isEqualTo("Rejected, no reason given");
             says("ACSP", "");
             assertThat(adapter.send("atlas-bank", message()).status()).isEqualTo(Status.UNKNOWN);
+            // The report may repeat the original payment, whose codes are no reason for a refusal.
+            says("RJCT", "<StsRsnInf><Rsn><Cd>TM01</Cd></Rsn><AddtlInf>Busy</AddtlInf></StsRsnInf>"
+                    + "<OrgnlTxRef><PmtTpInf><SvcLvl><Cd>SEPA</Cd></SvcLvl></PmtTpInf></OrgnlTxRef>");
+            assertThat(adapter.send("atlas-bank", message())).extracting(PartnerResult::status,
+                    PartnerResult::reasonText).containsExactly(Status.SOFT_FAILED, "Busy");
+            says("RJCT", "<StsRsnInf><Rsn><Cd>AC04</Cd></Rsn><AddtlInf>" + "x".repeat(600)
+                    + "</AddtlInf></StsRsnInf>");
+            assertThat(adapter.send("atlas-bank", message()).reasonText()).as("what the table holds").hasSize(500);
+            says("ACSC", "<ClrSysRef>" + "r".repeat(80) + "</ClrSysRef>");
+            assertThat(adapter.send("atlas-bank", message()).reference()).hasSize(64);
+            says("ACSP", "");
             answer = "<not xml";
             assertThat(adapter.send("atlas-bank", message()).status()).isEqualTo(Status.UNKNOWN);
             answer = "";
@@ -199,7 +210,7 @@ class HttpPartnerAdapterTest {
     void statusCodesTellNotPaidFromUnknown() {
         try (GuardedPartnerAdapter adapter = adapter(url, "partners")) {
             Map<Integer, Status> expected = Map.of(401, Status.SOFT_FAILED, 403, Status.SOFT_FAILED,
-                    429, Status.SOFT_FAILED, 503, Status.SOFT_FAILED, 400, Status.HARD_FAILED,
+                    429, Status.SOFT_FAILED, 503, Status.UNKNOWN, 400, Status.HARD_FAILED,
                     422, Status.HARD_FAILED, 500, Status.UNKNOWN, 502, Status.UNKNOWN, 504, Status.UNKNOWN);
             expected.forEach((http, status) -> {
                 code = http;

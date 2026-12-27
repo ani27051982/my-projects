@@ -1,5 +1,5 @@
 {
-  "version": "bandit-20261220051915",
+  "version": "bandit-20261227100903",
   "catalog_version": "2026-12-v1",
   "rows": 20000,
   "train_rows": 14000,
@@ -13,47 +13,48 @@
     "embed": 32
   },
   "train": {
-    "noise_var": 0.07961228206815457,
+    "noise_var": 0.09662345158087207,
     "embedding_dim": 32
   },
-  "final_train_loss": 0.62004,
+  "final_train_loss": 0.74641,
   "calibration": {
     "raw": {
-      "brier": 0.1219,
-      "ece": 0.0314
+      "brier": 0.16009,
+      "ece": 0.02338
     },
     "calibrated": {
-      "brier": 0.12325,
-      "ece": 0.02454
+      "brier": 0.16082,
+      "ece": 0.02003
     }
   },
   "offline_estimates": {
     "candidate": {
-      "ips": 0.38611,
-      "snips": 0.37684,
-      "dr": 0.37706,
-      "dr_low": 0.35863,
-      "dr_high": 0.39527
+      "ips": 0.30821,
+      "snips": 0.31344,
+      "dr": 0.31701,
+      "dr_low": 0.29887,
+      "dr_high": 0.33387
     },
     "static_rule": {
-      "ips": 0.33891,
-      "snips": 0.34478,
-      "dr": 0.34447,
-      "dr_low": 0.33244,
-      "dr_high": 0.35772
+      "ips": 0.2664,
+      "snips": 0.27101,
+      "dr": 0.26947,
+      "dr_low": 0.25512,
+      "dr_high": 0.28371
     }
   },
-  "logging_policy_value": 0.28282,
+  "logging_policy_value": 0.21675,
   "simulator_truth": {
-    "candidate": 0.37026,
-    "static_rule": 0.33688,
-    "logging_policy": 0.27869,
-    "oracle": 0.38696
+    "candidate": 0.31774,
+    "static_rule": 0.2697,
+    "logging_policy": 0.21718,
+    "oracle": 0.3332
   },
   "promote": true,
-  "trained_at": "2026-12-20T05:19:24+00:00",
+  "data": "simulator",
+  "trained_at": "2026-12-27T10:09:15+00:00",
   "fx_forecaster": {
-    "version": "fx-20261220051915",
+    "version": "fx-20261227100903",
     "mae_bps": 3.178,
     "published_table_mae_bps": 6.151,
     "p90_coverage": 0.9

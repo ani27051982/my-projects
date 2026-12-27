@@ -141,6 +141,17 @@ class UnitTests {
     }
 
     @Test
+    void theDefaultsAcceptNoApiKey() throws Exception {
+        var defaults = new org.springframework.core.env.StandardEnvironment();
+        new org.springframework.boot.env.YamlPropertySourceLoader().load("defaults",
+                new org.springframework.core.io.ClassPathResource("application.yml"))
+                .forEach(defaults.getPropertySources()::addLast);
+        CorridorProperties bound = org.springframework.boot.context.properties.bind.Binder.get(defaults)
+                .bind("corridor", CorridorProperties.class).get();
+        assertThat(bound.security().apiKeys()).isEmpty();
+    }
+
+    @Test
     void complianceIgnoresLimitsThatAreNotSet() {
         CorridorProperties noPurposeRule = new CorridorProperties(null, null, null,
                 new CorridorProperties.Compliance(List.of(), Map.of("INR-EUR", BigDecimal.TEN), null, null), null, null,

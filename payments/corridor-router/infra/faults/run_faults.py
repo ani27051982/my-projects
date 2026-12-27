@@ -83,6 +83,18 @@ class Platform:
             self.sent.append(body["id"])
         return status, body, took
 
+    def burst(self, count=60):
+        """Many payouts at the same moment; returns the status codes."""
+        codes = []
+        callers = [
+            threading.Thread(target=lambda: codes.append(self.pay()[0])) for _ in range(count)
+        ]
+        for caller in callers:
+            caller.start()
+        for caller in callers:
+            caller.join()
+        return codes
+
     def read(self, payout_id):
         path = f"{self.a.api}/api/v1/payouts/{payout_id}"
         status, body = call("GET", path, headers={"X-Api-Key": self.a.key})
@@ -290,16 +302,19 @@ def redis_cut(p):
         codes = {p.pay()[0] for _ in range(30)}
         check(codes <= {201, 202}, f"requests pass without rate limits ({codes})")
         p.expect_alert("RateLimitsOff", before, 420)
-    wait_for(lambda: 429 in {p.pay()[0] for _ in range(40)} or True, "limits are back", 30)
+    wait_for(lambda: 429 in p.burst(), "limits are back", 60)
+    check(True, "limits are back")
 
 
 def database_cut(p):
     status, body, _ = p.pay("TEST-SILENT-7")
     check(status == 202, "a payout is under way")
+    before = time.time()
     with Broken("postgres"):
         status, *_ = p.pay()
         check(status >= 500, f"without the database nothing is promised ({status})")
-        time.sleep(20)
+        p.burst(10)
+        p.expect_alert("PayoutApiErrors", before, traffic=True)
     wait_for(lambda: p.pay()[0] in (201, 202), "payouts work again", 90)
     wait_for(lambda: p.read(body["id"])["status"] == "COMPLETED", "it finished", 240)
     check(

@@ -26,14 +26,18 @@ import org.springframework.stereotype.Service;
 public class WebhookService {
     public static final String EVENT = "payout.finished";
     private static final Pattern INTERNAL = Pattern.compile(
-            "localhost|127\\..*|10\\..*|192\\.168\\..*|169\\.254\\..*|172\\.(1[6-9]|2\\d|3[01])\\..*|0\\..*|\\[.*]");
+            "localhost|127\\..*|10\\..*|192\\.168\\..*|169\\.254\\..*|172\\.(1[6-9]|2\\d|3[01])\\..*|0\\..*|\\[.*]"
+            + "|100\\.(6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\..*|\\d+");
     private final WebhookProperties properties;
 
     public WebhookService(WebhookProperties properties) {
         this.properties = properties;
     }
 
-    /** Checks a callback URL before the payout is accepted. */
+    /**
+     * Checks a callback URL before the payout is accepted. What a name leads to can change, so
+     * {@link WebhookSender} looks at the address itself before every delivery.
+     */
     public void validate(String url) {
         if (url == null) {
             return;
@@ -69,6 +73,7 @@ public class WebhookService {
         body.put("status", payout.getStatus().name());
         body.put("corridor", payout.getCorridor());
         body.put("amount", payout.getAmount());
+        body.put("amountCurrency", payout.getAmountCurrency());
         body.put("failureReason", payout.getFailureReason());
         body.put("occurredAt", now);
         return body;

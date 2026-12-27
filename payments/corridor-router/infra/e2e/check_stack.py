@@ -170,6 +170,7 @@ def check_payout(a):
     callback = f"http://{a.hook_host}:9099/hooks"
     (status, created), body, headers = payout(a.api, a.key, GOOD_ACCOUNT, callback=callback)
     check(status == 201, f"payout created ({created.get('status')})")
+    check(created["amountCurrency"] == "EUR", "the amount is in the currency Asha receives")
     decision = created["decisions"][0]
     check(decision["policyVersion"].startswith("bandit-"), "the bandit chose the route")
     probs = json.loads(decision["propensities"])

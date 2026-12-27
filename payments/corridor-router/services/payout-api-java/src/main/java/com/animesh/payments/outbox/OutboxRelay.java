@@ -18,8 +18,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Sends what the outbox holds. A batch is claimed in one short transaction, sent outside any
- * transaction and all at once, and each result is saved by itself, so one slow receiver holds up
- * neither the database nor the others. Every event is sent at least once and carries its id, so a
+ * transaction and all at once, and each result is saved by itself, so a slow receiver does not hold up
+ * the database. A batch waits for its slowest event, so every channel has batches of its own: while
+ * Kafka is away, webhooks still go out. Every event is sent at least once and carries its id, so a
  * receiver can drop a repeat.
  */
 @Component
@@ -41,9 +42,9 @@ public class OutboxRelay implements AutoCloseable {
         this.clock = clock;
     }
 
-    /** Sends one batch of due events and returns how many there were. */
-    public int relayDue() {
-        List<OutboxEvent> due = transaction.execute(tx -> claim());
+    /** Sends one batch of due events of a channel and returns how many there were. */
+    public int relayDue(Channel channel) {
+        List<OutboxEvent> due = transaction.execute(tx -> claim(channel));
         List<? extends java.util.concurrent.Future<?>> running =
                 due.stream().map(event -> workers.submit(() -> relay(event))).toList();
         for (var task : running) {
@@ -59,9 +60,9 @@ public class OutboxRelay implements AutoCloseable {
         return due.size();
     }
 
-    private List<OutboxEvent> claim() {
+    private List<OutboxEvent> claim(Channel channel) {
         Instant now = clock.instant();
-        List<UUID> ids = outbox.lockDue(now, settings.batch());
+        List<UUID> ids = outbox.lockDue(channel.name(), now, settings.batch());
         if (ids.isEmpty()) {
             return List.of();
         }

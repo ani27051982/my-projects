@@ -11,6 +11,16 @@ groups:
         annotations:
           summary: "{{ $labels.job }} is not answering"
           action: "Open payouts continue by themselves after a restart. Check the pod and its last log lines."
+      # One in ten calls, but never for a single failed call in a quiet hour.
+      - alert: PayoutApiErrors
+        expr: >-
+          sum(rate(http_server_requests_seconds_count{job="gateway", status=~"5..", uri!~"/actuator.*"}[2m]))
+          / sum(rate(http_server_requests_seconds_count{job="gateway", uri!~"/actuator.*"}[2m])) > 0.1
+          and sum(increase(http_server_requests_seconds_count{job="gateway", status=~"5..", uri!~"/actuator.*"}[2m])) > 3
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the calls to the payout API fail"
+          action: "New payouts are refused, and callers were told to repeat them. Check PostgreSQL first, then the payout API."
       - alert: PayoutHeld
         expr: max(corridor_payouts_held) > 0
         labels: {severity: critical}

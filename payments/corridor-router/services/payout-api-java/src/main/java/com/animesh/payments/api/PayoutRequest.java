@@ -11,7 +11,13 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 
-/** Body of POST /api/v1/payouts. */
+/**
+ * Body of POST /api/v1/payouts.
+ *
+ * @param amount what the beneficiary receives, in {@code targetCurrency}. Nothing is converted here:
+ *     2500 with INR to EUR pays out 2,500 euros, not 2,500 rupees.
+ * @param sourceCurrency the currency the merchant pays in; with the target it names the corridor
+ */
 public record PayoutRequest(
         @NotNull @DecimalMin("1.00") @DecimalMax("10000000.00") @Digits(integer = 10, fraction = 2)
         BigDecimal amount,

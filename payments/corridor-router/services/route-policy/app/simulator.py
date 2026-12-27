@@ -4,6 +4,7 @@
 It stands in for real partners so the policy can be trained and evaluated
 offline. Each route has a hidden success curve that depends on amount, time
 of day, weekday and purpose, so no single static rule is best everywhere.
+Partners also have bad spells, which a health score shows with some noise.
 """
 
 from __future__ import annotations
@@ -31,6 +32,14 @@ CORRIDOR_ROUTES: dict[str, tuple[str, ...]] = {
     "INR-AED": ("atlas-swift", "harbor-swift", "meridian-rtp", "orbit-wallet"),
     "INR-SGD": ("atlas-swift", "harbor-swift", "meridian-rtp", "orbit-wallet"),
 }
+
+# How often a partner has a bad spell, how far its success can fall in one, and what the health
+# monitor then shows: an average near 90% for a partner that works, never exact.
+BAD_SPELL_SHARE = 0.35
+WORST_STRENGTH = 0.4
+USUAL_SUCCESS = 0.9
+HEALTH_NOISE = 0.06
+LOWEST_HEALTH = 0.5  # below this a route is down and is not offered
 
 # Spread charged on the FX conversion, in basis points, by route.
 SPREAD_BPS = {
@@ -111,7 +120,15 @@ class CorridorSimulator:
     def candidates(ctx: Context) -> list[Route]:
         return [ROUTES[r] for r in CORRIDOR_ROUTES[ctx.corridor]]
 
-    def success_probability(self, ctx: Context, route: Route) -> float:
+    def partner_state(self) -> tuple[float, float]:
+        """How strong a partner is right now (1 is normal) and the health score that shows it."""
+        strength = 1.0
+        if self.rng.random() < BAD_SPELL_SHARE:
+            strength = float(self.rng.uniform(WORST_STRENGTH, 1.0))
+        seen = USUAL_SUCCESS * strength + float(self.rng.normal(0, HEALTH_NOISE))
+        return strength, round(min(max(seen, LOWEST_HEALTH), 1.0), 4)
+
+    def success_probability(self, ctx: Context, route: Route, strength: float = 1.0) -> float:
         large = ctx.amount > 5_000
         night = ctx.hour < 6 or ctx.hour >= 22
         logit = {
@@ -125,10 +142,10 @@ class CorridorSimulator:
         }[route.route_id]
         if route.partner == self.degraded_partner:
             logit -= 2.5
-        return float(1.0 / (1.0 + np.exp(-logit)))
+        return float(strength / (1.0 + np.exp(-logit)))
 
-    def expected_reward(self, ctx: Context, route: Route) -> float:
-        p = self.success_probability(ctx, route)
+    def expected_reward(self, ctx: Context, route: Route, strength: float = 1.0) -> float:
+        p = self.success_probability(ctx, route, strength)
         return float(
             p * reward(1, self._mean_cost(ctx, route), self._mean_hours(ctx, route))
             + (1 - p) * reward(0, 0, 0)
@@ -145,9 +162,9 @@ class CorridorSimulator:
         slow_weekend = route.rail == "SWIFT_GPI" and not ctx.weekday
         return route.nominal_hours * (2.0 if slow_weekend else 1.0)
 
-    def outcome(self, ctx: Context, route: Route) -> Outcome:
+    def outcome(self, ctx: Context, route: Route, strength: float = 1.0) -> Outcome:
         rng = self.rng
-        success = bool(rng.random() < self.success_probability(ctx, route))
+        success = bool(rng.random() < self.success_probability(ctx, route, strength))
         if not success:
             reason = FAILURE_REASONS[route.route_id][int(rng.integers(2))]
             return Outcome(False, 0.0, 0.0, reason, reward(0, 0, 0))

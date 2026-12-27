@@ -17,6 +17,7 @@ import org.springframework.data.redis.connection.ReactiveRedisConnection;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.http.HttpHeaders;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
@@ -39,13 +40,28 @@ public class RateLimitConfig {
     /** One bucket per caller. The key is a hash, so no API key or token is ever written to Redis. */
     @Bean
     KeyResolver callerKey() {
-        return exchange -> Mono.just(callerOf(exchange));
+        return RateLimitConfig::callerOf;
     }
 
-    static String callerOf(ServerWebExchange exchange) {
+    /**
+     * The API key, or who the verified token belongs to: a merchant can fetch as many tokens as it
+     * likes, and they all count together. Anything else counts by the header as it came. Nobody has
+     * checked the key or that header yet, so each kind has its own first word: no text that a stranger
+     * sends can count in the bucket of a verified merchant.
+     */
+    static Mono<String> callerOf(ServerWebExchange exchange) {
         HttpHeaders headers = exchange.getRequest().getHeaders();
         String key = headers.getFirst("X-Api-Key");
-        return "caller-" + hash("SHA-256", key != null ? key : String.valueOf(headers.getFirst(HttpHeaders.AUTHORIZATION)));
+        Mono<String> caller = key != null ? Mono.just("key " + key)
+                : exchange.getPrincipal().ofType(JwtAuthenticationToken.class).mapNotNull(RateLimitConfig::ownerOf)
+                        .defaultIfEmpty("header " + headers.getFirst(HttpHeaders.AUTHORIZATION));
+        return caller.map(who -> "caller-" + hash("SHA-256", who));
+    }
+
+    private static String ownerOf(JwtAuthenticationToken token) {
+        String merchant = token.getToken().getClaimAsString("merchant_id");
+        String owner = merchant != null ? merchant : token.getToken().getSubject();
+        return owner == null ? null : "token " + owner;
     }
 
     static String addressOf(InetSocketAddress address) {

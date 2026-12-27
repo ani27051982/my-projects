@@ -13,7 +13,7 @@ class ClockConfigTest {
         timers.initialize();
         CountDownLatch kafkaIsAway = new CountDownLatch(1);
         try {
-            for (int waiting = 1; waiting < 4; waiting++) {
+            for (int waiting = 1; waiting < 5; waiting++) {
                 timers.submit(() -> kafkaIsAway.await(20, TimeUnit.SECONDS));
             }
             timers.submit(() -> { }).get(10, TimeUnit.SECONDS);

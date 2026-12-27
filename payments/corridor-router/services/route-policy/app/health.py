@@ -37,7 +37,7 @@ class RouteHealth:
     latency_ewma_ms: float = 0.0
     cusum: float = 0.0
     state: str = "ok"
-    updated_at: float = 0.0  # seconds since 1970
+    updated_at: float = 0.0  # when the newest result happened, in seconds since 1970
 
     def score(self) -> float:
         """Health in [0, 1] fed to the policy as a feature."""
@@ -67,12 +67,16 @@ class HealthMonitor:
         self._routes: dict[str, RouteHealth] = {}
         self._lock = threading.Lock()
 
-    def record(self, route_id: str, success: bool, latency_ms: float) -> RouteHealth:
+    def record(
+        self, route_id: str, success: bool, latency_ms: float, at: float | None = None
+    ) -> RouteHealth:
+        """Count one result. ``at`` is when it happened, if that was not just now."""
         cfg = self.config
         with self._lock:
             h = self._routes.setdefault(route_id, RouteHealth(route_id))
             h.observations += 1
-            h.updated_at = self.clock()
+            now = self.clock()
+            h.updated_at = now if at is None else max(h.updated_at, min(at, now))
             if h.observations == 1:
                 h.success_ewma = 1.0 if success else 0.0
                 h.latency_ewma_ms = latency_ms

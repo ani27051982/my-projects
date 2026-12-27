@@ -7,6 +7,7 @@ import torch
 
 from app import train
 from app.features import encode_candidates
+from app.fx import FxSpreadForecaster
 from app.model import RouteNet, TrainConfig, train_policy
 from app.policy import NeuralLinearPolicy
 
@@ -84,9 +85,21 @@ def test_save_and_load_round_trip(trained, tmp_path):
 
 def test_cli_main(tmp_path, capsys):
     code = train.main(["--rows", "400", "--epochs", "1", "--seed", "2", "--out", str(tmp_path)])
-    assert code in (0, 1)
-    assert json.loads(capsys.readouterr().out)["rows"] == 400
+    report = json.loads(capsys.readouterr().out)
+    assert report["rows"] == 400 and report["promote"] is False
+    assert code == 0, "a refused model is a result, not an error that a job should try again"
     assert (tmp_path / "policy.npz").exists()
+
+
+def test_a_candidate_gets_no_credit_for_routes_the_log_never_tried(trained):
+    forecaster = FxSpreadForecaster.load(trained[2] / "fx_forecaster.joblib")
+    log = train.log_traffic(6000, 3, forecaster)
+    # As if the policy that logged this had given every other route no chance at all.
+    certain = [np.eye(len(p))[a] for p, a in zip(log["probs"], log["actions"], strict=True)]
+    _, report = train.fit_and_evaluate(
+        {**log, "probs": certain}, TrainConfig(epochs=10, seed=3), "blind"
+    )
+    assert report["promote"] is False, "only the model's own guess speaks for it"
 
 
 @pytest.mark.parametrize("rows", [10])

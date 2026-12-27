@@ -132,6 +132,7 @@ class SagaIntegrationTest extends PlatformTest {
         assertThat(mine).isNotNull();
         assertThat(mine.get("messageId").asString()).isEqualTo(id.replace("-", "") + "-1");
         assertThat(mine.get("statusChecks").asInt()).isEqualTo(3);
+        assertThat(mine.get("amountCurrency").asString()).isEqualTo("EUR");
 
         resolve(id, "{\"outcome\":\"MAYBE\",\"reason\":\"x\"}").andExpect(status().isBadRequest());
         resolve(id, "{\"outcome\":\"SETTLED\"}").andExpect(status().isBadRequest());
@@ -188,6 +189,15 @@ class SagaIntegrationTest extends PlatformTest {
         // It was marked as sent, so the partner was asked first instead of being paid again.
         assertThat(attempts.findByPayoutIdOrderByAttemptNo(afterSent.getId()).get(0).getStatusChecks()).isPositive();
         assertThat(sagas.sweep()).isZero();
+    }
+
+    @Test
+    void aLongRefusalTextStillFitsTheTable() {
+        Payout payout = stoppedAfterSent("idem-long-text", false);
+        payout.finish(PayoutStatus.FAILED, "Rejected by atlas-bank: " + "x".repeat(600), Instant.now());
+        payouts.saveAndFlush(payout);
+        assertThat(payouts.findById(payout.getId()).orElseThrow().getFailureReason())
+                .startsWith("Rejected by atlas-bank: x").hasSize(256);
     }
 
     @Test

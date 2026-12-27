@@ -83,6 +83,14 @@ def test_exclude_and_down_partners(client):
     assert resp.status_code == 409
 
 
+def test_closed_accounts_do_not_count_against_the_partner(client):
+    closed = {"route_id": "summit-sepa", "success": False, "status": "HARD_FAILED"}
+    for _ in range(40):
+        body = client.post("/v1/outcomes", json={**closed, "reason_text": "Account closed"}).json()
+    assert body["health"]["state"] == "ok" and body["health"]["observations"] == 0
+    assert body["reason"]["iso_code"] == "AC04"
+
+
 def test_kill_switch_and_rules_without_model(trained, tmp_path):
     _, _, out = trained
     stopped = TestClient(create_app(_settings(out / "policy.npz", kill=True)))

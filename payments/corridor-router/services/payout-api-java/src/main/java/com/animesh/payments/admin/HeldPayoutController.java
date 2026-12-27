@@ -55,16 +55,17 @@ public class HeldPayoutController {
     private HeldView view(Payout payout) {
         Attempt last = attempts.findByPayoutIdOrderByAttemptNo(payout.getId()).getLast();
         return new HeldView(payout.getId(), payout.getMerchantId(), payout.getCorridor(), payout.getAmount(),
-                last.getRouteId(), last.getMessageId(), last.getStatusChecks(), payout.getCreatedAt(),
-                payout.getUpdatedAt());
+                payout.getAmountCurrency(), last.getRouteId(), last.getMessageId(), last.getStatusChecks(),
+                payout.getCreatedAt(), payout.getUpdatedAt());
     }
 
     public record Finding(@NotNull @Pattern(regexp = "SETTLED|NOT_SENT") String outcome,
             @NotBlank @Size(max = 500) String reason, @Size(max = 64) String partnerReference) {
     }
 
-    public record HeldView(UUID payoutId, String merchantId, String corridor, BigDecimal amount, String routeId,
-            String messageId, int statusChecks, Instant createdAt, Instant heldSince) {
+    public record HeldView(UUID payoutId, String merchantId, String corridor, BigDecimal amount,
+            String amountCurrency, String routeId, String messageId, int statusChecks, Instant createdAt,
+            Instant heldSince) {
     }
 
     public record ResolutionView(UUID payoutId, String outcome, String reason, String partnerReference,

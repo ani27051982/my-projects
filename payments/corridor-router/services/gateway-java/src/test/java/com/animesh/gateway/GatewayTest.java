@@ -152,9 +152,14 @@ class GatewayTest {
     }
 
     private static String token(String audience, Object access, Instant expires, RSAKey signer) throws JOSEException {
+        return token(audience, access, expires, signer, null);
+    }
+
+    private static String token(String audience, Object access, Instant expires, RSAKey signer, String merchant)
+            throws JOSEException {
         SignedJWT jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("k1").build(),
                 new JWTClaimsSet.Builder().issuer("http://issuer/realms/corridor").audience(audience).subject("s")
-                        .claim("realm_access", access).expirationTime(Date.from(expires)).build());
+                        .claim("realm_access", access).claim("merchant_id", merchant).expirationTime(Date.from(expires)).build());
         jwt.sign(new RSASSASigner(signer));
         return "Bearer " + jwt.serialize();
     }
@@ -221,6 +226,26 @@ class GatewayTest {
         assertThat(refused).as("60 at once, 20 are allowed and 10 more every second").isBetween(10L, 40L);
         assertThat(call("POST", "/api/v1/payouts", "{}", "X-Api-Key", uniqueKey()).statusCode()).isEqualTo(200);
         assertThat(REDIS.execInContainer("redis-cli", "KEYS", "*").getStdout()).doesNotContain(busy);
+    }
+
+    /** A merchant can fetch any number of tokens; they all count for the same merchant. */
+    @Test
+    void aNewTokenIsNoNewLimit() throws Exception {
+        REDIS.execInContainer("redis-cli", "FLUSHALL");
+        Map<String, Object> role = Map.of("roles", List.of("merchant"));
+        for (int i = 0; i < 3; i++) {
+            String token = token("corridor-api", role, Instant.now().plusSeconds(300 + i), KEY, "merchant-1");
+            assertThat(call("POST", "/api/v1/payouts", "{}", "Authorization", token).statusCode()).isEqualTo(200);
+        }
+        assertThat(buckets()).as("three tokens of one merchant").isEqualTo(1);
+        String other = token("corridor-api", role, Instant.now().plusSeconds(300), KEY, "merchant-2");
+        call("POST", "/api/v1/payouts", "{}", "Authorization", other);
+        assertThat(buckets()).isEqualTo(2);
+    }
+
+    private static long buckets() throws Exception {
+        String keys = REDIS.execInContainer("redis-cli", "KEYS", "*caller-*.tokens").getStdout();
+        return keys.lines().filter(key -> key.contains("caller-")).count();
     }
 
     @Test

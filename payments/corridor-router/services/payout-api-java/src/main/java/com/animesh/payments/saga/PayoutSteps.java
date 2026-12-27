@@ -206,8 +206,8 @@ public class PayoutSteps {
             return;
         }
         RouteEntity route = routes.findById(before.getRouteId()).orElseThrow();
-        Optional<Reason> reason = policy.reportOutcome(route.getRouteId(), result.settled(), result.latencyMs(),
-                result.reasonText());
+        Optional<Reason> reason = policy.reportOutcome(route.getRouteId(), result.status().name(),
+                result.latencyMs(), result.reasonText());
         transaction.executeWithoutResult(tx -> {
             Attempt attempt = attempt(attemptId);
             Payout payout = payouts.findById(attempt.getPayoutId()).orElseThrow();

@@ -12,8 +12,9 @@ z describes how unsure we still are about that reward. Each draw from the
 posterior adds a plausible correction to every route's expected reward, and we
 pick the best route for that draw. Repeating the draw many times gives the
 probability that each route would be chosen. Exploration shrinks by itself as
-data grows, and mixing in a small uniform share keeps every allowed route
-possible, which off-policy evaluation needs.
+data grows. A small uniform share keeps every route that passes the safety filter
+possible, which off-policy evaluation needs; a route that does not pass gets no
+payouts, and app/ope.py gives a new model no credit for such a route.
 """
 
 from __future__ import annotations

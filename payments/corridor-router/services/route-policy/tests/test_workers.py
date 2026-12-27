@@ -126,6 +126,26 @@ def test_feature_server_outage_loses_nothing_and_confirms_nothing():
     assert consumer.commits == 2 and feast.stored["harbor-swift"]["observations"] == 4
 
 
+def test_old_failures_that_arrive_late_do_not_take_a_partner_down_again():
+    """After a Kafka outage newer results can arrive before older ones."""
+    feast = Feast()
+    worker = OutcomeWorker(FakeConsumer(), feast.client, FakeProducer())
+    now = event(success=True, occurredAt="2026-12-16T10:05:00Z")
+    for _ in range(25):
+        worker.handle(Msg({**now, "eventId": str(uuid.uuid4())}))
+    late = [Msg(event(occurredAt="2026-12-16T10:03:59Z")) for _ in range(20)]
+    assert {worker.handle(m) for m in late} == {"out of date"}
+    assert worker.health.get("harbor-swift").state == "ok"
+    # Results of the same minute arrive in any order all the time, and all of them count.
+    assert worker.handle(Msg(event(occurredAt="2026-12-16T10:04:30Z"))) == "applied"
+    worker.push()
+    saved = feast.stored["harbor-swift"]
+    assert saved["observations"] == 26
+    # The time of the newest result is stored, so a restarted worker knows it too.
+    again = OutcomeWorker(FakeConsumer(), feast.client, FakeProducer())
+    assert again.handle(late[0]) == "out of date"
+
+
 def test_a_rebalance_starts_from_the_saved_health_again():
     feast = Feast()
     worker = OutcomeWorker(FakeConsumer(), feast.client, FakeProducer())
@@ -141,8 +161,16 @@ def test_worker_waits_for_history_and_can_be_stopped_meanwhile(monkeypatch):
     feast = Feast()
     feast.up = False
     worker = OutcomeWorker(FakeConsumer(), feast.client, FakeProducer(), retry_every=0.01)
-    threading.Timer(0.1, lambda: setattr(feast, "up", True)).start()
+    waiting = []
+
+    def back():
+        name = "corridor_worker_unpushed_routes"
+        waiting.append(worker.metrics.registry.get_sample_value(name))
+        feast.up = True
+
+    threading.Timer(0.1, back).start()
     assert worker.handle(Msg(event())) == "applied"
+    assert waiting == [1], "the alert RouteHealthNotShared watches this number"
     assert "harbor-swift" in worker.known_routes
     feast.up = False
     threading.Timer(0.1, worker.stop).start()

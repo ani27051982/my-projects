@@ -54,6 +54,8 @@ class ApplicationIntegrationTest extends PlatformTest {
                 .andExpect(status().isCreated())
                 .andExpect(header().exists("Location"))
                 .andExpect(jsonPath("$.corridor").value("INR-EUR"))
+                .andExpect(jsonPath("$.amount").value(2500.0))
+                .andExpect(jsonPath("$.amountCurrency").value("EUR"))
                 .andExpect(jsonPath("$.beneficiaryAccount").value("****3000"))
                 .andExpect(jsonPath("$.decisions[0].policyVersion").value("stub-v1"));
         String status = JSON.readTree(first.andReturn().getResponse().getContentAsString())
@@ -139,6 +141,8 @@ class ApplicationIntegrationTest extends PlatformTest {
         String json = body("100", "ACC1", "FAMILY", "Asha Rao");
         create(null, "idem-nokey-01", json).andExpect(status().isUnauthorized());
         create("wrong", "idem-nokey-01", json).andExpect(status().isUnauthorized());
+        // The demo key is in the README, so it must not work unless a deployment sets it.
+        create("local-demo-key", "idem-nokey-01", json).andExpect(status().isUnauthorized());
         create("", "idem-nokey-01", json).andExpect(status().isUnauthorized());
         create("it-key", null, json).andExpect(status().isBadRequest());
         create("it-key", "short", json).andExpect(status().isBadRequest());
@@ -256,7 +260,7 @@ class ApplicationIntegrationTest extends PlatformTest {
             String json = body("900", "DE89370400440532013000", "FAMILY", "Asha Rao")
                     .replace("}", ",\"callbackUrl\":\"" + url + "\"}");
             String id = id(create("it-key", "idem-webhook-1", json).andExpect(status().isCreated()));
-            assertThat(relay.relayDue()).isGreaterThanOrEqualTo(1);
+            assertThat(relay.relayDue(OutboxEvent.Channel.WEBHOOK)).isGreaterThanOrEqualTo(1);
             OutboxEvent first = webhookOf(id);
             assertThat(first.getStatus()).isEqualTo(OutboxEvent.Status.PENDING);
             assertThat(first.getAttempts()).isEqualTo(1);
@@ -265,7 +269,7 @@ class ApplicationIntegrationTest extends PlatformTest {
             String id2 = id(create("it-key", "idem-webhook-2",
                     body("901", "DE89370400440532013000", "FAMILY", "Asha Rao")
                             .replace("}", ",\"callbackUrl\":\"" + url + "\"}")));
-            relay.relayDue();
+            relay.relayDue(OutboxEvent.Channel.WEBHOOK);
             OutboxEvent second = webhookOf(id2);
             assertThat(second.getStatus()).isEqualTo(OutboxEvent.Status.SENT);
             String[] last = received.get(received.size() - 1);
@@ -273,6 +277,7 @@ class ApplicationIntegrationTest extends PlatformTest {
             assertThat(last[0]).endsWith("v1=" + WebhookService.sign("merchant-it-secret", Long.parseLong(timestamp),
                     last[1]));
             assertThat(last[1]).contains("\"status\"").contains(id2).doesNotContain("Asha");
+            assertThat(last[1]).contains("\"amountCurrency\":\"EUR\"");
 
             create("it-key", "idem-webhook-3", body("5", "ACC1", "FAMILY", "Asha Rao")
                     .replace("}", ",\"callbackUrl\":\"ftp://example.com/x\"}"))

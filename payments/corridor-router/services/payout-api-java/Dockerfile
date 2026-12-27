@@ -3,7 +3,10 @@ FROM maven:3.9.9-eclipse-temurin-21 AS build
 WORKDIR /workspace
 COPY pom.xml ./pom.xml
 COPY src ./src
-RUN mvn --batch-mode --no-transfer-progress -DskipTests package
+# Maven Central sometimes answers "too many requests". What was fetched so far is kept between the tries.
+RUN for wait in 15 45 0; do \
+      mvn --batch-mode --no-transfer-progress -DskipTests package && exit 0; sleep $wait; \
+    done; exit 1
 
 FROM eclipse-temurin:21-jre
 # The base image is rebuilt less often than Ubuntu fixes its packages. pebble is an unused tool in it.

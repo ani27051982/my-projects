@@ -9,7 +9,8 @@ Steps:
 1. A scikit-learn FX spread forecaster learns from simulated settlement reports.
 2. A logging policy (the static cheapest-price rule with 40% random exploration)
    routes simulated payouts and records the probability of each choice. Every
-   route's forecast spread is part of its features.
+   route's forecast spread and the health of its partner are part of its features.
+   Partners have bad spells, so the log shows what a falling health score means.
 3. The first 70% of the log (by time) trains the PyTorch network and posterior.
 4. The next 10% fits an isotonic calibration of the success probability.
 5. The last 20% evaluates the new policy, the static rule and the logging policy
@@ -37,7 +38,7 @@ from app.dataset import load_decisions, load_spreads
 from app.features import Context, Route, encode_candidates
 from app.model import TrainConfig, train_policy
 from app.onnx_export import export as export_onnx
-from app.ope import LoggedBatch, evaluate, promote
+from app.ope import LoggedBatch, evaluate, promote, without_guesses
 from app.policy import NeuralLinearPolicy
 from app.simulator import CorridorSimulator, rules_choice
 
@@ -85,19 +86,22 @@ def log_traffic(rows: int, seed: int, forecaster: fx.FxSpreadForecaster) -> dict
     flat = forecaster.predict_rows(
         [(c, r) for c, routes in zip(contexts, candidate_sets, strict=True) for r in routes]
     )
-    feats, actions, probs, outcomes = [], [], [], []
+    feats, actions, probs, outcomes, strengths = [], [], [], [], []
     pos = 0
     for ctx, routes in zip(contexts, candidate_sets, strict=True):
         k = len(routes)
         spread = {r.route_id: f.p50 for r, f in zip(routes, flat[pos : pos + k], strict=True)}
         pos += k
+        strength, health = zip(*(sim.partner_state() for _ in routes), strict=True)
         p = np.full(k, LOGGING_EPSILON / k)
         p[rules_choice(ctx, routes)] += 1.0 - LOGGING_EPSILON
         a = int(rng.choice(k, p=p))
-        outcomes.append(sim.outcome(ctx, routes[a]))
-        feats.append(encode_candidates(ctx, routes, spread=spread))
+        outcomes.append(sim.outcome(ctx, routes[a], strength[a]))
+        ids = [r.route_id for r in routes]
+        feats.append(encode_candidates(ctx, routes, dict(zip(ids, health, strict=True)), spread))
         actions.append(a)
         probs.append(p)
+        strengths.append(strength)
     return {
         "sim": sim,
         "feats": feats,
@@ -109,6 +113,7 @@ def log_traffic(rows: int, seed: int, forecaster: fx.FxSpreadForecaster) -> dict
         "hours": np.array([o.hours for o in outcomes]),
         "contexts": contexts,
         "candidates": candidate_sets,
+        "strengths": strengths,
     }
 
 
@@ -170,8 +175,14 @@ def fit_and_evaluate(
     true_new, true_rules, true_logging, true_best = [], [], [], []
     sim = log["sim"]
     width = max(len(r) for r in log["candidates"][te])
-    for x, ctx, routes, lp in zip(
-        log["feats"][te], log["contexts"][te], log["candidates"][te], log["probs"][te], strict=True
+    strengths = [None] * (rows - n_cal) if sim is None else log["strengths"][te]
+    for x, ctx, routes, lp, strength in zip(
+        log["feats"][te],
+        log["contexts"][te],
+        log["candidates"][te],
+        log["probs"][te],
+        strengths,
+        strict=True,
     ):
         p_new = policy.choice_probabilities(x, rng)
         p_rule = np.zeros(len(routes))
@@ -181,7 +192,9 @@ def fit_and_evaluate(
         q_hat.append(policy.predict(x).expected_reward())
         if sim is None:
             continue
-        truth = np.array([sim.expected_reward(ctx, r) for r in routes])
+        truth = np.array(
+            [sim.expected_reward(ctx, r, s) for r, s in zip(routes, strength, strict=True)]
+        )
         true_new.append(float(p_new @ truth))
         true_rules.append(float(p_rule @ truth))
         true_logging.append(float(lp @ truth))
@@ -193,10 +206,11 @@ def fit_and_evaluate(
         "logged_action": actions,
         "logged_prob": logged_prob,
         "reward": log["rewards"][te],
-        "q_hat": _pad(q_hat, width),
     }
-    est_new = evaluate(LoggedBatch(target_probs=_pad(new_probs, width), **common))
-    est_rules = evaluate(LoggedBatch(target_probs=_pad(rule_probs, width), **common))
+    guess = _pad(q_hat, width)
+    proven = without_guesses(guess, _pad(log["probs"][te], width))
+    est_new = evaluate(LoggedBatch(target_probs=_pad(new_probs, width), q_hat=proven, **common))
+    est_rules = evaluate(LoggedBatch(target_probs=_pad(rule_probs, width), q_hat=guess, **common))
     live_value = float(log["rewards"][te].mean())  # on-policy value of the logging policy
     report = {
         "version": version,
@@ -286,7 +300,7 @@ def main(argv: list[str] | None = None) -> int:
         args.rows, args.out, args.seed, args.epochs, mlflow_uri=args.mlflow_uri, data=args.data
     )
     print(json.dumps(report, indent=2))
-    return 0 if report["promote"] else 1
+    return 0  # a model that the gate refused is a result too; "promote" says which it was
 
 
 if __name__ == "__main__":

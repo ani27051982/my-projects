@@ -3,7 +3,6 @@ package com.animesh.payments.saga;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -169,7 +168,7 @@ class PayoutSagaTest {
     @Test
     void recordingTwiceStoresOneResultAndOneEvent() {
         Reason reason = new Reason("TM01", 0.2, "rules", true);
-        when(policy.reportOutcome(anyString(), anyBoolean(), anyLong(), any())).thenReturn(Optional.of(reason));
+        when(policy.reportOutcome(anyString(), anyString(), anyLong(), any())).thenReturn(Optional.of(reason));
         PartnerResult soft = new PartnerResult(Status.SOFT_FAILED, null, "timeout", 5);
         steps.record(attempt.getId().toString(), soft);
         steps.record(attempt.getId().toString(), soft);
@@ -181,7 +180,7 @@ class PayoutSagaTest {
 
     @Test
     void aSettledAttemptCostsTheFeeAndTheFixedFee() {
-        when(policy.reportOutcome(anyString(), anyBoolean(), anyLong(), any())).thenReturn(Optional.empty());
+        when(policy.reportOutcome(anyString(), anyString(), anyLong(), any())).thenReturn(Optional.empty());
         steps.record(attempt.getId().toString(), new PartnerResult(Status.SETTLED, "R", null, 5));
         assertThat(attempt.getFeeAmount()).isEqualByComparingTo("2.00");
     }

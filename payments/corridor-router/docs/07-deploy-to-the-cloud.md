@@ -78,7 +78,7 @@ Create one secret in the cloud's secret store with these keys, and sync it into 
 | `DATABASE_PASSWORD` | From Terraform output (or the RDS-managed secret on AWS) |
 | `SERVICE_CLIENT_SECRET` | The secret of the `corridor-payout-api` client in Keycloak, which the payout API uses to call the route policy |
 | `WEBHOOK_SIGNING_SECRET` | A long random string; merchants verify webhooks with it |
-| `MERCHANT_KEYS_JSON` | `{"corridor":{"security":{"api-keys":{"<api key>":"<merchant id>"}}}}` |
+| `MERCHANT_KEYS_JSON` | `{"corridor":{"security":{"api-keys":{"<api key>":"<merchant id>"}}}}`. Only these keys work; the demo key of the local stack does not |
 | `REDIS_CONNECTION_STRING` | Feast format, for example `host:6379,ssl=true,password=<token>` |
 | `REDIS_URL` | The same server for the gateway and the shared switches: `rediss://:<token>@host:6379` |
 | `PARTNER_SIGNING_PASSWORD` | Only with real partners: the password of the PKCS#12 file |
@@ -108,7 +108,7 @@ curl -s https://payouts.<your-domain>/api/v1/payouts \
        "beneficiaryName":"Asha Rao","beneficiaryAccount":"DE89370400440532013000"}'
 ```
 
-A `201` with `decisions[0].policyVersion` starting with `bandit-` means the gateway, the payout API, the route policy and the model are all working. The partners are still simulated. To connect a real one, set `config.partners.mode: http`, its address in `config.partners.urls`, and two Secrets: the client certificate (`tlsSecret`) and the signing key (`signing.secret`).
+This is a payout of 2,500 euros: `amount` is what the beneficiary receives, in the target currency. A `201` with `decisions[0].policyVersion` starting with `bandit-` means the gateway, the payout API, the route policy and the model are all working. The partners are still simulated. To connect a real one, set `config.partners.mode: http`, its address in `config.partners.urls`, and two Secrets: the client certificate (`tlsSecret`) and the signing key (`signing.secret`).
 
 ## Model releases in the cloud
 

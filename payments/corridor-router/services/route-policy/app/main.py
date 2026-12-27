@@ -59,6 +59,7 @@ class RouteRequest(BaseModel):
 class OutcomeIn(BaseModel):
     route_id: Annotated[str, Field(min_length=1, max_length=64)]
     success: bool
+    status: str | None = None  # the payout API's word for the result, such as HARD_FAILED
     latency_ms: Annotated[float, Field(ge=0)] = 0.0
     reason_text: Annotated[str | None, Field(max_length=1000)] = None
 
@@ -240,7 +241,11 @@ def create_app(
 
     @app.post("/v1/outcomes", dependencies=caller)
     def outcome(o: OutcomeIn) -> dict:
-        health = local_health.record(o.route_id, o.success, o.latency_ms)
+        # A closed account or a wrong name says nothing about how well the partner works.
+        if o.status == "HARD_FAILED":
+            health = local_health.get(o.route_id)
+        else:
+            health = local_health.record(o.route_id, o.success, o.latency_ms)
         metrics.outcomes.labels(o.route_id, "success" if o.success else "failure").inc()
         body: dict = {"health": health.as_dict()}
         if not o.success and o.reason_text:

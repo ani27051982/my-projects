@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -49,7 +50,7 @@ class OutboxTest {
 
     private OutboxEvent due() {
         OutboxEvent event = event(Channel.WEBHOOK);
-        when(repository.lockDue(any(), anyInt())).thenReturn(List.of(event.getId()));
+        when(repository.lockDue(eq("WEBHOOK"), any(), anyInt())).thenReturn(List.of(event.getId()));
         when(repository.findAllById(any())).thenReturn(List.of(event));
         return event;
     }
@@ -58,14 +59,14 @@ class OutboxTest {
     void waitsLongerAfterEveryFailureAndThenGivesUp() throws Exception {
         OutboxEvent event = due();
         doThrow(new IllegalStateException("x".repeat(600))).when(sender).send(any());
-        assertThat(relay.relayDue()).isEqualTo(1);
+        assertThat(relay.relayDue(Channel.WEBHOOK)).isEqualTo(1);
         verify(repository).claim(List.of(event.getId()), NOW.plusSeconds(60));
         assertThat(event.getNextAttemptAt()).isEqualTo(NOW.plusSeconds(5));
         assertThat(event.getLastError()).hasSize(500);
-        relay.relayDue();
+        relay.relayDue(Channel.WEBHOOK);
         assertThat(event.getNextAttemptAt()).isEqualTo(NOW.plusSeconds(10));
         doThrow(new IllegalStateException()).when(sender).send(any());
-        relay.relayDue();
+        relay.relayDue(Channel.WEBHOOK);
         assertThat(event.getStatus()).isEqualTo(Status.FAILED);
         assertThat(event.getLastError()).isEqualTo("IllegalStateException");
         assertThat(event.getAttempts()).isEqualTo(3);
@@ -76,7 +77,7 @@ class OutboxTest {
     void aPausedReceiverCostsNoTry() throws Exception {
         OutboxEvent event = due();
         doThrow(new ChannelSender.PostponedException("paused", Duration.ofSeconds(60))).when(sender).send(any());
-        relay.relayDue();
+        relay.relayDue(Channel.WEBHOOK);
         assertThat(event.getAttempts()).isZero();
         assertThat(event.getStatus()).isEqualTo(Status.PENDING);
         assertThat(event.getNextAttemptAt()).isEqualTo(NOW.plusSeconds(60));
@@ -86,7 +87,7 @@ class OutboxTest {
     void aResultThatCannotBeSavedLeavesTheClaimToRunOut() {
         due();
         when(repository.save(any())).thenThrow(new IllegalStateException("database down"));
-        assertThat(relay.relayDue()).isEqualTo(1);
+        assertThat(relay.relayDue(Channel.WEBHOOK)).isEqualTo(1);
     }
 
     @Test
@@ -96,7 +97,7 @@ class OutboxTest {
         org.mockito.Mockito.doAnswer(call -> never.await(5, java.util.concurrent.TimeUnit.SECONDS))
                 .when(sender).send(any());
         Thread.currentThread().interrupt();
-        relay.relayDue();
+        relay.relayDue(Channel.WEBHOOK);
         assertThat(Thread.interrupted()).isTrue();
         never.countDown();
     }
@@ -129,10 +130,13 @@ class OutboxTest {
     @Test
     void schedulerDrainsTheOutboxAndCleansUp() {
         OutboxRelay busy = mock(OutboxRelay.class);
-        when(busy.relayDue()).thenReturn(50, 3, 0);
+        when(busy.relayDue(Channel.WEBHOOK)).thenReturn(50, 3, 0);
         OutboxScheduler scheduler = new OutboxScheduler(busy);
-        scheduler.relay();
-        verify(busy, org.mockito.Mockito.times(3)).relayDue();
+        scheduler.relayWebhooks();
+        verify(busy, org.mockito.Mockito.times(3)).relayDue(Channel.WEBHOOK);
+        verify(busy, org.mockito.Mockito.never()).relayDue(Channel.KAFKA);
+        scheduler.relayEvents();
+        verify(busy).relayDue(Channel.KAFKA);
         scheduler.cleanUp();
         verify(busy).cleanUp();
         assertThat(defaults.keepSentFor()).isEqualTo(Duration.ofDays(7));

@@ -55,8 +55,8 @@ public class PolicyGuard {
     }
 
     /** Reports what happened on a route; empty when there is no reason or the policy did not answer. */
-    public Optional<Reason> reportOutcome(String routeId, boolean success, long latencyMs, String reasonText) {
-        return call("report an outcome", () -> policy.reportOutcome(routeId, success, latencyMs, reasonText));
+    public Optional<Reason> reportOutcome(String routeId, String status, long latencyMs, String reasonText) {
+        return call("report an outcome", () -> policy.reportOutcome(routeId, status, latencyMs, reasonText));
     }
 
     private <T> Optional<T> call(String what, Supplier<T> request) {

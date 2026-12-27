@@ -39,7 +39,7 @@ public class Pacs008Mapper {
                 + "<CreDtTm>" + now.truncatedTo(ChronoUnit.SECONDS) + "</CreDtTm>"
                 + "<NbOfTxs>1</NbOfTxs><SttlmInf><SttlmMtd>INDA</SttlmMtd></SttlmInf></GrpHdr>"
                 + "<CdtTrfTxInf><PmtId><EndToEndId>" + esc(endToEndId) + "</EndToEndId></PmtId>"
-                + "<IntrBkSttlmAmt Ccy=\"" + esc(payout.getTargetCurrency()) + "\">" + amount
+                + "<IntrBkSttlmAmt Ccy=\"" + esc(payout.getAmountCurrency()) + "\">" + amount
                 + "</IntrBkSttlmAmt><ChrgBr>SHAR</ChrgBr>"
                 + "<Dbtr><Nm>" + esc(merchantName) + "</Nm></Dbtr>"
                 + "<Cdtr><Nm>" + esc(payout.getBeneficiaryName()) + "</Nm></Cdtr>"
@@ -47,7 +47,7 @@ public class Pacs008Mapper {
                 + "</Id></Othr></Id></CdtrAcct>"
                 + "<Purp><Prtry>" + esc(purpose) + "</Prtry></Purp>"
                 + "</CdtTrfTxInf></FIToFICstmrCdtTrf></Document>";
-        return new Pacs008Message(messageId, endToEndId, payout.getAmount(), payout.getTargetCurrency(),
+        return new Pacs008Message(messageId, endToEndId, payout.getAmount(), payout.getAmountCurrency(),
                 merchantName, payout.getBeneficiaryName(), payout.getBeneficiaryAccount(), purpose, xml);
     }
 

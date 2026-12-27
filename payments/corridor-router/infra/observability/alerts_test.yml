@@ -1,0 +1,31 @@
+# Author: Animesh Kumar Dubey
+# promtool test rules infra/observability/alerts_test.yml
+rule_files:
+  - ../../deploy/helm/corridor-router/files/alerts.yml
+evaluation_interval: 5s
+tests:
+  - name: without the database every payout is refused
+    interval: 5s
+    input_series:
+      - series: http_server_requests_seconds_count{job="gateway", status="201", uri="UNKNOWN"}
+        values: "0+5x60 300x60"
+      - series: http_server_requests_seconds_count{job="gateway", status="503", uri="UNKNOWN"}
+        values: "0x60 1+1x60"
+    alert_rule_test:
+      - {eval_time: 5m, alertname: PayoutApiErrors, exp_alerts: []}
+      - eval_time: 7m
+        alertname: PayoutApiErrors
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "100% of the calls to the payout API fail"
+              action: "New payouts are refused, and callers were told to repeat them. Check PostgreSQL first, then the payout API."
+  - name: one failed call in a quiet hour mails nobody
+    interval: 5s
+    input_series:
+      - series: http_server_requests_seconds_count{job="gateway", status="201", uri="UNKNOWN"}
+        values: "0x120"
+      - series: http_server_requests_seconds_count{job="gateway", status="503", uri="UNKNOWN"}
+        values: "0x60 1x60"
+    alert_rule_test:
+      - {eval_time: 5m30s, alertname: PayoutApiErrors, exp_alerts: []}

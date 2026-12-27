@@ -67,7 +67,11 @@ class WebhookSenderTest {
     }
 
     private static WebhookSender sender(String secret, int perHost) {
-        WebhookProperties settings = new WebhookProperties(secret, null, null, true, 0, null, Duration.ofSeconds(2),
+        return sender(secret, perHost, true);
+    }
+
+    private static WebhookSender sender(String secret, int perHost, boolean local) {
+        WebhookProperties settings = new WebhookProperties(secret, null, null, local, 0, null, Duration.ofSeconds(2),
                 perHost, Duration.ofMillis(300));
         RestClient http = ReflectionTestUtils.invokeMethod(new HttpClientConfig(), "webhookRestClient",
                 RestClient.builder(), settings);
@@ -93,10 +97,24 @@ class WebhookSenderTest {
     }
 
     @Test
-    void redirectsAreNotFollowed() {
+    void aRedirectIsNotFollowedAndNotADelivery() {
         code = 302;
-        sender("s", 0).send(event(url));
+        assertThatThrownBy(() -> sender("s", 0).send(event(url))).hasMessageContaining("302");
         assertThat(received).hasSize(1);
+    }
+
+    @Test
+    void hostsInsideOurNetworkAreRefusedWhenTheirAddressIsKnown() {
+        WebhookSender sender = sender("s", 0, false);
+        String port = url.replaceAll(".*:(\\d+)/.*", "$1");
+        for (String inside : List.of("localhost", "2130706433", "127.0.0.1", "10.1.2.3", "100.64.0.1",
+                "169.254.169.254", "[fd00::1]", "[::1]")) {
+            assertThatThrownBy(() -> sender.send(event("http://" + inside + ":" + port + "/hooks")))
+                    .as(inside).hasMessageContaining("not a public address");
+        }
+        assertThat(received).isEmpty();
+        assertThatThrownBy(() -> sender.send(event("https://nobody.invalid/hooks")))
+                .isInstanceOf(RestClientException.class);
     }
 
     @Test

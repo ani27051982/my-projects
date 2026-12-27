@@ -2,7 +2,17 @@
 import numpy as np
 
 from app.health import HealthConfig, HealthMonitor
-from app.ope import LoggedBatch, bootstrap_ci, doubly_robust, evaluate, ips, promote, snips
+from app.ope import (
+    LoggedBatch,
+    bootstrap_ci,
+    doubly_robust,
+    evaluate,
+    ips,
+    promote,
+    snips,
+    without_guesses,
+)
+from app.rewards import FAILURE_PENALTY
 
 
 def _batch(target):
@@ -23,6 +33,11 @@ def test_estimators_on_a_known_case():
     assert np.isclose(doubly_robust(always_first), 0.8 + (2 * 0.2 * 2) / 4)
     never = _batch([[0, 0]] * 4)
     assert snips(never) == 0.0
+
+
+def test_a_route_the_log_could_not_choose_counts_as_a_failure():
+    q_hat, logged = np.array([[0.8, 0.9, 0.1]]), np.array([[0.7, 0.0, 0.3]])
+    assert without_guesses(q_hat, logged).tolist() == [[0.8, -FAILURE_PENALTY, 0.1]]
 
 
 def test_bootstrap_and_promotion():

@@ -11,6 +11,8 @@ What it does when something goes wrong:
 - An event that cannot be read goes to corridor.attempt-outcomes.dlq at once,
   because trying again would not help.
 - The same event twice counts once.
+- After a Kafka outage events do not arrive in order. A result more than a minute older than the
+  newest one of its route no longer counts, so late failures cannot take a recovered partner down.
 - While the feature server is down, the worker keeps counting and pushes the
   newest health when the server is back. It confirms events to Kafka only when
   everything has been pushed, so a restart in between reads them again.
@@ -28,6 +30,7 @@ import signal
 import time
 from collections import OrderedDict
 from collections.abc import Callable
+from datetime import datetime
 
 from prometheus_client import CollectorRegistry, Counter, Gauge, start_http_server
 
@@ -42,6 +45,7 @@ log = logging.getLogger("route-policy.worker")
 TOPIC = "corridor.attempt-outcomes"
 DEAD_LETTERS = TOPIC + ".dlq"
 REMEMBERED_EVENTS = 50_000
+LATE_SECONDS = 60.0  # events of the same minute arrive in any order all the time
 
 
 class WorkerMetrics:
@@ -89,6 +93,7 @@ class OutcomeWorker:
             route_id = str(event["routeId"])
             success = event["success"]
             latency = float(event.get("latencyMs", 0.0))
+            occurred = datetime.fromisoformat(event["occurredAt"]).timestamp()
             if not isinstance(success, bool):
                 raise ValueError("success is not true or false")
         except (ValueError, KeyError, TypeError) as exc:
@@ -101,7 +106,9 @@ class OutcomeWorker:
             # A closed account or a wrong name says nothing about how well the partner works.
             return "not about the partner"
         self._continue_from_feast(route_id)
-        self.unpushed[route_id] = self.health.record(route_id, success, latency)
+        if occurred < self.health.get(route_id).updated_at - LATE_SECONDS:
+            return "out of date"
+        self.unpushed[route_id] = self.health.record(route_id, success, latency, occurred)
         self.seen[event_id] = None
         if len(self.seen) > REMEMBERED_EVENTS:
             self.seen.popitem(last=False)
@@ -118,6 +125,7 @@ class OutcomeWorker:
             except Unavailable as exc:
                 # Starting from zero here would overwrite good history with a guess.
                 log.warning("Waiting for the feature server: %s", exc)
+                self.metrics.waiting.set(len(self.unpushed) + 1)
                 time.sleep(self.retry_every)
 
     def assigned(self, _consumer, partitions) -> None:

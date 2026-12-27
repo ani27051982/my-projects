@@ -212,6 +212,20 @@ def test_the_report_has_the_right_figures(week):
     assert "| harbor-swift | 2 |" in text and "Summary written by a template" in text
 
 
+def test_amounts_in_different_currencies_are_not_added(clickhouse):
+    paid = [payout_event(corridor="INR-EUR"), payout_event(corridor="INR-EUR")]
+    paid += [payout_event(corridor="INR-AED", amount=700), payout_event("FAILED")]
+    paid += [payout_event(corridor="INR-AED", amount=50, occurredAt="2026-12-08T10:00:00Z")]
+    clickhouse.insert("payouts", [json.dumps(r).encode() for r in paid])
+    tries = [event(success=True, corridor=c) for c in ("INR-EUR", "INR-EUR", "INR-AED")]
+    clickhouse.insert("attempts", [json.dumps(r).encode() for r in tries])
+    text = build(clickhouse, MONDAY, None)
+    assert "| currency | paid this week | paid last week |" in text
+    assert "| AED | 700 | 50 |" in text and "| EUR | 200.5 | 0 |" in text
+    assert "| harbor-swift | AED | 10.5 |" in text and "| harbor-swift | EUR | 21 |" in text
+    assert "900.5" not in text and "31.5" not in text
+
+
 def test_the_llm_may_write_but_not_invent(week):
     good = build(
         week, MONDAY, _llm("Completed payouts fell to 6 of 9; harbor-swift failed 2 times.")

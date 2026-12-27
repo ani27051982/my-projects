@@ -12,7 +12,10 @@ from app.catalog import CORRIDORS, MERCHANT_TIERS, PARTNERS, PURPOSES, RAILS
 
 @dataclass(frozen=True)
 class Context:
-    """What we know about a payout before choosing a route."""
+    """What we know about a payout before choosing a route.
+
+    The amount is what the beneficiary receives, in the target currency of the corridor.
+    """
 
     corridor: str
     amount: float

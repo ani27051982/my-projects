@@ -18,9 +18,10 @@ import org.springframework.web.client.RestClientException;
  * Connector for real partners: ISO 20022 over HTTPS with mutual TLS and a signature on every
  * message. What matters most is telling "clearly not paid" from "we do not know":
  * <ul>
- * <li>The connection could not be opened, or the partner answered 401, 403, 429 or 503: nothing was
+ * <li>The connection could not be opened, or the partner answered 401, 403 or 429: nothing was
  * accepted, so another route may be tried.</li>
- * <li>Anything that breaks after the message left, and every other server error: unknown.</li>
+ * <li>Anything that breaks after the message left, and every server error: unknown. That includes 503,
+ * which a load balancer can also answer after the partner behind it took the message.</li>
  * </ul>
  */
 public class HttpPartnerAdapter implements PartnerAdapter {
@@ -89,7 +90,7 @@ public class HttpPartnerAdapter implements PartnerAdapter {
                     : PartnerResult.unknown("Status request answered HTTP " + code, latency);
         }
         return switch (code) {
-            case 401, 403, 429, 503 -> new PartnerResult(Status.SOFT_FAILED, null,
+            case 401, 403, 429 -> new PartnerResult(Status.SOFT_FAILED, null,
                     "Partner unavailable: HTTP " + code, latency);
             case 400, 422 -> new PartnerResult(Status.HARD_FAILED, null, "Invalid message format", latency);
             default -> PartnerResult.unknown("Partner answered HTTP " + code, latency);

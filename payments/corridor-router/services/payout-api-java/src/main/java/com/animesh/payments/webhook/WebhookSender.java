@@ -13,6 +13,7 @@ import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -79,9 +80,13 @@ public class WebhookSender implements ChannelSender {
     }
 
     private void post(OutboxEvent event) {
+        if (!properties.allowHttp()) {
+            PublicAddress.check(URI.create(event.getDestination()).getHost());
+        }
         String secret = properties.secretFor(event.getMerchantId());
         long timestamp = clock.instant().getEpochSecond();
-        http.post().uri(URI.create(event.getDestination())).contentType(MediaType.APPLICATION_JSON)
+        HttpStatusCode answer = http.post().uri(URI.create(event.getDestination()))
+                .contentType(MediaType.APPLICATION_JSON)
                 .header("X-Corridor-Event", event.getEventType())
                 .header("X-Corridor-Delivery", event.getId().toString())
                 .headers(headers -> {
@@ -90,7 +95,11 @@ public class WebhookSender implements ChannelSender {
                                 + WebhookService.sign(secret, timestamp, event.getPayload()));
                     }
                 })
-                .body(event.getPayload()).retrieve().toBodilessEntity();
+                .body(event.getPayload()).retrieve().toBodilessEntity().getStatusCode();
+        if (!answer.is2xxSuccessful()) {
+            // Redirects are not followed, so a receiver that moved has not got the result.
+            throw new RestClientException("The receiver answered HTTP " + answer.value());
+        }
     }
 
     @Override

@@ -53,7 +53,7 @@ class PlatformUnitTests {
         WebhookService anyHost = webhooks(List.of(), false);
         anyHost.validate("https://merchant.example/hooks");
         for (String inside : List.of("localhost", "127.0.0.1", "10.1.2.3", "192.168.1.1", "172.20.0.1",
-                "169.254.169.254", "0.0.0.0", "[::1]")) {
+                "169.254.169.254", "0.0.0.0", "[::1]", "100.64.0.1", "2130706433")) {
             assertThatThrownBy(() -> anyHost.validate("https://" + inside + "/x"))
                     .hasMessageContaining("public address");
         }

@@ -105,24 +105,25 @@ class RoutingTests {
         server.reset();
         server.expect(requestTo("http://policy/v1/outcomes"))
                 .andExpect(content().json("{\"route_id\":\"atlas-swift\",\"success\":false,\"latency_ms\":300,"
+                        + "\"status\":\"HARD_FAILED\","
                         + "\"reason_text\":\"closed\"}"))
                 .andRespond(withSuccess("{\"health\":{},\"reason\":{\"iso_code\":\"AC04\",\"confidence\":0.4,\"source\":\"embedding\",\"needs_review\":true}}",
                         MediaType.APPLICATION_JSON));
-        assertThat(client.reportOutcome("atlas-swift", false, 300, "closed"))
+        assertThat(client.reportOutcome("atlas-swift", "HARD_FAILED", 300, "closed"))
                 .isEqualTo(new PolicyClient.Reason("AC04", 0.4, "embedding", true));
 
         server.reset();
         server.expect(requestTo("http://policy/v1/outcomes"))
                 .andRespond(withSuccess("{\"health\":{}}", MediaType.APPLICATION_JSON));
-        assertThat(client.reportOutcome("atlas-swift", true, 30, null)).isNull();
+        assertThat(client.reportOutcome("atlas-swift", "SETTLED", 30, null)).isNull();
 
         server.reset();
         server.expect(requestTo("http://policy/v1/outcomes")).andRespond(withServerError());
-        assertThatThrownBy(() -> client.reportOutcome("atlas-swift", true, 30, null))
+        assertThatThrownBy(() -> client.reportOutcome("atlas-swift", "SETTLED", 30, null))
                 .isInstanceOf(RestClientException.class);
         server.reset();
         server.expect(requestTo("http://policy/v1/outcomes")).andRespond(withSuccess());
-        assertThat(client.reportOutcome("atlas-swift", true, 30, null)).isNull();
+        assertThat(client.reportOutcome("atlas-swift", "SETTLED", 30, null)).isNull();
         server.reset();
         server.expect(requestTo("http://policy/v1/admin/kill-switch?enabled=true"))
                 .andRespond(withSuccess("{\"kill_switch\":true}", MediaType.APPLICATION_JSON));

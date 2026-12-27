@@ -16,30 +16,30 @@ All data is synthetic. Partners, success curves and fees come from a seeded NumP
 ## What it does
 
 1. A merchant sends a payout to the **API gateway** (Spring Cloud Gateway) with an API key, or a signed client login from **Keycloak**, and an `Idempotency-Key`. The gateway checks the caller, applies limits per merchant and per address that all replicas share in **Redis**, and refuses extra load early. A replay returns the stored payout; the same key with a different body is refused with 409.
-2. Compliance screens the beneficiary name against a test sanctions list, checks the corridor limit and requires a purpose code above 10,000.
+2. Compliance screens the beneficiary name against a test sanctions list, checks the corridor limit and requires a purpose code above 10,000. An `amount` is always what the beneficiary receives, in the target currency; nothing is converted from rupees here, and every answer and event names the currency in `amountCurrency`.
 3. Each payout runs as a **durable saga** (DBOS Transact on PostgreSQL). A crash or a restart continues the same payout from its last finished step. The saga finds the routes that serve the corridor and amount, and asks the route policy service to choose one. If that service is slow or failing, a **circuit breaker** answers at once with the cheapest healthy route.
 4. The policy is a **neural-linear contextual bandit**: a PyTorch network with success, cost and settlement-time heads, exported to **ONNX Runtime**, with **isotonic calibration** (scikit-learn) of the success probability and a Bayesian linear layer on its embedding for **Thompson sampling**. Its features include a **scikit-learn FX spread forecast** (gradient boosting, p50 and p90) and **shared partner health read from Feast**. It returns the chosen route and the **propensity of every route**, which the Java service stores with the decision.
-5. The partner connector sends a signed ISO 20022 **pacs.008.001.08** message over **mutual TLS**, with a **breaker and a bulkhead per partner**. The signing key sits in a PKCS#12 file or in a hardware security module (PKCS#11). A clear refusal moves the payout to the next route, up to 3 attempts. **No answer is never treated as a refusal:** the saga asks the partner for the status, and holds the payout for an operator if it stays unclear, so nobody is paid twice.
+5. The partner connector sends a signed ISO 20022 **pacs.008.001.08** message over **mutual TLS**, with a **breaker and a bulkhead per partner**. The signing key sits in a PKCS#12 file or in a hardware security module (PKCS#11). A clear refusal moves the payout to the next route, up to 3 attempts. **No answer is never treated as a refusal:** the saga asks the partner for the status, also after a 503 that a load balancer may have sent, and holds the payout for an operator if it stays unclear, so nobody is paid twice.
 6. Every state change and its events are saved together in an **outbox**, then sent to **Kafka**. An outcome worker keeps **EWMA and CUSUM** health per route and pushes it to the **Feast** feature server (Redis), so every replica routes with the same view of partner health. An unreadable event goes to a dead-letter topic.
 7. Free-text failures are mapped to ISO 20022 reason codes by rules, a **Hugging Face** sentence-embedding model (MiniLM) on CPU, or **vLLM** on a GPU. Uncertain codes go to a **review queue** that operators work through after signing in with **Keycloak**.
-8. When a payout finishes, the outbox delivers an **HMAC-signed webhook** to the merchant, with retries, backoff and a breaker per receiver, so one dead receiver delays only itself.
+8. When a payout finishes, the outbox delivers an **HMAC-signed webhook** to the merchant, with retries, backoff and a breaker per receiver, so one dead receiver delays only itself. Webhooks do not wait for Kafka, and they only go to public addresses.
 9. An FX worker compares the partners' live quotes with the published middle rate every minute, so the forecaster works from real spreads. Events and spreads go to **ClickHouse**, which feeds a **Parquet** training set without names or accounts, and a **weekly report** by mail (written by the LLM when it is on).
 10. Offline, the trainer takes the exported traffic or simulated traffic, trains, calibrates and runs **IPS, SNIPS and doubly robust** evaluation with bootstrap intervals. Runs go to **MLflow**; a model whose doubly robust lower bound beats the logging policy and the static rule becomes the `candidate`. **Ray Tune** searches hyperparameters against the same gate, on one machine or a **KubeRay** cluster. The candidate can run in **shadow** or serve a **canary** share, and a person approves the `champion`.
 11. **OpenTelemetry** carries traces to Jaeger, metrics to Prometheus and logs to **Loki**, with account numbers masked. Grafana shows them together, and **Alertmanager** mails an operator when a breaker opens, a payout is held or a payment is late.
 
 ## Results on held-out simulated traffic
 
-The shipped model ([report](services/route-policy/models/report.json)) trained on 14,000 logged payouts, calibrated on the next 2,000 and was evaluated on the last 4,000.
+The shipped model ([report](services/route-policy/models/report.json)) trained on 14,000 logged payouts, calibrated on the next 2,000 and was evaluated on the last 4,000. Partners have bad spells in this traffic, so the model learns that a falling health score means fewer settled payouts, and it moves traffic away.
 
 | Policy | Off-policy DR estimate (95% interval) | True value in the simulator |
 |---|---|---|
-| Learned bandit | 0.377 (0.359 to 0.395) | 0.370 |
-| Cheapest-quote rule | 0.344 (0.332 to 0.358) | 0.337 |
-| Logging policy | 0.283 | 0.279 |
-| Best possible (oracle) | | 0.387 |
+| Learned bandit | 0.317 (0.299 to 0.334) | 0.318 |
+| Cheapest-quote rule | 0.269 (0.255 to 0.284) | 0.270 |
+| Logging policy | 0.217 | 0.217 |
+| Best possible (oracle) | | 0.333 |
 
 - **FX spread forecaster:** mean error 3.2 bps, against 6.2 bps for last month's published average; the p90 forecast covers 90% of held-out spreads.
-- **Calibration:** expected calibration error falls from 0.031 to 0.025; the Brier score is about the same (0.122 against 0.123).
+- **Calibration:** expected calibration error falls from 0.023 to 0.020; the Brier score is about the same (0.160 against 0.161).
 
 The reward is settlement value minus cost and time penalties, with a penalty for failure ([rewards.py](services/route-policy/app/rewards.py)).
 
@@ -94,6 +94,8 @@ curl -s -X POST localhost:8088/api/v1/payouts \
        "beneficiaryName":"Asha Rao","beneficiaryAccount":"DE89370400440532013000"}'
 ```
 
+The merchant pays in rupees, and Asha receives 2,500 euros: the amount is in the target currency.
+
 | Address | What it shows |
 |---|---|
 | http://localhost:8088 | The API gateway, the only way in |
@@ -117,9 +119,9 @@ Follow the [deployment guide](docs/07-deploy-to-the-cloud.md). The Terraform in 
 
 | Kind | What runs | Coverage gate |
 |---|---|---|
-| Unit and integration, payout API | 90 tests on real PostgreSQL and Kafka, with crash and restart of the saga | 99% lines and branches |
-| Unit and integration, gateway | 14 tests on a real Redis | 99% lines and branches |
-| Unit and integration, Python | 116 tests with real Redis, Kafka, ClickHouse, PostgreSQL, Feast and MLflow, and one more with the real Hugging Face model in CI | 99% lines and branches |
+| Unit and integration, payout API | 96 tests on real PostgreSQL and Kafka, with crash and restart of the saga | 99% lines and branches |
+| Unit and integration, gateway | 17 tests on a real Redis | 99% lines and branches |
+| Unit and integration, Python | 127 tests with real Redis, Kafka, ClickHouse, PostgreSQL, Feast and MLflow, and one more with the real Hugging Face model in CI | 99% lines and branches |
 | Unit, partner simulator | 18 tests | 99% lines and branches |
 | End to end and regression | About 45 checks on the whole platform: payout to webhook, held payout to alert mail, limits, sign-in, logs without names | |
 | Load | 20 payouts a second for normal use and 60 at peak, then a check at the banks and in the database that nothing was lost or paid twice | |

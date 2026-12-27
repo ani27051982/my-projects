@@ -15,6 +15,8 @@ import java.util.UUID;
 @Entity
 @Table(name = "payout")
 public class Payout {
+    private static final int REASON_LENGTH = 256;
+
     @Id
     private UUID id;
     @Column(name = "merchant_id")
@@ -82,7 +84,9 @@ public class Payout {
 
     public void finish(PayoutStatus finalStatus, String reason, Instant now) {
         this.status = finalStatus;
-        this.failureReason = reason;
+        // The reason can hold a partner's own words, however long they are.
+        this.failureReason = reason == null || reason.length() <= REASON_LENGTH ? reason
+                : reason.substring(0, REASON_LENGTH);
         this.updatedAt = now;
     }
 
@@ -108,6 +112,11 @@ public class Payout {
 
     public BigDecimal getAmount() {
         return amount;
+    }
+
+    /** The amount is what the beneficiary receives, so it is in the target currency. */
+    public String getAmountCurrency() {
+        return targetCurrency;
     }
 
     public String getSourceCurrency() {

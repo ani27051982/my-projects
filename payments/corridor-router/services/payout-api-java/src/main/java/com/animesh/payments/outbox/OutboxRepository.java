@@ -11,13 +11,13 @@ import org.springframework.data.repository.query.Param;
 
 public interface OutboxRepository extends JpaRepository<OutboxEvent, UUID> {
     /**
-     * Ids of due events, locked so that several replicas never pick the same one. A claim that ran
-     * out belongs to a replica that stopped, and its event is picked again.
+     * Ids of due events of one channel, locked so that several replicas never pick the same one. A
+     * claim that ran out belongs to a replica that stopped, and its event is picked again.
      */
-    @Query(value = "SELECT id FROM payouts.outbox_event WHERE status = 'PENDING' AND next_attempt_at <= :now "
-            + "AND (claimed_until IS NULL OR claimed_until < :now) "
+    @Query(value = "SELECT id FROM payouts.outbox_event WHERE status = 'PENDING' AND channel = :channel "
+            + "AND next_attempt_at <= :now AND (claimed_until IS NULL OR claimed_until < :now) "
             + "ORDER BY next_attempt_at, created_at LIMIT :limit FOR UPDATE SKIP LOCKED", nativeQuery = true)
-    List<UUID> lockDue(@Param("now") Instant now, @Param("limit") int limit);
+    List<UUID> lockDue(@Param("channel") String channel, @Param("now") Instant now, @Param("limit") int limit);
 
     @Modifying(clearAutomatically = true)
     @Query("UPDATE OutboxEvent e SET e.claimedUntil = :until WHERE e.id IN :ids")

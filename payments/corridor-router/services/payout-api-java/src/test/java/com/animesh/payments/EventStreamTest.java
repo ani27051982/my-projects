@@ -96,9 +96,10 @@ class EventStreamTest extends PlatformTest {
             assertThat(event.get("eventId").asString()).hasSize(36);
             assertThat(event.get("status").asString()).isEqualTo("HARD_FAILED");
             assertThat(event.get("success").asBoolean()).isFalse();
+            assertThat(event.get("amountCurrency").asString()).isEqualTo("EUR");
             ConsumerRecord<String, String> payout = byTopic.get(OutboxWriter.PAYOUT_TOPIC);
             assertThat(payout.key()).isEqualTo(id);
-            assertThat(payout.value()).contains("FAILED").doesNotContain("Asha").doesNotContain("TEST-CLOSED");
+            assertThat(payout.value()).contains("\"amountCurrency\":\"EUR\"").contains("FAILED").doesNotContain("Asha").doesNotContain("TEST-CLOSED");
         }
         for (int i = 0; i < 100 && outbox.count() > 0; i++) {
             Thread.sleep(100);

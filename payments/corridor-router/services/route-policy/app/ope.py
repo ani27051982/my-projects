@@ -8,7 +8,8 @@ traffic without letting it touch real money:
 - IPS reweights each logged reward by new-policy probability / logged probability.
 - SNIPS normalises those weights, trading a little bias for much lower variance.
 - Doubly robust (DR) starts from a reward model's prediction for every route and
-  corrects it with the IPS-weighted error on the route actually taken.
+  corrects it with the IPS-weighted error on the route actually taken. A route
+  that the live policy could not choose counts as a failure (without_guesses).
 
 Bootstrap resampling gives a confidence interval; a candidate policy is promoted
 only if the lower bound of its DR estimate beats the live policy's value.
@@ -19,6 +20,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+
+from app.rewards import FAILURE_PENALTY
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,15 @@ class LoggedBatch:
     def weights(self) -> np.ndarray:
         rows = np.arange(len(self.reward))
         return self.target_probs[rows, self.logged_action] / self.logged_prob
+
+
+def without_guesses(q_hat: np.ndarray, logged_probs: np.ndarray) -> np.ndarray:
+    """The reward model's predictions, with a failure where the log can say nothing.
+
+    A route that the live policy could not choose has no logged result, so nothing corrects the
+    prediction for it. A candidate that wants such a route must not win on its own guess.
+    """
+    return np.where(logged_probs > 0, q_hat, -FAILURE_PENALTY)
 
 
 def ips(batch: LoggedBatch) -> float:
